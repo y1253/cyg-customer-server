@@ -18,8 +18,10 @@ const scope_1 = require("../bookkeeping/scope");
 const sub_name_parents_1 = require("../bookkeeping/sub-name-parents");
 const tax_service_1 = require("../bookkeeping/tax.service");
 const prisma_service_1 = require("../prisma/prisma.service");
+const qbo_group_lock_1 = require("../bookkeeping/qbo-group-lock");
 const qbo_mapping_util_1 = require("./qbo-mapping.util");
 const qbo_bank_match_util_1 = require("./qbo-bank-match.util");
+const qbo_push_state_1 = require("./qbo-push-state");
 const qbo_system_client_1 = require("./qbo-system.client");
 const MAX_PER_RUN = 150;
 const MERGE_PAGE = 200;
@@ -37,6 +39,7 @@ const ROW_SELECT = {
     postingDate: true,
     pendingDate: true,
     description: true,
+    memo: true,
     name: true,
     subNameId: true,
     offsetAccount: true,
@@ -57,6 +60,8 @@ const ROW_SELECT = {
             offsetAccount: true,
             name: true,
             subNameId: true,
+            splitRuleId: true,
+            ruleSourceId: true,
         },
     },
 };
@@ -65,6 +70,7 @@ const noLinkedAnswers = () => ({
     fieldsOf: new Map(),
     locationOf: new Map(),
     customerOf: new Map(),
+    taxCodeOf: new Map(),
 });
 const day = (d) => d.toISOString().slice(0, 10);
 const filled = (body) => Object.fromEntries(Object.entries(body).filter(([, v]) => typeof v === 'string' ? !!v : Object.values(v).some(Boolean)));
@@ -77,6 +83,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
     again = new Set();
     timers = new Map();
     sweeping = false;
+    groupsSynced = new Set();
     constructor(prisma, client, tax) {
         this.prisma = prisma;
         this.client = client;
@@ -190,11 +197,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             .finally(() => this.syncSoon(scope.bookId));
     }
     async renameNow(bookId, companyId, from, to) {
-        const qbo = await this.prisma.quickBooksAccount.findUnique({
-            where: { companyId },
-            select: { updateQuickbooks: true, lastError: true },
-        });
-        if (!qbo?.updateQuickbooks || qbo.lastError)
+        if ((await (0, qbo_push_state_1.qboPushState)(this.prisma, companyId)) !== 'ON')
             return;
         for (const mixed of [false, true]) {
             const oldName = (0, qbo_mapping_util_1.qboPayeeName)(from, mixed);
@@ -238,11 +241,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             .finally(() => this.syncSoon(scope.bookId));
     }
     async mergeNow(bookId, companyId, from, into) {
-        const qbo = await this.prisma.quickBooksAccount.findUnique({
-            where: { companyId },
-            select: { updateQuickbooks: true, lastError: true },
-        });
-        if (!qbo?.updateQuickbooks || qbo.lastError)
+        if ((await (0, qbo_push_state_1.qboPushState)(this.prisma, companyId)) !== 'ON')
             return;
         for (const mixed of [false, true]) {
             const oldName = (0, qbo_mapping_util_1.qboPayeeName)(from, mixed);
@@ -331,28 +330,39 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                 select: ROW_SELECT,
                 orderBy: { id: 'asc' },
             });
-            const subNames = await this.subNamesOf(rows);
+            await this.syncLinkedGroups(scope);
+            const subNames = await this.subNamesOf(bookId, rows);
             const linked = await this.linkedAnswers(bookId, rows);
             let cache = null;
+            const newCache = async () => ({
+                accounts: new Map(),
+                entities: new Map(),
+                types: await this.tax.typeContext(scope),
+                classes: new Map(),
+                locations: new Map(),
+                customers: new Map(),
+            });
+            const tax = { ruleIds: new Set(), codes: null };
+            if (linked.taxCodeOf.size) {
+                cache = await newCache();
+                tax.codes = await this.taxCodes(companyId, cache);
+                tax.ruleIds = new Set((await this.prisma.taxAgency.findMany({
+                    where: { bookId, category: null },
+                    select: { id: true },
+                })).map((a) => a.id));
+            }
             for (const row of rows) {
                 if (writes >= MAX_PER_RUN) {
                     this.again.add(bookId);
                     break;
                 }
-                const family = this.familyOf(row, subNames, linked);
+                const family = this.familyOf(row, subNames, linked, tax);
                 if (!family)
                     continue;
                 const hash = (0, qbo_mapping_util_1.familyHash)(family);
                 if (row.qboId && row.qboHash === hash)
                     continue;
-                cache ??= {
-                    accounts: new Map(),
-                    entities: new Map(),
-                    types: await this.tax.typeContext(scope),
-                    classes: new Map(),
-                    locations: new Map(),
-                    customers: new Map(),
-                };
+                cache ??= await newCache();
                 writes++;
                 await this.push(companyId, scope, row, family, hash, cache);
             }
@@ -403,7 +413,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         }
         return rows.length;
     }
-    async subNamesOf(rows) {
+    async subNamesOf(bookId, rows) {
         const ids = new Set();
         for (const r of rows) {
             if (r.subNameId)
@@ -413,12 +423,108 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                     ids.add(s.subNameId);
         }
         if (!ids.size)
-            return new Map();
+            return { names: new Map(), own: new Set() };
         const found = await this.prisma.subName.findMany({
             where: { id: { in: [...ids] } },
-            select: { id: true, name: true },
+            select: { id: true, name: true, nameId: true },
         });
-        return new Map(found.map((s) => [s.id, s.name]));
+        const siblings = await this.prisma.subName.findMany({
+            where: {
+                bookId,
+                nameId: { in: [...new Set(found.map((s) => s.nameId))] },
+            },
+            select: { id: true, nameId: true, splitKey: true },
+        });
+        const counts = await this.prisma.bankTransaction.groupBy({
+            by: ['subNameId'],
+            where: {
+                bookId,
+                subNameId: { in: siblings.map((s) => s.id) },
+                splitRuleId: null,
+                statement: { deletedAt: null },
+            },
+            _count: { _all: true },
+        });
+        const rowsOf = new Map(counts.map((c) => [c.subNameId, c._count._all]));
+        return {
+            names: new Map(found.map((s) => [s.id, s.name])),
+            own: (0, qbo_mapping_util_1.ownPayeeSubNames)(siblings.map((s) => ({ ...s, rows: rowsOf.get(s.id) ?? 0 }))),
+        };
+    }
+    async syncLinkedGroups(scope) {
+        if (this.groupsSynced.has(scope.bookId))
+            return;
+        this.groupsSynced.add(scope.bookId);
+        try {
+            const [names, subs] = await Promise.all([
+                this.prisma.ledgerName.findMany({
+                    where: { bookId: scope.bookId, qboType: { not: null } },
+                    select: { id: true, group: true, qboType: true },
+                }),
+                this.prisma.subName.findMany({
+                    where: { bookId: scope.bookId, qboType: { not: null } },
+                    select: { id: true, group: true, qboType: true },
+                }),
+            ]);
+            for (const n of names) {
+                const group = await (0, qbo_group_lock_1.groupForQboType)(this.prisma, scope, n.qboType);
+                if (group && group !== n.group)
+                    await this.prisma.ledgerName.update({
+                        where: { id: n.id },
+                        data: { group },
+                    });
+            }
+            for (const s of subs) {
+                const group = await (0, qbo_group_lock_1.groupForQboType)(this.prisma, scope, s.qboType);
+                if (group && group !== s.group)
+                    await this.prisma.subName.update({
+                        where: { id: s.id },
+                        data: { group },
+                    });
+            }
+        }
+        catch (err) {
+            this.logger.warn(`book #${scope.bookId}: QuickBooks groups not synced: ${String(err)}`);
+        }
+    }
+    async taxCodes(companyId, cache) {
+        if (cache.taxCodes)
+            return cache.taxCodes;
+        const out = new Map();
+        try {
+            const [codes, rates] = await Promise.all([
+                this.client.query(companyId, 'select * from TaxCode MAXRESULTS 1000'),
+                this.client.query(companyId, 'select * from TaxRate MAXRESULTS 1000'),
+            ]);
+            const rateOf = new Map();
+            for (const r of rates.TaxRate ?? [])
+                if (typeof r.Id === 'string')
+                    rateOf.set(r.Id, Number(r.RateValue ?? 0) || 0);
+            const listOf = (list) => {
+                const details = list
+                    ?.TaxRateDetail ?? [];
+                return details.flatMap((d) => {
+                    const id = d.TaxRateRef?.value;
+                    const rate = id ? rateOf.get(id) : undefined;
+                    return rate ? [rate] : [];
+                });
+            };
+            for (const c of codes.TaxCode ?? []) {
+                if (typeof c.Id !== 'string' || typeof c.Name !== 'string')
+                    continue;
+                out.set(c.Name, {
+                    id: c.Id,
+                    sales: listOf(c.SalesTaxRateList),
+                    purchase: listOf(c.PurchaseTaxRateList),
+                });
+            }
+        }
+        catch (err) {
+            this.stopOn(err);
+            this.logger.warn(`company #${companyId}: QuickBooks tax codes not read: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        cache.taxCodes = out;
+        return out;
     }
     async linkedAnswers(bookId, rows) {
         const out = noLinkedAnswers();
@@ -463,6 +569,9 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                 else if (col.qboKind === 'CUSTOMER') {
                     out.customerOf.set(a.transactionId, value);
                 }
+                else if (col.qboKind === 'TAXCODE') {
+                    out.taxCodeOf.set(a.transactionId, value);
+                }
                 else if (col.qboKind === 'FIELD' && col.qboRef) {
                     const list = out.fieldsOf.get(a.transactionId) ?? [];
                     list.push({ ref: col.qboRef, value });
@@ -474,29 +583,49 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             list.sort((x, y) => x.ref.localeCompare(y.ref));
         return out;
     }
-    familyOf(row, subNames, linked = noLinkedAnswers()) {
+    familyOf(row, subNames = { names: new Map(), own: new Set() }, linked = noLinkedAnswers(), tax = { ruleIds: new Set(), codes: null }) {
         const account = row.statement.plaidAccount;
         const date = row.postingDate ?? row.pendingDate;
         const amount = Number(row.amount);
         if (!account || !date || !row.externalId || !amount)
             return null;
-        const label = (subNameId, name) => (subNameId ? subNames.get(subNameId) : null) ??
+        const label = (subNameId, name) => (subNameId ? subNames.names.get(subNameId) : null) ??
             (name && name !== row.name ? name : null);
-        const lines = (0, qbo_mapping_util_1.familyLines)({
+        const moneyIn = amount > 0 && account.kind !== 'CREDIT_CARD';
+        const codeOf = (id) => {
+            const code = linked.taxCodeOf.get(id) ?? linked.taxCodeOf.get(row.id);
+            const found = code ? tax.codes?.get(code) : undefined;
+            if (!code || !found)
+                return null;
+            const mine = moneyIn ? found.sales : found.purchase;
+            const other = moneyIn ? found.purchase : found.sales;
+            return mine.length || !other.length ? code : null;
+        };
+        const plain = row.splits.map((s) => ({ ...s, amount: Number(s.amount) }));
+        const build = (splits, withTax) => (0, qbo_mapping_util_1.familyLines)({
             amount,
             category: row.offsetAccount,
             description: label(row.subNameId, null),
             className: linked.classOf.get(row.id) ?? null,
             customerName: linked.customerOf.get(row.id) ?? null,
-        }, row.splits.map((s) => ({
-            amount: Number(s.amount),
+            taxCode: withTax ? codeOf(row.id) : null,
+        }, splits.map((s) => ({
+            amount: s.amount,
             category: s.offsetAccount,
             description: label(s.subNameId, s.name),
             className: linked.classOf.get(s.id) ?? null,
             customerName: linked.customerOf.get(s.id) ?? null,
+            taxCode: withTax ? codeOf(s.id) : null,
         })));
-        const subName = row.subNameId
-            ? (subNames.get(row.subNameId) ?? null)
+        const untaxed = build(plain, false);
+        let lines = untaxed;
+        if (tax.codes && linked.taxCodeOf.size) {
+            const taxedLines = build((0, qbo_mapping_util_1.foldTaxSplits)(plain, tax.ruleIds, (sourceId) => !!codeOf(sourceId)), true);
+            if (taxedLines.some((l) => l.taxCode))
+                lines = taxedLines;
+        }
+        const subName = row.subNameId && subNames.own.has(row.subNameId)
+            ? (subNames.names.get(row.subNameId) ?? null)
             : null;
         const name = (0, qbo_mapping_util_1.qboPayeeOf)(row.name, subName, lines);
         const mix = !!name && new Set(lines.map((l) => l.category)).size > 1;
@@ -507,9 +636,11 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             cents: Math.round(amount * 100),
             name,
             description: row.description,
+            ...(row.memo?.trim() ? { memo: row.memo.trim() } : {}),
             kind: account.kind === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'BANK',
             plaidAccountId: account.id,
             lines,
+            ...(lines !== untaxed ? { untaxedLines: untaxed } : {}),
             link: !name || mix
                 ? null
                 : subName && row.subNameId
@@ -536,15 +667,22 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             const hasClass = !!refs.classIds?.size;
             const hasLocation = !!refs.departmentId;
             const hasCustomer = !!refs.customerIds?.size;
+            const hasTax = !!family.untaxedLines;
+            let total = null;
             for (;;) {
                 try {
-                    id = await this.write(companyId, type, id, (0, qbo_mapping_util_1.qboBody)(family, refs, omit));
+                    const done = await this.write(companyId, type, id, (0, qbo_mapping_util_1.qboBody)(family, refs, omit));
+                    id = done.id;
+                    total = done.total;
                     break;
                 }
                 catch (err) {
                     this.stopOn(err);
                     const message = err instanceof Error ? err.message : String(err);
-                    if (!omit.fields &&
+                    if (!omit.taxes && hasTax && /tax/i.test(message)) {
+                        omit.taxes = true;
+                    }
+                    else if (!omit.fields &&
                         family.fields?.length &&
                         /custom ?field/i.test(message)) {
                         omit.fields = true;
@@ -566,6 +704,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                         throw err;
                     }
                     this.logger.warn(`row #${row.id}: QuickBooks refused part of it (${message}) — sending it without ${[
+                        omit.taxes && 'the tax codes',
                         omit.fields && 'the custom fields',
                         omit.classes && 'the class',
                         omit.locations && 'the location',
@@ -575,6 +714,12 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                         .join(', ')}`);
                 }
             }
+            const bank = Math.abs(family.cents);
+            const off = total !== null && Math.abs(Math.round(total * 100) - bank) > 1
+                ? `QuickBooks total ${total.toFixed(2)} ≠ bank amount ${(bank / 100).toFixed(2)}`
+                : null;
+            if (off)
+                this.logger.warn(`row #${row.id}: ${off}`);
             await this.prisma.bankTransaction.update({
                 where: { id: row.id },
                 data: {
@@ -582,7 +727,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                     qboType: type,
                     qboHash: hash,
                     qboSyncedAt: new Date(),
-                    qboError: null,
+                    qboError: off,
                 },
             });
         }
@@ -592,10 +737,14 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         }
     }
     async write(companyId, type, id, body) {
+        const totalOf = (res) => {
+            const t = res?.[type]?.TotalAmt;
+            return typeof t === 'number' ? t : null;
+        };
         if (id) {
             try {
-                await this.client.update(companyId, type, id, body);
-                return id;
+                const res = await this.client.update(companyId, type, id, body);
+                return { id, total: totalOf(res) };
             }
             catch (err) {
                 this.stopOn(err);
@@ -607,7 +756,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         const made = res[type]?.Id ?? null;
         if (!made)
             throw new Error(`QuickBooks did not return the new ${type}'s id`);
-        return made;
+        return { id: made, total: totalOf(res) };
     }
     async classId(companyId, name, cache) {
         if (cache.classes.has(name))
@@ -658,11 +807,11 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
     async refsFor(companyId, scope, row, family, cache) {
         const moneyOut = family.cents < 0;
         const accountIds = new Map();
-        for (const line of family.lines) {
+        for (const line of [...family.lines, ...(family.untaxedLines ?? [])]) {
             const name = (0, qbo_mapping_util_1.qboCategoryName)(line.category, moneyOut);
             if (!name || accountIds.has(name))
                 continue;
-            accountIds.set(name, await this.accountId(companyId, name, (0, chart_of_accounts_1.typeFor)(line.category, cache.types), cache));
+            accountIds.set(name, await this.accountId(companyId, name, (0, chart_of_accounts_1.typeFor)(line.category, cache.types), cache, moneyOut));
         }
         const classIds = new Map();
         for (const line of family.lines) {
@@ -685,9 +834,23 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         const departmentId = family.location
             ? await this.listId(companyId, 'Department', family.location, cache.locations)
             : null;
+        const taxCodes = new Map();
+        if (family.untaxedLines) {
+            const codes = await this.taxCodes(companyId, cache);
+            const deposit = (0, qbo_mapping_util_1.qboTypeOf)(family) === 'Deposit';
+            for (const line of family.lines) {
+                const code = line.taxCode ? codes.get(line.taxCode) : undefined;
+                if (code)
+                    taxCodes.set(line.taxCode, {
+                        id: code.id,
+                        rates: deposit ? code.sales : code.purchase,
+                    });
+            }
+        }
         return {
             departmentId,
             customerIds,
+            taxCodes,
             bankAccountId: await this.bankAccountId(companyId, scope, row, cache),
             entity: family.name
                 ? await this.entityFor(companyId, scope, family.name, moneyOut, cache, family.link ?? null)
@@ -696,18 +859,54 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             classIds,
         };
     }
-    async accountId(companyId, name, type, cache) {
+    async accountId(companyId, name, type, cache, moneyOut) {
         const known = cache.accounts.get(name);
         if (known)
             return known;
-        const found = await this.findOne(companyId, 'Account', `Name = ${(0, qbo_mapping_util_1.qboQuote)(name)}`);
-        const id = found ??
-            (await this.created(companyId, 'Account', {
+        cache.qboAccounts ??= await this.qboAccounts(companyId);
+        const picked = (0, qbo_mapping_util_1.pickQboAccount)(name, cache.qboAccounts, moneyOut);
+        if (picked &&
+            picked.name.trim().toLowerCase() !== name.trim().toLowerCase())
+            this.logger.log(`company #${companyId}: category "${name}" → QuickBooks account ${picked.id} "${picked.fqn}"`);
+        let id = picked?.id ?? null;
+        if (!id) {
+            const created = (0, qbo_mapping_util_1.qboAccountType)(name, type);
+            id = await this.created(companyId, 'Account', {
                 Name: name,
-                ...(0, qbo_mapping_util_1.qboAccountType)(name, type),
-            }));
+                ...created,
+            });
+            cache.qboAccounts.push({
+                id,
+                name,
+                fqn: name,
+                type: created.AccountType,
+            });
+        }
         cache.accounts.set(name, id);
         return id;
+    }
+    async qboAccounts(companyId) {
+        const out = [];
+        for (let page = 0; page < 5; page++) {
+            const res = await this.client.query(companyId, `select * from Account STARTPOSITION ${page * MATCH_PAGE + 1} MAXRESULTS ${MATCH_PAGE}`);
+            const list = res.Account ?? [];
+            for (const a of list) {
+                if (typeof a.Id !== 'string' || a.Active === false)
+                    continue;
+                const name = typeof a.Name === 'string' ? a.Name : '';
+                out.push({
+                    id: a.Id,
+                    name,
+                    fqn: typeof a.FullyQualifiedName === 'string'
+                        ? a.FullyQualifiedName
+                        : name,
+                    type: typeof a.AccountType === 'string' ? a.AccountType : '',
+                });
+            }
+            if (list.length < MATCH_PAGE)
+                break;
+        }
+        return out;
     }
     async bankAccountId(companyId, scope, row, cache) {
         const account = row.statement.plaidAccount;
@@ -856,7 +1055,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         }
         entity ??= await this.findEntity(companyId, name);
         if (!entity) {
-            const type = moneyOut ? 'Vendor' : 'Customer';
+            const type = (0, qbo_mapping_util_1.qboEntityTypeFor)(ours?.group, moneyOut);
             entity = {
                 id: await this.created(companyId, type, {
                     DisplayName: name,
@@ -878,23 +1077,50 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         if ('subNameId' in link) {
             const sub = await this.prisma.subName.findFirst({
                 where: { id: link.subNameId, bookId: scope.bookId },
-                select: { name: true, qboId: true, qboType: true, fields: true },
+                select: {
+                    name: true,
+                    qboId: true,
+                    qboType: true,
+                    fields: true,
+                    group: true,
+                    nameId: true,
+                },
             });
-            return sub ? { ...sub, fields: (0, tax_service_1.parseNameFields)(sub.fields) } : null;
+            if (!sub)
+                return null;
+            const parent = sub.group
+                ? null
+                : await this.prisma.ledgerName.findFirst({
+                    where: { id: sub.nameId },
+                    select: { group: true },
+                });
+            return {
+                name: sub.name,
+                qboId: sub.qboId,
+                qboType: sub.qboType,
+                fields: (0, tax_service_1.parseNameFields)(sub.fields),
+                group: sub.group ?? parent?.group ?? null,
+            };
         }
         const row = await this.prisma.ledgerName.findFirst({
             where: { ...(0, scope_1.scopeWhere)(scope), name: link.name },
-            select: { qboId: true, qboType: true, fields: true },
+            select: { qboId: true, qboType: true, fields: true, group: true },
         });
         return {
             name: link.name,
             qboId: row?.qboId ?? null,
             qboType: row?.qboType ?? null,
             fields: (0, tax_service_1.parseNameFields)(row?.fields),
+            group: row?.group ?? null,
         };
     }
     async saveLink(scope, link, entity) {
-        const data = { qboId: entity.id, qboType: entity.type };
+        const group = await (0, qbo_group_lock_1.groupForQboType)(this.prisma, scope, entity.type);
+        const data = {
+            qboId: entity.id,
+            qboType: entity.type,
+            ...(group ? { group } : {}),
+        };
         if ('subNameId' in link) {
             await this.prisma.subName.updateMany({
                 where: { id: link.subNameId, bookId: scope.bookId },
@@ -942,11 +1168,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         void this.pushProfile(companyId, scope, link).catch((err) => this.logger.warn(`book #${scope.bookId}: QuickBooks profile not sent: ${String(err)}`));
     }
     async pushProfile(companyId, scope, link) {
-        const qbo = await this.prisma.quickBooksAccount.findUnique({
-            where: { companyId },
-            select: { updateQuickbooks: true, lastError: true },
-        });
-        if (!qbo?.updateQuickbooks || qbo.lastError)
+        if ((await (0, qbo_push_state_1.qboPushState)(this.prisma, companyId)) !== 'ON')
             return;
         const ours = await this.linkOf(scope, link);
         if (!ours)

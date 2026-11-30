@@ -2,7 +2,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { QuickBooksSyncService } from '../quickbooks-sync/quickbooks-sync.service';
 import { CustomerAccountsService, type AccountView } from './customer-accounts.service';
 import { CustomColumnsService, type CustomColumnView } from './custom-columns.service';
-import { EditTransactionDto } from './dto/agency.dto';
+import { BookkeepingService } from './bookkeeping.service';
+import { EditTransactionDto, SetMemoDto } from './dto/agency.dto';
 import { CustomAnswerDto } from './dto/custom-column.dto';
 import { LedgerQueryDto } from './dto/ledger-query.dto';
 import { LedgerQueryService } from './ledger-query.service';
@@ -15,6 +16,8 @@ export interface StaffTransactionRow {
     kind: 'transaction' | 'split';
     splitOfId: number | null;
     date: string | null;
+    description: string;
+    bankDescription: string | null;
     name: string | null;
     subName: string | null;
     category: string;
@@ -43,13 +46,17 @@ export declare class StaffTransactionsController {
     private readonly qbo;
     private readonly prisma;
     private readonly columns;
+    private readonly bookkeeping;
     private readonly logger;
-    constructor(ledgerQuery: LedgerQueryService, accounts: CustomerAccountsService, nameMemory: NameMemoryService, qbo: QuickBooksSyncService, prisma: PrismaService, columns: CustomColumnsService);
+    constructor(ledgerQuery: LedgerQueryService, accounts: CustomerAccountsService, nameMemory: NameMemoryService, qbo: QuickBooksSyncService, prisma: PrismaService, columns: CustomColumnsService, bookkeeping: BookkeepingService);
     private cellsOf;
     page(staff: StaffBook, dto: LedgerQueryDto): Promise<StaffTransactionPage>;
     summary(staff: StaffBook, dto: LedgerQueryDto): Promise<LedgerSummary>;
     categories(staff: StaffBook): Promise<AccountView[]>;
     customColumns(staff: StaffBook): Promise<CustomColumnView[]>;
     answer(_companyId: number, id: number, columnId: number, staff: StaffBook, dto: CustomAnswerDto): Promise<Record<number, StaffCell>>;
+    setMemo(_companyId: number, id: number, staff: StaffBook, dto: SetMemoDto): Promise<{
+        memo: string | null;
+    }>;
     edit(_companyId: number, id: number, staff: StaffBook, dto: EditTransactionDto): Promise<void>;
 }

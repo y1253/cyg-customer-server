@@ -489,6 +489,17 @@ export class SetProductDto {
   itemName!: string;
 }
 
+/**
+ * step11 part 6 (2026-11-29): `PATCH …/transactions/:id/memo` — the row's own description
+ * ('' = back to the bank's).
+ */
+export class SetMemoDto {
+  @Transform(trim)
+  @IsString()
+  @MaxLength(512)
+  memo!: string;
+}
+
 /** step2 (2026-11-15): `PATCH /api/bookkeeping/sub-names/:id` — a sub-name's category. */
 export class SetSubNameCategoryDto {
   @Transform(trim)

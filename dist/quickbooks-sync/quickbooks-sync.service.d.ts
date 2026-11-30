@@ -13,6 +13,7 @@ export declare class QuickBooksSyncService {
     private readonly again;
     private readonly timers;
     private sweeping;
+    private readonly groupsSynced;
     constructor(prisma: PrismaService, client: QboSystemClient, tax: TaxService);
     syncSoon(bookId: number): void;
     sweep(): Promise<void>;
@@ -28,6 +29,8 @@ export declare class QuickBooksSyncService {
     private runBook;
     private removeOrphans;
     private subNamesOf;
+    private syncLinkedGroups;
+    private taxCodes;
     private linkedAnswers;
     private familyOf;
     private push;
@@ -36,6 +39,7 @@ export declare class QuickBooksSyncService {
     private listId;
     private refsFor;
     private accountId;
+    private qboAccounts;
     private bankAccountId;
     private matchBankAccount;
     private qboBankAccounts;

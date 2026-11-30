@@ -212,6 +212,11 @@ let BookkeepingController = class BookkeepingController {
     setProduct(scope, id, dto) {
         return this.splits.setProduct(scope, id, dto.itemName);
     }
+    async setMemo(scope, id, dto) {
+        const memo = await this.bookkeeping.setMemo(scope, id, dto.memo);
+        this.qbo.syncSoon(scope.bookId);
+        return { memo };
+    }
     subNameList(scope) {
         return this.subNames.list(scope);
     }
@@ -637,6 +642,15 @@ __decorate([
     __metadata("design:paramtypes", [Object, Number, agency_dto_1.SetProductDto]),
     __metadata("design:returntype", Promise)
 ], BookkeepingController.prototype, "setProduct", null);
+__decorate([
+    (0, common_1.Patch)('transactions/:id/memo'),
+    __param(0, (0, book_scope_guard_1.Book)()),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number, agency_dto_1.SetMemoDto]),
+    __metadata("design:returntype", Promise)
+], BookkeepingController.prototype, "setMemo", null);
 __decorate([
     (0, common_1.Get)('sub-names'),
     __param(0, (0, book_scope_guard_1.Book)()),

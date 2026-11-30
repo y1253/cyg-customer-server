@@ -17,6 +17,8 @@ exports.fillMissing = fillMissing;
 const common_1 = require("@nestjs/common");
 const phone_number_util_1 = require("../customer-auth/phone-number.util");
 const prisma_service_1 = require("../prisma/prisma.service");
+const category_key_util_1 = require("./category-key.util");
+const qbo_group_lock_1 = require("./qbo-group-lock");
 const chart_of_accounts_1 = require("./chart-of-accounts");
 const custom_columns_service_1 = require("./custom-columns.service");
 const customer_accounts_service_1 = require("./customer-accounts.service");
@@ -142,6 +144,7 @@ let QboImportService = QboImportService_1 = class QboImportService {
         const plan = cleanPlan(raw);
         const errors = [];
         const { map, created } = await this.categories(scope, plan.categories, errors);
+        await this.adoptQboSpellings(scope, [...new Set(map.values())], errors);
         const ours = (c) => c ? (map.get(c.toLowerCase()) ?? null) : null;
         let subNames = 0;
         const subOf = new Map();
@@ -382,9 +385,10 @@ let QboImportService = QboImportService_1 = class QboImportService {
                         await this.tax.setNameFields(scope, p.payee, merged);
                 }
                 const id = await (0, sub_name_parents_1.ledgerNameId)(this.prisma, scope, p.payee);
+                const group = await (0, qbo_group_lock_1.groupForQboType)(this.prisma, scope, p.qboType);
                 await this.prisma.ledgerName.updateMany({
                     where: { id, qboId: null },
-                    data: { qboId: p.qboId, qboType: p.qboType },
+                    data: { qboId: p.qboId, qboType: p.qboType, ...(group && { group }) },
                 });
                 done++;
             }
@@ -526,6 +530,64 @@ let QboImportService = QboImportService_1 = class QboImportService {
             select: { id: true },
         });
         return subs.map((x) => x.id);
+    }
+    async adoptQboSpellings(scope, names, errors) {
+        const own = await this.prisma.customerAccount.findMany({
+            where: { ...(0, scope_1.scopeWhere)(scope), name: { in: [...names] } },
+            select: { id: true, name: true, replaces: true },
+        });
+        let done = 0;
+        for (const acc of own) {
+            const twin = (0, category_key_util_1.chartTwinOf)(acc.name);
+            if (!twin || acc.replaces === twin)
+                continue;
+            try {
+                const taken = await this.prisma.customerAccount.findFirst({
+                    where: { ...(0, scope_1.scopeWhere)(scope), replaces: twin, id: { not: acc.id } },
+                    select: { name: true },
+                });
+                if (taken)
+                    continue;
+                const used = await this.prisma.bankTransaction.count({
+                    where: {
+                        ...(0, scope_1.scopeWhere)(scope),
+                        OR: [
+                            { offsetAccount: twin },
+                            { debitAccount: twin },
+                            { creditAccount: twin },
+                        ],
+                    },
+                });
+                if (used) {
+                    await this.accounts.mergeAccounts(scope, twin, acc.name);
+                }
+                else {
+                    await this.prisma.customerNameRule.updateMany({
+                        where: { ...(0, scope_1.scopeWhere)(scope), category: twin },
+                        data: { category: acc.name },
+                    });
+                    await this.prisma.customerItemRule.updateMany({
+                        where: { ...(0, scope_1.scopeWhere)(scope), category: twin },
+                        data: { category: acc.name },
+                    });
+                }
+                await this.prisma.customerAccount.update({
+                    where: { id: acc.id },
+                    data: { replaces: twin },
+                });
+                const subs = await this.prisma.subName.findMany({
+                    where: { bookId: scope.bookId, category: twin },
+                    select: { id: true },
+                });
+                for (const s of subs)
+                    await this.subNames.setCategory(scope, s.id, acc.name);
+                done++;
+            }
+            catch (err) {
+                errors.push(`category “${acc.name}” in place of “${twin}”: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        return done;
     }
     async categories(scope, list, errors) {
         const own = new Set((await this.accounts.list(scope))
@@ -723,5 +785,6 @@ const kindLabel = (kind) => ({
     FIELD: 'field',
     LOCATION: 'location',
     CUSTOMER: 'customer',
+    TAXCODE: 'tax code',
 })[kind];
 //# sourceMappingURL=qbo-import.service.js.map

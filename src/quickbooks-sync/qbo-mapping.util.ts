@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { categoryKey } from '../bookkeeping/category-key.util';
 import type { AccountType } from '../bookkeeping/chart-of-accounts';
 
 /**
@@ -17,6 +18,11 @@ export interface QboLine {
   className?: string | null;
   /** step11 part 4: the line's QuickBooks customer / project (the CUSTOMER column). */
   customerName?: string | null;
+  /**
+   * step11 part 6: the line's QuickBooks tax code (the TAXCODE column) — QuickBooks then
+   * works the tax out of the amount itself (tax-inclusive).
+   */
+  taxCode?: string | null;
 }
 
 /** step11 part 3: a QuickBooks custom field's value (`ref` = its DefinitionId). */
@@ -35,6 +41,8 @@ export interface QboFamily {
   /** The payee; null = no entity on the QuickBooks side. */
   name: string | null;
   description: string;
+  /** step11 part 6: the customer's / staff's own description (null = the bank's). */
+  memo?: string | null;
   kind: 'BANK' | 'CREDIT_CARD';
   /** The `PlaidAccount` its statement belongs to (its QuickBooks bank account). */
   plaidAccountId: number;
@@ -48,6 +56,11 @@ export interface QboFamily {
    * null = a "-mix" payee, linked to nothing. Not part of the hash.
    */
   link?: QboPayeeLink | null;
+  /**
+   * step11 part 6: the same transaction without tax codes, its tax-rule splits as their own
+   * lines — sent instead when QuickBooks refuses the tax. Not part of the hash.
+   */
+  untaxedLines?: QboLine[];
 }
 
 /** step11 part 5: which of ours a QuickBooks payee is — a sub-name or a name. */
@@ -72,6 +85,7 @@ export function familyLines(
     description: string | null;
     className?: string | null;
     customerName?: string | null;
+    taxCode?: string | null;
   },
   splits: ReadonlyArray<{
     amount: number;
@@ -79,16 +93,20 @@ export function familyLines(
     description: string | null;
     className?: string | null;
     customerName?: string | null;
+    taxCode?: string | null;
   }>,
 ): QboLine[] {
   const total = Math.abs(cents(parent.amount));
-  // step11 part 3: a split's own class, else its transaction's (step11 part 4: its customer too).
+  // step11 part 3: a split's own class, else its transaction's (step11 part 4: its customer
+  // too; step11 part 6: its tax code too).
   const withClass = (
     c: string | null | undefined,
     customer?: string | null,
+    taxCode?: string | null,
   ) => ({
     ...(c ? { className: c } : {}),
     ...(customer ? { customerName: customer } : {}),
+    ...(taxCode ? { taxCode } : {}),
   });
   const parts = splits.map((s) => ({
     category: s.category,
@@ -97,6 +115,7 @@ export function familyLines(
     ...withClass(
       s.className || parent.className,
       s.customerName || parent.customerName,
+      s.taxCode || parent.taxCode,
     ),
   }));
   const taken = parts.reduce((sum, p) => sum + p.cents, 0);
@@ -106,11 +125,53 @@ export function familyLines(
       category: parent.category,
       cents: total - taken,
       description: parent.description,
-      ...withClass(parent.className, parent.customerName),
+      ...withClass(parent.className, parent.customerName, parent.taxCode),
     });
   }
   for (const p of parts) if (p.cents > 0) lines.push(p);
   return lines;
+}
+
+/**
+ * step11 part 6 (2026-11-29): QuickBooks works the tax out itself (user's decision), so a
+ * split rule's tax cut (a rule with no category of its own — `taxRuleIds`) on a line that has
+ * a tax code is folded back into the line it was cut from: into that split when it came from
+ * a split, else simply left out (the transaction's own line grows by it). Other splits stay.
+ */
+export function foldTaxSplits<
+  T extends {
+    id: number;
+    amount: number;
+    splitRuleId: number | null;
+    ruleSourceId: number | null;
+  },
+>(
+  splits: readonly T[],
+  taxRuleIds: ReadonlySet<number>,
+  taxedSource: (sourceId: number) => boolean,
+): T[] {
+  const folded = splits.filter(
+    (s) =>
+      s.splitRuleId !== null &&
+      taxRuleIds.has(s.splitRuleId) &&
+      s.ruleSourceId !== null &&
+      taxedSource(s.ruleSourceId),
+  );
+  if (!folded.length) return [...splits];
+  const gone = new Set(folded.map((s) => s.id));
+  const extra = new Map<number, number>();
+  for (const s of folded)
+    extra.set(s.ruleSourceId!, (extra.get(s.ruleSourceId!) ?? 0) + s.amount);
+  return splits
+    .filter((s) => !gone.has(s.id))
+    .map((s) =>
+      extra.has(s.id)
+        ? {
+            ...s,
+            amount: Math.round((s.amount + (extra.get(s.id) ?? 0)) * 100) / 100,
+          }
+        : s,
+    );
 }
 
 /**
@@ -195,6 +256,116 @@ export function qboPayeeOf(
     return qboPayeeName(name, true) || null;
   }
   return qboText(subName?.trim() || name) || null;
+}
+
+/**
+ * step11 part 6 (2026-11-29): which sub-names are their OWN QuickBooks payee — only while
+ * their parent has two or more ordinary ones (`splitKey` '') holding rows of their own (not
+ * only a split rule's cuts). A name with one sub-name, or empty ones a split import made,
+ * is pushed under the name itself (user: "one category + one vendor").
+ */
+export function ownPayeeSubNames(
+  subs: ReadonlyArray<{
+    id: number;
+    nameId: number;
+    splitKey: string;
+    /** Its rows that are not a split rule's cut. */
+    rows: number;
+  }>,
+): Set<number> {
+  const byParent = new Map<number, number[]>();
+  for (const s of subs) {
+    if (s.splitKey || s.rows <= 0) continue;
+    const list = byParent.get(s.nameId) ?? [];
+    list.push(s.id);
+    byParent.set(s.nameId, list);
+  }
+  const own = new Set<number>();
+  for (const ids of byParent.values())
+    if (ids.length >= 2) for (const id of ids) own.add(id);
+  return own;
+}
+
+/** step11 part 6: a QuickBooks account as read (active ones only). */
+export interface QboAccountRow {
+  id: string;
+  name: string;
+  /** "Parent:Child" for a sub-account. */
+  fqn: string;
+  type: string;
+}
+
+const EXACT_ONLY_TYPES = new Set([
+  'Bank',
+  'Credit Card',
+  'Accounts Receivable',
+  'Accounts Payable',
+]);
+const EXPENSE_TYPES = new Set([
+  'Expense',
+  'Other Expense',
+  'Cost of Goods Sold',
+]);
+const INCOME_TYPES = new Set(['Income', 'Other Income']);
+
+/**
+ * step11 part 6 (2026-11-29): the QuickBooks account a category posts to, out of the file's
+ * accounts — its exact Name (any case), else its full "Parent:Child" name, else the same
+ * account spelled another way (`categoryKey`: "Office Expense" = "Office expenses"). Bank,
+ * card, receivable and payable accounts count only on an exact name. Several fits: one of
+ * the money's side (expense out, income in) first, then the oldest (lowest Id). null = make it.
+ */
+export function pickQboAccount(
+  wanted: string,
+  accounts: readonly QboAccountRow[],
+  moneyOut: boolean,
+): QboAccountRow | null {
+  const lower = wanted.trim().toLowerCase();
+  const spaced = (v: string) =>
+    v.replace(/:/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  const key = categoryKey(wanted);
+  const tiers: Array<(a: QboAccountRow) => boolean> = [
+    (a) => a.name.trim().toLowerCase() === lower,
+    (a) => a.fqn.trim().toLowerCase() === lower || spaced(a.fqn) === lower,
+    (a) =>
+      !!key &&
+      !EXACT_ONLY_TYPES.has(a.type) &&
+      (categoryKey(a.name) === key || categoryKey(a.fqn) === key),
+  ];
+  const side = moneyOut ? EXPENSE_TYPES : INCOME_TYPES;
+  const rank = (a: QboAccountRow) => (side.has(a.type) ? 0 : 1);
+  const idOf = (a: QboAccountRow) => Number(a.id) || Number.MAX_SAFE_INTEGER;
+  for (const fits of tiers) {
+    const found = accounts.filter(fits);
+    if (!found.length) continue;
+    return [...found].sort((x, y) => rank(x) - rank(y) || idOf(x) - idOf(y))[0];
+  }
+  return null;
+}
+
+/**
+ * step11 part 6: the Names-tab group a QuickBooks payee type IS (a Vendor cannot become a
+ * Customer there, so the group is QuickBooks'); an Employee goes to the book's "Employees"
+ * group (`employeesKey`).
+ */
+export function qboGroupOf(
+  type: string | null,
+  employeesKey: string,
+): string | null {
+  if (type === 'Vendor') return 'SUPPLIER';
+  if (type === 'Customer') return 'CUSTOMER';
+  if (type === 'Employee') return employeesKey;
+  return null;
+}
+
+/** step11 part 6: what a payee not in QuickBooks yet is made as — its group, else the money's side. */
+export function qboEntityTypeFor(
+  group: string | null | undefined,
+  moneyOut: boolean,
+): 'Vendor' | 'Customer' {
+  if (group === 'SUPPLIER') return 'Vendor';
+  if (group === 'CUSTOMER') return 'Customer';
+  return moneyOut ? 'Vendor' : 'Customer';
 }
 
 /** step11 part 5: one profile field of a name (`LedgerName.fields` / `SubName.fields`). */
@@ -293,9 +464,19 @@ export function repointEntity(
   const syncToken =
     typeof txn.SyncToken === 'string' ? { SyncToken: txn.SyncToken } : {};
   const ref = { value: to.id, type: to.type };
+  // step11 part 6: QuickBooks refuses a sparse Purchase update without PaymentType +
+  // AccountRef, a Deposit's without DepositToAccountRef (the 2026-11-27 history-fix refusal).
+  const required = (keys: string[]) =>
+    Object.fromEntries(
+      keys.filter((k) => txn[k] !== undefined).map((k) => [k, txn[k]]),
+    );
   if (type === 'Purchase') {
     if (refId(txn.EntityRef) !== fromId) return null;
-    return { ...syncToken, EntityRef: ref };
+    return {
+      ...syncToken,
+      ...required(['PaymentType', 'AccountRef']),
+      EntityRef: ref,
+    };
   }
   const lines = Array.isArray(txn.Line)
     ? (txn.Line as Array<Record<string, unknown>>)
@@ -309,7 +490,9 @@ export function repointEntity(
     changed = true;
     return { ...line, DepositLineDetail: { ...detail, Entity: ref } };
   });
-  return changed ? { ...syncToken, Line } : null;
+  return changed
+    ? { ...syncToken, ...required(['DepositToAccountRef']), Line }
+    : null;
 }
 
 /** A string literal in a QuickBooks query (`'Owner\'s Loan'`). */
@@ -332,8 +515,11 @@ export function familyHash(family: QboFamily): string {
         ? [l.category, l.cents, l.description, l.className]
         : [l.category, l.cents, l.description];
       if (l.customerName) key.push({ customer: l.customerName });
+      // step11 part 6: likewise a tax code.
+      if (l.taxCode) key.push({ tax: l.taxCode });
       return key;
     }),
+    ...(family.memo ? { memo: family.memo } : {}),
     ...(family.fields?.length
       ? { fields: family.fields.map((f) => [f.ref, f.value]) }
       : {}),
@@ -353,6 +539,11 @@ export interface QboRefs {
   departmentId?: string | null;
   /** step11 part 4: customer name → QuickBooks Customer id (a name missing = no CustomerRef). */
   customerIds?: ReadonlyMap<string, string>;
+  /**
+   * step11 part 6: tax code name → its id and the rates of this transaction's side (sales
+   * for a Deposit, purchase for a Purchase). A code missing = no TaxCodeRef on the line.
+   */
+  taxCodes?: ReadonlyMap<string, { id: string; rates: readonly number[] }>;
 }
 
 /** step11 part 3: what to leave out of the body (QuickBooks refused it on this file). */
@@ -362,6 +553,21 @@ export interface QboBodyOmit {
   /** step11 part 4 */
   locations?: boolean;
   customers?: boolean;
+  /** step11 part 6: send `untaxedLines`, with no tax codes. */
+  taxes?: boolean;
+}
+
+/**
+ * step11 part 6: what a tax-inclusive line of `gross` cents is before its tax — gross ×
+ * 100 / (100 + Σ rates), to the cent. QuickBooks works the tax out from there.
+ */
+export function inclusiveNetCents(
+  gross: number,
+  rates: readonly number[],
+): number {
+  const sum = rates.reduce((a, r) => a + r, 0);
+  if (!sum) return gross;
+  return Math.round((gross * 100) / (100 + sum));
 }
 
 const money = (c: number): number => Number((c / 100).toFixed(2));
@@ -374,9 +580,32 @@ export function qboBody(
 ): Record<string, unknown> {
   const moneyOut = family.cents < 0;
   const note = qboText(
-    `${family.description} · bank feed ${family.externalId}`,
+    `${family.memo?.trim() || family.description} · bank feed ${family.externalId}`,
     4000,
   );
+  // step11 part 6: lines with a tax code QuickBooks has → tax-inclusive, QuickBooks works it out.
+  const lines =
+    omit.taxes && family.untaxedLines ? family.untaxedLines : family.lines;
+  const taxOf = (l: QboLine) =>
+    !omit.taxes && l.taxCode ? refs.taxCodes?.get(l.taxCode) : undefined;
+  const taxed = lines.some((l) => taxOf(l));
+  const amounts = (l: QboLine): Record<string, unknown> => {
+    const tax = taxed ? taxOf(l) : undefined;
+    if (!tax) return { Amount: money(l.cents) };
+    return {
+      Amount: money(inclusiveNetCents(l.cents, tax.rates)),
+      TaxInclusiveAmt: money(l.cents),
+    };
+  };
+  const taxRef = (l: QboLine, deposit: boolean): Record<string, unknown> => {
+    const tax = taxed ? taxOf(l) : undefined;
+    if (!tax) return {};
+    return {
+      TaxCodeRef: { value: tax.id },
+      ...(deposit ? { TaxApplicableOn: 'Sales' } : {}),
+    };
+  };
+  const taxHeader = taxed ? { GlobalTaxCalculation: 'TaxInclusive' } : {};
   const accountOf = (category: string): string => {
     const id = refs.accountIds.get(qboCategoryName(category, moneyOut));
     if (!id) throw new Error(`No QuickBooks account for "${category}"`);
@@ -416,11 +645,12 @@ export function qboBody(
       DepositToAccountRef: { value: refs.bankAccountId },
       TxnDate: family.date,
       PrivateNote: note,
+      ...taxHeader,
       ...custom,
       ...department,
-      Line: family.lines.map((l) => ({
+      Line: lines.map((l) => ({
         DetailType: 'DepositLineDetail',
-        Amount: money(l.cents),
+        ...amounts(l),
         ...(l.description ? { Description: qboText(l.description, 4000) } : {}),
         DepositLineDetail: {
           AccountRef: { value: accountOf(l.category) },
@@ -428,6 +658,7 @@ export function qboBody(
             ? { Entity: { value: refs.entity.id, type: refs.entity.type } }
             : {}),
           ...classRef(l),
+          ...taxRef(l, true),
         },
       })),
     };
@@ -441,16 +672,18 @@ export function qboBody(
     ...(refs.entity
       ? { EntityRef: { value: refs.entity.id, type: refs.entity.type } }
       : {}),
+    ...taxHeader,
     ...custom,
     ...department,
-    Line: family.lines.map((l) => ({
+    Line: lines.map((l) => ({
       DetailType: 'AccountBasedExpenseLineDetail',
-      Amount: money(l.cents),
+      ...amounts(l),
       ...(l.description ? { Description: qboText(l.description, 4000) } : {}),
       AccountBasedExpenseLineDetail: {
         AccountRef: { value: accountOf(l.category) },
         ...classRef(l),
         ...customerRef(l),
+        ...taxRef(l, false),
       },
     })),
   };

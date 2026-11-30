@@ -23,6 +23,7 @@ exports.QBO_COLUMN_KINDS = [
     'FIELD',
     'LOCATION',
     'CUSTOMER',
+    'TAXCODE',
 ];
 const qboColumnKind = (v) => exports.QBO_COLUMN_KINDS.includes(v) ? v : null;
 exports.qboColumnKind = qboColumnKind;

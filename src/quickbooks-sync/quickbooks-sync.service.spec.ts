@@ -110,7 +110,9 @@ describe('QuickBooksSyncService — step11 part 3', () => {
         new QboCallError(400, 'Invalid CustomField DefinitionId'),
       )
       .mockResolvedValue({});
-    const query = jest.fn().mockResolvedValue({ Account: [{ Id: '50' }] });
+    const query = jest.fn().mockResolvedValue({
+      Account: [{ Id: '50', Name: 'Office Expense', AccountType: 'Expense' }],
+    });
     const rowUpdate = jest.fn().mockResolvedValue({});
     const service = new QuickBooksSyncService(
       { bankTransaction: { update: rowUpdate } } as never,
@@ -250,6 +252,7 @@ describe('QuickBooksSyncService — the payee link', () => {
         findFirst: jest.fn().mockResolvedValue(sub),
         updateMany: subUpdate,
       },
+      ledgerName: { findFirst: jest.fn().mockResolvedValue({ group: null }) },
     };
     const query = jest.fn((_c: number, q: string) => {
       const byId = /from Vendor where Id = '(\w+)'/.exec(q);
@@ -334,7 +337,7 @@ describe('QuickBooksSyncService — the payee link', () => {
     });
     expect(subUpdate).toHaveBeenCalledWith({
       where: { id: 9, bookId: 2 },
-      data: { qboId: '501', qboType: 'Vendor' },
+      data: { qboId: '501', qboType: 'Vendor', group: 'SUPPLIER' },
     });
   });
 });

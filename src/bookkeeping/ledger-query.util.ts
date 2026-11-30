@@ -241,6 +241,7 @@ export function queryLedger(
       (!query.near || !t.kind || t.kind === 'split') &&
       (!q ||
         t.description.toLowerCase().includes(q) ||
+        !!t.memo?.toLowerCase().includes(q) ||
         (!!query.near &&
           Math.abs(t.amount)
             .toFixed(2)
@@ -280,7 +281,7 @@ export function queryLedger(
     // step8: the posting date is THE date (sorted by it, like the reports).
     { key: 'date', kind: 'date', value: (t) => t.postingDate ?? t.pendingDate },
     { key: 'name', kind: 'text', value: nameOf },
-    { key: 'description', kind: 'text', value: (t) => t.description },
+    { key: 'description', kind: 'text', value: (t) => t.memo ?? t.description },
     { key: 'product', kind: 'text', value: (t) => t.itemName ?? null },
     {
       key: 'amount',

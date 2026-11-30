@@ -11,7 +11,7 @@ import { CommunicationsService, type ChannelSummary, type CommPage } from './com
 import { NameMemoryService } from './name-memory.service';
 import { ProductMemoryService } from './product-memory.service';
 import type { ProductView } from './product-memory.util';
-import { ApplySplitRuleDto, CreateAccountDto, CreateAgencyDto, EditTransactionDto, MoveStatementDto, ResetNameRuleDto, ResetAccountTypeDto, MergeAccountsDto, RenameAccountDto, MergeNamesDto, NameGroupDto, SetNameFieldsDto, SetNameGroupDto, SetAccountCurrencyDto, ResetProductRuleDto, SaveSplitsDto, EditSplitDto, SetProductDto, SetSubNameCategoryDto, SetSubNameParentDto, SubNameSettingsDto, SetAccountTypeDto, SaveNameRuleDto, MergeProductsDto, SaveProductRuleDto, SetAttachmentTransactionDto, SetCurrencyDto, SetNameAgenciesDto, SplitGroupDto, UpdateSplitGroupDto, UpdateAgencyDto } from './dto/agency.dto';
+import { ApplySplitRuleDto, CreateAccountDto, CreateAgencyDto, EditTransactionDto, MoveStatementDto, ResetNameRuleDto, ResetAccountTypeDto, MergeAccountsDto, RenameAccountDto, MergeNamesDto, NameGroupDto, SetNameFieldsDto, SetNameGroupDto, SetAccountCurrencyDto, ResetProductRuleDto, SaveSplitsDto, EditSplitDto, SetMemoDto, SetProductDto, SetSubNameCategoryDto, SetSubNameParentDto, SubNameSettingsDto, SetAccountTypeDto, SaveNameRuleDto, MergeProductsDto, SaveProductRuleDto, SetAttachmentTransactionDto, SetCurrencyDto, SetNameAgenciesDto, SplitGroupDto, UpdateSplitGroupDto, UpdateAgencyDto } from './dto/agency.dto';
 import { ReportsQueryDto } from './dto/reports-query.dto';
 import { LedgerQueryDto } from './dto/ledger-query.dto';
 import { LedgerQueryService, type LedgerPage } from './ledger-query.service';
@@ -83,6 +83,9 @@ export declare class BookkeepingController {
     deleteSplit(scope: BookScope, id: number): Promise<void>;
     applySplitRule(scope: BookScope, id: number, dto: ApplySplitRuleDto): Promise<OneTimeResult>;
     setProduct(scope: BookScope, id: number, dto: SetProductDto): Promise<void>;
+    setMemo(scope: BookScope, id: number, dto: SetMemoDto): Promise<{
+        memo: string | null;
+    }>;
     subNameList(scope: BookScope): Promise<SubNameView[]>;
     setSubNameCategory(scope: BookScope, id: number, dto: SetSubNameCategoryDto): Promise<void>;
     setSubNameSettings(scope: BookScope, id: number, dto: SubNameSettingsDto): Promise<void>;

@@ -146,6 +146,11 @@ export interface TransactionView {
   pendingDate: string | null;
   postingDate: string | null;
   description: string;
+  /**
+   * step11 part 6 (2026-11-29): the customer's / staff's own description of a transaction
+   * (QuickBooks' memo); absent = the bank's `description`.
+   */
+  memo?: string;
   /** The payee / payer the AI read out of the description; null when it found none. */
   name: string | null;
   /** The receipt line the row is for ("Pampers") — the Product column. */
@@ -659,6 +664,7 @@ export class BookkeepingService {
       pendingDate: day(r.pendingDate),
       postingDate: day(r.postingDate),
       description: r.description,
+      ...(r.memo && { memo: r.memo }),
       name: r.name,
       ...(r.itemName && { itemName: r.itemName }),
       ...(r.subNameId !== null &&
@@ -853,6 +859,30 @@ export class BookkeepingService {
         amount: Number(r.amount),
       })),
     });
+  }
+
+  /**
+   * step11 part 6 (2026-11-29): a transaction's own description — what QuickBooks shows as
+   * its memo. The bank's `description` never changes (rules and fingerprints read it); empty,
+   * or the same as the bank's, = none. Top-level transactions only.
+   */
+  async setMemo(
+    scope: BookScope,
+    id: number,
+    raw: string,
+  ): Promise<string | null> {
+    const row = await this.prisma.bankTransaction.findFirst({
+      where: { id, ...scopeWhere(scope), splitOfId: null },
+      select: { id: true, description: true },
+    });
+    if (!row) throw new NotFoundException('Transaction not found');
+    const text = raw.replace(/\s+/g, ' ').trim().slice(0, 512);
+    const memo = text && text !== row.description.trim() ? text : null;
+    await this.prisma.bankTransaction.update({
+      where: { id },
+      data: { memo },
+    });
+    return memo;
   }
 
   /**
@@ -1062,9 +1092,7 @@ export class BookkeepingService {
           : 'Its opening or closing balance is still unknown, so its transactions are NOT checked. Read it again with retry_statement (a note quoting the printed balances) so they are.';
     // 2026-11-25 (TD 4051 #220): a "didn't match" is the PREVIOUS statement's doing; the AI
     // set this one's closing, said "the balances add up" and the break stayed.
-    const carry = saved
-      ?.get(s.id)
-      ?.some((e) => e.kind === 'MISMATCH')
+    const carry = saved?.get(s.id)?.some((e) => e.kind === 'MISMATCH')
       ? await this.carryOverAdvice(scope, s.id)
       : null;
     const advice = [fitAdvice, carry].filter(Boolean).join(' ');

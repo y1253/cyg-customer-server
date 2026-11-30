@@ -21,7 +21,8 @@ import {
   CustomColumnsService,
   type CustomColumnView,
 } from './custom-columns.service';
-import { EditTransactionDto } from './dto/agency.dto';
+import { BookkeepingService } from './bookkeeping.service';
+import { EditTransactionDto, SetMemoDto } from './dto/agency.dto';
 import { CustomAnswerDto } from './dto/custom-column.dto';
 import { LedgerQueryDto, ledgerQueryOf } from './dto/ledger-query.dto';
 import { LedgerQueryService } from './ledger-query.service';
@@ -30,13 +31,20 @@ import { NameMemoryService } from './name-memory.service';
 import { bookLabel } from './scope';
 import { Staff, StaffBookGuard, type StaffBook } from './staff-book.guard';
 
-/** One row of the internal app's "Bank transactions" tab — never the bank description. */
+/**
+ * One row of the internal app's "Bank transactions" tab. step11 part 6 (2026-11-29): with its
+ * description — the row's own (QuickBooks' memo), else the bank's — editable by management.
+ */
 export interface StaffTransactionRow {
   key: string;
   id: number;
   kind: 'transaction' | 'split';
   splitOfId: number | null;
   date: string | null;
+  /** The row's own description, else the bank's. */
+  description: string;
+  /** The bank's text, when the row has its own (null = `description` is the bank's). */
+  bankDescription: string | null;
   name: string | null;
   subName: string | null;
   category: string;
@@ -45,7 +53,11 @@ export interface StaffTransactionRow {
   fullAmount: number | null;
   account: string;
   /** Transactions only: where it stands in QuickBooks. */
-  qbo: { id: string | null; syncedAt: string | null; error: string | null } | null;
+  qbo: {
+    id: string | null;
+    syncedAt: string | null;
+    error: string | null;
+  } | null;
   /** step11 part 4: its answers in the book's own columns (column id → cell). */
   custom: Record<number, StaffCell>;
 }
@@ -79,6 +91,7 @@ export class StaffTransactionsController {
     private readonly qbo: QuickBooksSyncService,
     private readonly prisma: PrismaService,
     private readonly columns: CustomColumnsService,
+    private readonly bookkeeping: BookkeepingService,
   ) {}
 
   /** step11 part 4: the cells of these rows (splits too), live options only. */
@@ -142,6 +155,8 @@ export class StaffTransactionsController {
           kind: split ? 'split' : 'transaction',
           splitOfId: r.splitOfId ?? null,
           date: r.postingDate ?? r.pendingDate,
+          description: r.memo ?? r.description,
+          bankDescription: r.memo ? r.description : null,
           name: r.name,
           subName: r.subName?.name ?? null,
           category: r.offsetAccount,
@@ -199,6 +214,22 @@ export class StaffTransactionsController {
     );
     this.qbo.syncSoon(staff.scope.bookId);
     return (await this.cellsOf([id])).get(id) ?? {};
+  }
+
+  /** step11 part 6: a transaction's own description (QuickBooks' memo), then QuickBooks. */
+  @Patch(':id/memo')
+  async setMemo(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Staff() staff: StaffBook,
+    @Body() dto: SetMemoDto,
+  ): Promise<{ memo: string | null }> {
+    const memo = await this.bookkeeping.setMemo(staff.scope, id, dto.memo);
+    this.logger.log(
+      `staff user #${staff.staffUserId} set the description of transaction #${id} for ${bookLabel(staff.scope)}`,
+    );
+    this.qbo.syncSoon(staff.scope.bookId);
+    return { memo };
   }
 
   /** A transaction's name and / or category — the customer's own edit, then QuickBooks. */

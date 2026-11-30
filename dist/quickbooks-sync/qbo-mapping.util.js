@@ -2,33 +2,41 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.MIX_SUFFIX = exports.UNCATEGORIZED_INCOME = exports.UNCATEGORIZED_EXPENSE = void 0;
 exports.familyLines = familyLines;
+exports.foldTaxSplits = foldTaxSplits;
 exports.qboTypeOf = qboTypeOf;
 exports.qboCategoryName = qboCategoryName;
 exports.qboAccountType = qboAccountType;
 exports.qboText = qboText;
 exports.qboPayeeName = qboPayeeName;
 exports.qboPayeeOf = qboPayeeOf;
+exports.ownPayeeSubNames = ownPayeeSubNames;
+exports.pickQboAccount = pickQboAccount;
+exports.qboGroupOf = qboGroupOf;
+exports.qboEntityTypeFor = qboEntityTypeFor;
 exports.qboProfileBody = qboProfileBody;
 exports.qboProfileSame = qboProfileSame;
 exports.repointEntity = repointEntity;
 exports.qboQuote = qboQuote;
 exports.familyHash = familyHash;
+exports.inclusiveNetCents = inclusiveNetCents;
 exports.qboBody = qboBody;
 const node_crypto_1 = require("node:crypto");
+const category_key_util_1 = require("../bookkeeping/category-key.util");
 exports.UNCATEGORIZED_EXPENSE = 'Uncategorized Expense';
 exports.UNCATEGORIZED_INCOME = 'Uncategorized Income';
 const cents = (n) => Math.round(n * 100);
 function familyLines(parent, splits) {
     const total = Math.abs(cents(parent.amount));
-    const withClass = (c, customer) => ({
+    const withClass = (c, customer, taxCode) => ({
         ...(c ? { className: c } : {}),
         ...(customer ? { customerName: customer } : {}),
+        ...(taxCode ? { taxCode } : {}),
     });
     const parts = splits.map((s) => ({
         category: s.category,
         cents: Math.abs(cents(s.amount)),
         description: s.description,
-        ...withClass(s.className || parent.className, s.customerName || parent.customerName),
+        ...withClass(s.className || parent.className, s.customerName || parent.customerName, s.taxCode || parent.taxCode),
     }));
     const taken = parts.reduce((sum, p) => sum + p.cents, 0);
     const lines = [];
@@ -37,13 +45,33 @@ function familyLines(parent, splits) {
             category: parent.category,
             cents: total - taken,
             description: parent.description,
-            ...withClass(parent.className, parent.customerName),
+            ...withClass(parent.className, parent.customerName, parent.taxCode),
         });
     }
     for (const p of parts)
         if (p.cents > 0)
             lines.push(p);
     return lines;
+}
+function foldTaxSplits(splits, taxRuleIds, taxedSource) {
+    const folded = splits.filter((s) => s.splitRuleId !== null &&
+        taxRuleIds.has(s.splitRuleId) &&
+        s.ruleSourceId !== null &&
+        taxedSource(s.ruleSourceId));
+    if (!folded.length)
+        return [...splits];
+    const gone = new Set(folded.map((s) => s.id));
+    const extra = new Map();
+    for (const s of folded)
+        extra.set(s.ruleSourceId, (extra.get(s.ruleSourceId) ?? 0) + s.amount);
+    return splits
+        .filter((s) => !gone.has(s.id))
+        .map((s) => extra.has(s.id)
+        ? {
+            ...s,
+            amount: Math.round((s.amount + (extra.get(s.id) ?? 0)) * 100) / 100,
+        }
+        : s);
 }
 function qboTypeOf(family) {
     if (family.cents < 0)
@@ -96,6 +124,72 @@ function qboPayeeOf(name, subName, lines) {
     }
     return qboText(subName?.trim() || name) || null;
 }
+function ownPayeeSubNames(subs) {
+    const byParent = new Map();
+    for (const s of subs) {
+        if (s.splitKey || s.rows <= 0)
+            continue;
+        const list = byParent.get(s.nameId) ?? [];
+        list.push(s.id);
+        byParent.set(s.nameId, list);
+    }
+    const own = new Set();
+    for (const ids of byParent.values())
+        if (ids.length >= 2)
+            for (const id of ids)
+                own.add(id);
+    return own;
+}
+const EXACT_ONLY_TYPES = new Set([
+    'Bank',
+    'Credit Card',
+    'Accounts Receivable',
+    'Accounts Payable',
+]);
+const EXPENSE_TYPES = new Set([
+    'Expense',
+    'Other Expense',
+    'Cost of Goods Sold',
+]);
+const INCOME_TYPES = new Set(['Income', 'Other Income']);
+function pickQboAccount(wanted, accounts, moneyOut) {
+    const lower = wanted.trim().toLowerCase();
+    const spaced = (v) => v.replace(/:/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    const key = (0, category_key_util_1.categoryKey)(wanted);
+    const tiers = [
+        (a) => a.name.trim().toLowerCase() === lower,
+        (a) => a.fqn.trim().toLowerCase() === lower || spaced(a.fqn) === lower,
+        (a) => !!key &&
+            !EXACT_ONLY_TYPES.has(a.type) &&
+            ((0, category_key_util_1.categoryKey)(a.name) === key || (0, category_key_util_1.categoryKey)(a.fqn) === key),
+    ];
+    const side = moneyOut ? EXPENSE_TYPES : INCOME_TYPES;
+    const rank = (a) => (side.has(a.type) ? 0 : 1);
+    const idOf = (a) => Number(a.id) || Number.MAX_SAFE_INTEGER;
+    for (const fits of tiers) {
+        const found = accounts.filter(fits);
+        if (!found.length)
+            continue;
+        return [...found].sort((x, y) => rank(x) - rank(y) || idOf(x) - idOf(y))[0];
+    }
+    return null;
+}
+function qboGroupOf(type, employeesKey) {
+    if (type === 'Vendor')
+        return 'SUPPLIER';
+    if (type === 'Customer')
+        return 'CUSTOMER';
+    if (type === 'Employee')
+        return employeesKey;
+    return null;
+}
+function qboEntityTypeFor(group, moneyOut) {
+    if (group === 'SUPPLIER')
+        return 'Vendor';
+    if (group === 'CUSTOMER')
+        return 'Customer';
+    return moneyOut ? 'Vendor' : 'Customer';
+}
 const isMobile = (label) => /mobile|cell/i.test(label);
 function qboProfileBody(type, fields) {
     const of = (kind) => fields.filter((f) => f.kind === kind);
@@ -147,10 +241,15 @@ const refId = (ref) => {
 function repointEntity(type, txn, fromId, to) {
     const syncToken = typeof txn.SyncToken === 'string' ? { SyncToken: txn.SyncToken } : {};
     const ref = { value: to.id, type: to.type };
+    const required = (keys) => Object.fromEntries(keys.filter((k) => txn[k] !== undefined).map((k) => [k, txn[k]]));
     if (type === 'Purchase') {
         if (refId(txn.EntityRef) !== fromId)
             return null;
-        return { ...syncToken, EntityRef: ref };
+        return {
+            ...syncToken,
+            ...required(['PaymentType', 'AccountRef']),
+            EntityRef: ref,
+        };
     }
     const lines = Array.isArray(txn.Line)
         ? txn.Line
@@ -163,7 +262,9 @@ function repointEntity(type, txn, fromId, to) {
         changed = true;
         return { ...line, DepositLineDetail: { ...detail, Entity: ref } };
     });
-    return changed ? { ...syncToken, Line } : null;
+    return changed
+        ? { ...syncToken, ...required(['DepositToAccountRef']), Line }
+        : null;
 }
 function qboQuote(value) {
     return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
@@ -181,8 +282,11 @@ function familyHash(family) {
                 : [l.category, l.cents, l.description];
             if (l.customerName)
                 key.push({ customer: l.customerName });
+            if (l.taxCode)
+                key.push({ tax: l.taxCode });
             return key;
         }),
+        ...(family.memo ? { memo: family.memo } : {}),
         ...(family.fields?.length
             ? { fields: family.fields.map((f) => [f.ref, f.value]) }
             : {}),
@@ -190,10 +294,38 @@ function familyHash(family) {
     };
     return (0, node_crypto_1.createHash)('sha256').update(JSON.stringify(key)).digest('hex');
 }
+function inclusiveNetCents(gross, rates) {
+    const sum = rates.reduce((a, r) => a + r, 0);
+    if (!sum)
+        return gross;
+    return Math.round((gross * 100) / (100 + sum));
+}
 const money = (c) => Number((c / 100).toFixed(2));
 function qboBody(family, refs, omit = {}) {
     const moneyOut = family.cents < 0;
-    const note = qboText(`${family.description} · bank feed ${family.externalId}`, 4000);
+    const note = qboText(`${family.memo?.trim() || family.description} · bank feed ${family.externalId}`, 4000);
+    const lines = omit.taxes && family.untaxedLines ? family.untaxedLines : family.lines;
+    const taxOf = (l) => !omit.taxes && l.taxCode ? refs.taxCodes?.get(l.taxCode) : undefined;
+    const taxed = lines.some((l) => taxOf(l));
+    const amounts = (l) => {
+        const tax = taxed ? taxOf(l) : undefined;
+        if (!tax)
+            return { Amount: money(l.cents) };
+        return {
+            Amount: money(inclusiveNetCents(l.cents, tax.rates)),
+            TaxInclusiveAmt: money(l.cents),
+        };
+    };
+    const taxRef = (l, deposit) => {
+        const tax = taxed ? taxOf(l) : undefined;
+        if (!tax)
+            return {};
+        return {
+            TaxCodeRef: { value: tax.id },
+            ...(deposit ? { TaxApplicableOn: 'Sales' } : {}),
+        };
+    };
+    const taxHeader = taxed ? { GlobalTaxCalculation: 'TaxInclusive' } : {};
     const accountOf = (category) => {
         const id = refs.accountIds.get(qboCategoryName(category, moneyOut));
         if (!id)
@@ -229,11 +361,12 @@ function qboBody(family, refs, omit = {}) {
             DepositToAccountRef: { value: refs.bankAccountId },
             TxnDate: family.date,
             PrivateNote: note,
+            ...taxHeader,
             ...custom,
             ...department,
-            Line: family.lines.map((l) => ({
+            Line: lines.map((l) => ({
                 DetailType: 'DepositLineDetail',
-                Amount: money(l.cents),
+                ...amounts(l),
                 ...(l.description ? { Description: qboText(l.description, 4000) } : {}),
                 DepositLineDetail: {
                     AccountRef: { value: accountOf(l.category) },
@@ -241,6 +374,7 @@ function qboBody(family, refs, omit = {}) {
                         ? { Entity: { value: refs.entity.id, type: refs.entity.type } }
                         : {}),
                     ...classRef(l),
+                    ...taxRef(l, true),
                 },
             })),
         };
@@ -254,16 +388,18 @@ function qboBody(family, refs, omit = {}) {
         ...(refs.entity
             ? { EntityRef: { value: refs.entity.id, type: refs.entity.type } }
             : {}),
+        ...taxHeader,
         ...custom,
         ...department,
-        Line: family.lines.map((l) => ({
+        Line: lines.map((l) => ({
             DetailType: 'AccountBasedExpenseLineDetail',
-            Amount: money(l.cents),
+            ...amounts(l),
             ...(l.description ? { Description: qboText(l.description, 4000) } : {}),
             AccountBasedExpenseLineDetail: {
                 AccountRef: { value: accountOf(l.category) },
                 ...classRef(l),
                 ...customerRef(l),
+                ...taxRef(l, false),
             },
         })),
     };

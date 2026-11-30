@@ -1,7 +1,13 @@
 import {
   familyHash,
   familyLines,
+  foldTaxSplits,
+  inclusiveNetCents,
+  ownPayeeSubNames,
+  pickQboAccount,
   qboBody,
+  qboEntityTypeFor,
+  qboGroupOf,
   qboCategoryName,
   qboPayeeName,
   qboPayeeOf,
@@ -523,5 +529,154 @@ describe('step11 part 5 — the payee and its profile', () => {
     };
     expect(qboProfileSame(theirs, body)).toBe(true);
     expect(qboProfileSame({ ...theirs, Notes: 'old' }, body)).toBe(false);
+  });
+});
+
+describe('step11 part 6 — one account, one vendor, tax codes, memo', () => {
+  const accounts = [
+    {
+      id: '67',
+      name: 'Office Expense',
+      fqn: 'Office Expense',
+      type: 'Expense',
+    },
+    {
+      id: '43',
+      name: 'Office expenses',
+      fqn: 'Office expenses',
+      type: 'Expense',
+    },
+    { id: '80', name: 'Fuel', fqn: 'Vehicle:Fuel', type: 'Expense' },
+    { id: '12', name: 'Chequing', fqn: 'Chequing', type: 'Bank' },
+  ];
+
+  it('picks the exact name, then the full name, then the same account spelled another way', () => {
+    expect(pickQboAccount('office expense', accounts, true)?.id).toBe('67');
+    expect(pickQboAccount('Vehicle:Fuel', accounts, true)?.id).toBe('80');
+    expect(pickQboAccount('Vehicle Fuel', accounts, true)?.id).toBe('80');
+    // only the plural form exists → the oldest of the twins
+    expect(
+      pickQboAccount('Office Expenses ', accounts.slice(2), true),
+    ).toBeNull();
+    expect(pickQboAccount('Office expense', accounts.slice(1), true)?.id).toBe(
+      '43',
+    );
+    expect(pickQboAccount('Offices Expense', accounts, true)?.id).toBe('43');
+    expect(pickQboAccount('Chequings', accounts, true)).toBeNull();
+    expect(pickQboAccount('Rent', accounts, true)).toBeNull();
+  });
+
+  it('makes a sub-name its own payee only beside another sub-name with rows', () => {
+    expect([
+      ...ownPayeeSubNames([
+        { id: 1, nameId: 5, splitKey: '', rows: 3 },
+        { id: 2, nameId: 5, splitKey: '', rows: 0 },
+        { id: 3, nameId: 6, splitKey: '', rows: 2 },
+        { id: 4, nameId: 6, splitKey: '', rows: 1 },
+        { id: 5, nameId: 6, splitKey: 'g1', rows: 4 },
+      ]),
+    ]).toEqual([3, 4]);
+  });
+
+  it('folds a tax rule cut back into the taxed line it came from', () => {
+    const splits = [
+      { id: 20, amount: -40, splitRuleId: null, ruleSourceId: null },
+      { id: 21, amount: -5, splitRuleId: 7, ruleSourceId: 1 },
+      { id: 22, amount: -2, splitRuleId: 7, ruleSourceId: 20 },
+      { id: 23, amount: -1, splitRuleId: 9, ruleSourceId: 1 },
+    ];
+    const folded = foldTaxSplits(splits, new Set([7]), () => true);
+    expect(folded).toEqual([
+      { id: 20, amount: -42, splitRuleId: null, ruleSourceId: null },
+      { id: 23, amount: -1, splitRuleId: 9, ruleSourceId: 1 },
+    ]);
+    expect(foldTaxSplits(splits, new Set([7]), () => false)).toHaveLength(4);
+  });
+
+  it('sends a taxed line tax-inclusive with its code, and falls back without it', () => {
+    const f = family({
+      lines: [
+        {
+          category: 'Office Expense',
+          cents: 11498,
+          description: null,
+          taxCode: 'GST/QST QC - 9.975',
+        },
+      ],
+      untaxedLines: [
+        { category: 'Office Expense', cents: 10000, description: null },
+        { category: 'GST', cents: 1498, description: null },
+      ],
+    });
+    const refs = {
+      bankAccountId: '35',
+      entity: null,
+      accountIds: new Map([
+        ['Office Expense', '50'],
+        ['GST', '70'],
+      ]),
+      taxCodes: new Map([
+        ['GST/QST QC - 9.975', { id: '8', rates: [5, 9.975] }],
+      ]),
+    };
+    const body = qboBody(f, refs);
+    expect(body).toMatchObject({
+      GlobalTaxCalculation: 'TaxInclusive',
+      Line: [
+        {
+          Amount: 100,
+          TaxInclusiveAmt: 114.98,
+          AccountBasedExpenseLineDetail: { TaxCodeRef: { value: '8' } },
+        },
+      ],
+    });
+    const plain = qboBody(f, refs, { taxes: true });
+    expect(plain).not.toHaveProperty('GlobalTaxCalculation');
+    expect((plain.Line as unknown[]).length).toBe(2);
+    expect(inclusiveNetCents(11498, [5, 9.975])).toBe(10000);
+    expect(familyHash(f)).not.toBe(
+      familyHash({ ...f, lines: f.untaxedLines! }),
+    );
+  });
+
+  it('puts the own description in the memo and the hash', () => {
+    const body = qboBody(family({ memo: 'Toner for the office' }), {
+      bankAccountId: '35',
+      entity: null,
+      accountIds: new Map([['Office Expense', '50']]),
+    });
+    expect(body.PrivateNote).toBe('Toner for the office · bank feed tx1');
+    expect(familyHash(family({ memo: 'x' }))).not.toBe(familyHash(family()));
+    expect(familyHash(family({ memo: null }))).toBe(familyHash(family()));
+  });
+
+  it('keeps the header QuickBooks needs when a merge moves a Purchase', () => {
+    expect(
+      repointEntity(
+        'Purchase',
+        {
+          SyncToken: '3',
+          PaymentType: 'Cash',
+          AccountRef: { value: '35' },
+          EntityRef: { value: '5' },
+        },
+        '5',
+        { id: '9', type: 'Vendor' },
+      ),
+    ).toEqual({
+      SyncToken: '3',
+      PaymentType: 'Cash',
+      AccountRef: { value: '35' },
+      EntityRef: { value: '9', type: 'Vendor' },
+    });
+  });
+
+  it('reads the group from the payee type, and the type from the group', () => {
+    expect(qboGroupOf('Vendor', 'g4')).toBe('SUPPLIER');
+    expect(qboGroupOf('Customer', 'g4')).toBe('CUSTOMER');
+    expect(qboGroupOf('Employee', 'g4')).toBe('g4');
+    expect(qboEntityTypeFor('CUSTOMER', true)).toBe('Customer');
+    expect(qboEntityTypeFor('SUPPLIER', false)).toBe('Vendor');
+    expect(qboEntityTypeFor('OTHER', false)).toBe('Customer');
   });
 });

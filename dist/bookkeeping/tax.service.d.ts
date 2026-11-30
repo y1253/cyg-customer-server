@@ -51,6 +51,8 @@ export interface NameView {
         split?: true;
     }>;
     group: string;
+    qboType?: string | null;
+    groupLocked?: boolean;
     ruleKey: string;
     rule: {
         matchType: RuleMatchType;

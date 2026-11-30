@@ -8,6 +8,8 @@ import {
 import { Prisma, StatementStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomerAccountsService } from './customer-accounts.service';
+import { qboPushState } from '../quickbooks-sync/qbo-push-state';
+import { refuseQboGroupChange } from './qbo-group-lock';
 import type { NameFieldDto } from './dto/agency.dto';
 import { doubleEntry } from './ledger.util';
 import { NameMemoryService } from './name-memory.service';
@@ -62,6 +64,12 @@ export interface SubNameView {
    * informational only — it merges like any sub-name.
    */
   fromRule: boolean;
+  /**
+   * step11 part 6: the QuickBooks payee type it is pushed as (its own link, else its
+   * parent's) and whether that fixes its group (the company's push is on).
+   */
+  qboType: string | null;
+  groupLocked: boolean;
 }
 
 /** step9 part 3: what `PATCH sub-names/:id/settings` may change (absent = unchanged). */
@@ -188,7 +196,7 @@ export class SubNamesService implements OnApplicationBootstrap {
     const [parents, counts, ruled] = await Promise.all([
       this.prisma.ledgerName.findMany({
         where: { id: { in: [...new Set(subs.map((s) => s.nameId))] } },
-        select: { id: true, name: true },
+        select: { id: true, name: true, qboType: true },
       }),
       this.prisma.bankTransaction.groupBy({
         by: ['subNameId'],
@@ -210,6 +218,8 @@ export class SubNamesService implements OnApplicationBootstrap {
     ]);
     const fromRule = new Set(ruled.map((r) => r.subNameId));
     const parentOf = new Map(parents.map((p) => [p.id, p.name]));
+    const parentQbo = new Map(parents.map((p) => [p.id, p.qboType]));
+    const pushOn = (await qboPushState(this.prisma, scope.companyId)) !== 'OFF';
     const rowsOf = new Map(counts.map((c) => [c.subNameId, c._count._all]));
     const picks = await this.prisma.ledgerNameAgency.findMany({
       where: { ...scopeWhere(scope), agency: { deletedAt: null } },
@@ -244,6 +254,8 @@ export class SubNamesService implements OnApplicationBootstrap {
               agencyIds: s.ownAgencies ? picksOf(s.name) : [],
               agencyAlone: s.ownAgencies && aloneOf(s.name),
               fromRule: fromRule.has(s.id),
+              qboType: s.qboType ?? parentQbo.get(s.nameId) ?? null,
+              groupLocked: pushOn && !!(s.qboType ?? parentQbo.get(s.nameId)),
             },
           ]
         : [];
@@ -374,6 +386,14 @@ export class SubNamesService implements OnApplicationBootstrap {
     }
     if (input.group !== undefined) {
       await this.tax.checkGroup(scope, input.group);
+      // step11 part 6: a sub-name linked to a QuickBooks payee keeps QuickBooks' group.
+      await refuseQboGroupChange(
+        this.prisma,
+        scope,
+        { subNameId: id },
+        sub.group,
+        input.group,
+      );
       data.group = input.group;
     }
     if (input.fields !== undefined) data.fields = cleanNameFields(input.fields);

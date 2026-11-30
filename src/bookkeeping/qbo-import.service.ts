@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { toE164 } from '../customer-auth/phone-number.util';
 import { PrismaService } from '../prisma/prisma.service';
+import { chartTwinOf } from './category-key.util';
+import { groupForQboType } from './qbo-group-lock';
 import { normalizeAccount, UNCATEGORIZED } from './chart-of-accounts';
 import {
   CustomColumnsService,
@@ -247,6 +249,9 @@ export class QboImportService {
       plan.categories,
       errors,
     );
+    // step11 part 6: QuickBooks' spelling wins over the built-in chart's ("Office expenses"
+    // over "Office Expense"), so a name is never split in two by spelling alone.
+    await this.adoptQboSpellings(scope, [...new Set(map.values())], errors);
     const ours = (c: string | null): string | null =>
       c ? (map.get(c.toLowerCase()) ?? null) : null;
 
@@ -518,9 +523,11 @@ export class QboImportService {
             await this.tax.setNameFields(scope, p.payee, merged);
         }
         const id = await ledgerNameId(this.prisma, scope, p.payee);
+        // step11 part 6: linked → its group is QuickBooks' (a Vendor = a Supplier).
+        const group = await groupForQboType(this.prisma, scope, p.qboType);
         await this.prisma.ledgerName.updateMany({
           where: { id, qboId: null },
-          data: { qboId: p.qboId, qboType: p.qboType },
+          data: { qboId: p.qboId, qboType: p.qboType, ...(group && { group }) },
         });
         done++;
       } catch (err) {
@@ -687,6 +694,77 @@ export class QboImportService {
    * QuickBooks' categories as ours: a chart account (any case) as it is, QuickBooks'
    * uncategorized ones as Uncategorized, anything else made one of the book's own.
    */
+  /**
+   * step11 part 6 (2026-11-29): for each of the book's OWN categories that is a built-in
+   * chart account spelled another way ("Office expenses" / "Office Expense", `chartTwinOf`):
+   * the built-in one is merged into it (rows, rules, settings — `mergeAccounts`, only when
+   * anything uses it), it REPLACES the built-in one from now on (`replaces`: what the AI or a
+   * rule files under the built-in name lands in it), and sub-names in the built-in category
+   * move to it (joining one already there). Skipped when another own category already
+   * replaces that built-in one. A failure is reported, never fatal. Answers how many.
+   */
+  async adoptQboSpellings(
+    scope: BookScope,
+    names: readonly string[],
+    errors: string[],
+  ): Promise<number> {
+    const own = await this.prisma.customerAccount.findMany({
+      where: { ...scopeWhere(scope), name: { in: [...names] } },
+      select: { id: true, name: true, replaces: true },
+    });
+    let done = 0;
+    for (const acc of own) {
+      const twin = chartTwinOf(acc.name);
+      if (!twin || acc.replaces === twin) continue;
+      try {
+        const taken = await this.prisma.customerAccount.findFirst({
+          where: { ...scopeWhere(scope), replaces: twin, id: { not: acc.id } },
+          select: { name: true },
+        });
+        if (taken) continue;
+        const used = await this.prisma.bankTransaction.count({
+          where: {
+            ...scopeWhere(scope),
+            OR: [
+              { offsetAccount: twin },
+              { debitAccount: twin },
+              { creditAccount: twin },
+            ],
+          },
+        });
+        if (used) {
+          await this.accounts.mergeAccounts(scope, twin, acc.name);
+        } else {
+          // Nothing filed under it — only the rules naming it follow.
+          await this.prisma.customerNameRule.updateMany({
+            where: { ...scopeWhere(scope), category: twin },
+            data: { category: acc.name },
+          });
+          await this.prisma.customerItemRule.updateMany({
+            where: { ...scopeWhere(scope), category: twin },
+            data: { category: acc.name },
+          });
+        }
+        await this.prisma.customerAccount.update({
+          where: { id: acc.id },
+          data: { replaces: twin },
+        });
+        const subs = await this.prisma.subName.findMany({
+          where: { bookId: scope.bookId, category: twin },
+          select: { id: true },
+        });
+        for (const s of subs)
+          await this.subNames.setCategory(scope, s.id, acc.name);
+        done++;
+      } catch (err) {
+        errors.push(
+          `category “${acc.name}” in place of “${twin}”: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    return done;
+  }
+
   private async categories(
     scope: BookScope,
     list: ImportPlan['categories'],
@@ -911,4 +989,5 @@ const kindLabel = (kind: QboColumnKind): string =>
     FIELD: 'field',
     LOCATION: 'location',
     CUSTOMER: 'customer',
+    TAXCODE: 'tax code',
   })[kind];

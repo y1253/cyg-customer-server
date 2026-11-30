@@ -11,6 +11,8 @@ import {
 } from '@prisma/client';
 import { toE164 } from '../customer-auth/phone-number.util';
 import { PrismaService } from '../prisma/prisma.service';
+import { qboPushState } from '../quickbooks-sync/qbo-push-state';
+import { refuseQboGroupChange } from './qbo-group-lock';
 import {
   ACCOUNT_NAMES,
   typeFor,
@@ -128,6 +130,12 @@ export interface NameView {
    * its `type`. A label only.
    */
   group: string;
+  /**
+   * step11 part 6: the QuickBooks payee type it is linked to (Vendor / Customer / Employee),
+   * and whether that fixes its group (the company's push is on).
+   */
+  qboType?: string | null;
+  groupLocked?: boolean;
   /** What an edit of this row saves under: a NAME rule with this key. */
   ruleKey: string;
   /** The customer's own rule behind this row, if any — what "Reset to default" removes. */
@@ -770,9 +778,16 @@ export class TaxService {
             { group: { not: null } },
             { fields: { not: Prisma.DbNull } },
             { manual: true },
+            { qboType: { not: null } },
           ],
         },
-        select: { name: true, group: true, fields: true, manual: true },
+        select: {
+          name: true,
+          group: true,
+          fields: true,
+          manual: true,
+          qboType: true,
+        },
       }),
       this.prisma.customerNameGroup.findMany({
         where: { ...scopeWhere(scope), deletedAt: null },
@@ -800,6 +815,11 @@ export class TaxService {
     const fieldsOf = new Map(
       placed.map((l) => [nameKey(l.name), parseNameFields(l.fields)]),
     );
+    // step11 part 6: linked to a QuickBooks payee → its group is QuickBooks' while the push is on.
+    const qboTypeOf = new Map(
+      placed.filter((l) => l.qboType).map((l) => [nameKey(l.name), l.qboType!]),
+    );
+    const pushOn = (await qboPushState(this.prisma, scope.companyId)) !== 'OFF';
     // step9 (2026-11-17): a description rule saved from a split names its sub-name.
     const ruleSubIds = rules.flatMap((r) => (r.subNameId ? [r.subNameId] : []));
     const ruleSubs = ruleSubIds.length
@@ -985,6 +1005,8 @@ export class TaxService {
             })),
           exceptionOf: exceptionOf.get(key) ?? [],
           group: groupOf.get(key) ?? typeOfCategory(category, ctx),
+          qboType: qboTypeOf.get(key) ?? null,
+          groupLocked: pushOn && !!qboTypeOf.get(key),
           ruleKey: rule?.matchType === 'NAME' ? rule.matchKey : key,
           rule,
         };
@@ -1108,6 +1130,8 @@ export class TaxService {
         followsContains: [],
         exceptionOf: [],
         group: groupOf.get(key) ?? typeOfCategory(UNCATEGORIZED, ctx),
+        qboType: qboTypeOf.get(key) ?? null,
+        groupLocked: pushOn && !!qboTypeOf.get(key),
         ruleKey: key,
         rule: null,
       });
@@ -1467,8 +1491,16 @@ export class TaxService {
     await this.checkGroup(scope, group);
     const existing = await this.prisma.ledgerName.findFirst({
       where: { ...scopeWhere(scope), name },
-      select: { id: true },
+      select: { id: true, group: true },
     });
+    // step11 part 6: a name linked to a QuickBooks payee keeps QuickBooks' group.
+    await refuseQboGroupChange(
+      this.prisma,
+      scope,
+      { name },
+      existing?.group ?? null,
+      group,
+    );
     if (existing) {
       await this.prisma.ledgerName.update({
         where: { id: existing.id },

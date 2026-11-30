@@ -41,16 +41,17 @@ export class QboSystemClient {
     });
   }
 
-  query<T = Record<string, unknown>>(companyId: number, query: string): Promise<T> {
+  query<T = Record<string, unknown>>(
+    companyId: number,
+    query: string,
+  ): Promise<T> {
     return this.post<T>(companyId, 'query', { query });
   }
 
   create(companyId: number, entity: Entity, body: Record<string, unknown>) {
-    return this.post<Record<string, { Id?: string } | undefined>>(
-      companyId,
-      'create',
-      { entity, body },
-    );
+    return this.post<
+      Record<string, { Id?: string; TotalAmt?: number } | undefined>
+    >(companyId, 'create', { entity, body });
   }
 
   update(
@@ -59,11 +60,9 @@ export class QboSystemClient {
     id: string,
     body: Record<string, unknown>,
   ) {
-    return this.post<Record<string, { Id?: string } | undefined>>(
-      companyId,
-      'update',
-      { entity, id, body },
-    );
+    return this.post<
+      Record<string, { Id?: string; TotalAmt?: number } | undefined>
+    >(companyId, 'update', { entity, id, body });
   }
 
   remove(companyId: number, entity: 'Purchase' | 'Deposit', id: string) {
@@ -94,7 +93,10 @@ export class QboSystemClient {
         signal: AbortSignal.timeout(45_000),
       });
     } catch (err) {
-      throw new QboCallError(0, `The internal API is unreachable: ${String(err)}`);
+      throw new QboCallError(
+        0,
+        `The internal API is unreachable: ${String(err)}`,
+      );
     }
     const text = await res.text();
     let json: unknown = null;

@@ -57,6 +57,7 @@ export interface TransactionView {
     pendingDate: string | null;
     postingDate: string | null;
     description: string;
+    memo?: string;
     name: string | null;
     itemName?: string | null;
     subName?: {
@@ -137,6 +138,7 @@ export declare class BookkeepingService {
         generated: boolean;
     }>;
     private feedStatementPdf;
+    setMemo(scope: BookScope, id: number, raw: string): Promise<string | null>;
     retry(scope: BookScope, id: number, note?: string, opts?: {
         append?: boolean;
     }): Promise<StatementView>;

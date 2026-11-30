@@ -21,15 +21,22 @@ import { UNCLARIFIED_NAME } from './reports.util';
 
 /**
  * What a column is linked to in QuickBooks: its class, a custom field (step11 part 3), its
- * location (`DepartmentRef`) or a line's customer / project (step11 part 4, 2026-11-27).
+ * location (`DepartmentRef`) or a line's customer / project (step11 part 4, 2026-11-27), or
+ * (step11 part 6, 2026-11-29) a line's tax code (`TaxCodeRef`, QuickBooks works the tax out).
  */
-export type QboColumnKind = 'CLASS' | 'FIELD' | 'LOCATION' | 'CUSTOMER';
+export type QboColumnKind =
+  | 'CLASS'
+  | 'FIELD'
+  | 'LOCATION'
+  | 'CUSTOMER'
+  | 'TAXCODE';
 
 export const QBO_COLUMN_KINDS: readonly QboColumnKind[] = [
   'CLASS',
   'FIELD',
   'LOCATION',
   'CUSTOMER',
+  'TAXCODE',
 ];
 
 export const qboColumnKind = (v: unknown): QboColumnKind | null =>
@@ -744,7 +751,11 @@ export class CustomColumnsService {
     scope: BookScope,
     columnId: number,
     target: { name?: string; subNameId?: number },
-    input: { value?: string | null; dropDownId?: number | null; option?: string },
+    input: {
+      value?: string | null;
+      dropDownId?: number | null;
+      option?: string;
+    },
   ): Promise<number> {
     const col = await this.owned(scope, columnId);
     const { value, dropDownId } = await this.checkedValue(col, input);
@@ -802,8 +813,18 @@ export class CustomColumnsService {
 
   /** One answer checked against its column's rules: the value (and option) to store. */
   private async checkedValue(
-    col: { id: number; name: string; type: string; minChars: number | null; maxChars: number | null },
-    input: { value?: string | null; dropDownId?: number | null; option?: string },
+    col: {
+      id: number;
+      name: string;
+      type: string;
+      minChars: number | null;
+      maxChars: number | null;
+    },
+    input: {
+      value?: string | null;
+      dropDownId?: number | null;
+      option?: string;
+    },
   ): Promise<{ value: string | null; dropDownId: number | null }> {
     const rules = {
       type: col.type as CustomColumnType,

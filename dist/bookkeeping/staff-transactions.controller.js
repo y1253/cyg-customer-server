@@ -19,6 +19,7 @@ const prisma_service_1 = require("../prisma/prisma.service");
 const quickbooks_sync_service_1 = require("../quickbooks-sync/quickbooks-sync.service");
 const customer_accounts_service_1 = require("./customer-accounts.service");
 const custom_columns_service_1 = require("./custom-columns.service");
+const bookkeeping_service_1 = require("./bookkeeping.service");
 const agency_dto_1 = require("./dto/agency.dto");
 const custom_column_dto_1 = require("./dto/custom-column.dto");
 const ledger_query_dto_1 = require("./dto/ledger-query.dto");
@@ -33,14 +34,16 @@ let StaffTransactionsController = StaffTransactionsController_1 = class StaffTra
     qbo;
     prisma;
     columns;
+    bookkeeping;
     logger = new common_1.Logger(StaffTransactionsController_1.name);
-    constructor(ledgerQuery, accounts, nameMemory, qbo, prisma, columns) {
+    constructor(ledgerQuery, accounts, nameMemory, qbo, prisma, columns, bookkeeping) {
         this.ledgerQuery = ledgerQuery;
         this.accounts = accounts;
         this.nameMemory = nameMemory;
         this.qbo = qbo;
         this.prisma = prisma;
         this.columns = columns;
+        this.bookkeeping = bookkeeping;
     }
     async cellsOf(ids) {
         const out = new Map();
@@ -94,6 +97,8 @@ let StaffTransactionsController = StaffTransactionsController_1 = class StaffTra
                     kind: split ? 'split' : 'transaction',
                     splitOfId: r.splitOfId ?? null,
                     date: r.postingDate ?? r.pendingDate,
+                    description: r.memo ?? r.description,
+                    bankDescription: r.memo ? r.description : null,
                     name: r.name,
                     subName: r.subName?.name ?? null,
                     category: r.offsetAccount,
@@ -126,6 +131,12 @@ let StaffTransactionsController = StaffTransactionsController_1 = class StaffTra
         this.logger.log(`staff user #${staff.staffUserId} set column #${columnId} on transaction #${id} for ${(0, scope_1.bookLabel)(staff.scope)}`);
         this.qbo.syncSoon(staff.scope.bookId);
         return (await this.cellsOf([id])).get(id) ?? {};
+    }
+    async setMemo(_companyId, id, staff, dto) {
+        const memo = await this.bookkeeping.setMemo(staff.scope, id, dto.memo);
+        this.logger.log(`staff user #${staff.staffUserId} set the description of transaction #${id} for ${(0, scope_1.bookLabel)(staff.scope)}`);
+        this.qbo.syncSoon(staff.scope.bookId);
+        return { memo };
     }
     async edit(_companyId, id, staff, dto) {
         const { name, category } = await this.accounts.editValues(staff.scope, dto);
@@ -188,6 +199,16 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], StaffTransactionsController.prototype, "answer", null);
 __decorate([
+    (0, common_1.Patch)(':id/memo'),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, staff_book_guard_1.Staff)()),
+    __param(3, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Number, Object, agency_dto_1.SetMemoDto]),
+    __metadata("design:returntype", Promise)
+], StaffTransactionsController.prototype, "setMemo", null);
+__decorate([
     (0, common_1.Patch)(':id'),
     (0, common_1.HttpCode)(204),
     __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
@@ -206,6 +227,7 @@ exports.StaffTransactionsController = StaffTransactionsController = StaffTransac
         name_memory_service_1.NameMemoryService,
         quickbooks_sync_service_1.QuickBooksSyncService,
         prisma_service_1.PrismaService,
-        custom_columns_service_1.CustomColumnsService])
+        custom_columns_service_1.CustomColumnsService,
+        bookkeeping_service_1.BookkeepingService])
 ], StaffTransactionsController);
 //# sourceMappingURL=staff-transactions.controller.js.map

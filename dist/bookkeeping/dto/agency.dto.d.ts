@@ -109,6 +109,9 @@ export declare class ApplySplitRuleDto {
 export declare class SetProductDto {
     itemName: string;
 }
+export declare class SetMemoDto {
+    memo: string;
+}
 export declare class SetSubNameCategoryDto {
     category: string;
 }

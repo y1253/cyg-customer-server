@@ -15,6 +15,8 @@ const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../prisma/prisma.service");
 const customer_accounts_service_1 = require("./customer-accounts.service");
+const qbo_push_state_1 = require("../quickbooks-sync/qbo-push-state");
+const qbo_group_lock_1 = require("./qbo-group-lock");
 const ledger_util_1 = require("./ledger.util");
 const name_memory_service_1 = require("./name-memory.service");
 const name_memory_util_1 = require("./name-memory.util");
@@ -103,7 +105,7 @@ let SubNamesService = SubNamesService_1 = class SubNamesService {
         const [parents, counts, ruled] = await Promise.all([
             this.prisma.ledgerName.findMany({
                 where: { id: { in: [...new Set(subs.map((s) => s.nameId))] } },
-                select: { id: true, name: true },
+                select: { id: true, name: true, qboType: true },
             }),
             this.prisma.bankTransaction.groupBy({
                 by: ['subNameId'],
@@ -125,6 +127,8 @@ let SubNamesService = SubNamesService_1 = class SubNamesService {
         ]);
         const fromRule = new Set(ruled.map((r) => r.subNameId));
         const parentOf = new Map(parents.map((p) => [p.id, p.name]));
+        const parentQbo = new Map(parents.map((p) => [p.id, p.qboType]));
+        const pushOn = (await (0, qbo_push_state_1.qboPushState)(this.prisma, scope.companyId)) !== 'OFF';
         const rowsOf = new Map(counts.map((c) => [c.subNameId, c._count._all]));
         const picks = await this.prisma.ledgerNameAgency.findMany({
             where: { ...(0, scope_1.scopeWhere)(scope), agency: { deletedAt: null } },
@@ -154,6 +158,8 @@ let SubNamesService = SubNamesService_1 = class SubNamesService {
                         agencyIds: s.ownAgencies ? picksOf(s.name) : [],
                         agencyAlone: s.ownAgencies && aloneOf(s.name),
                         fromRule: fromRule.has(s.id),
+                        qboType: s.qboType ?? parentQbo.get(s.nameId) ?? null,
+                        groupLocked: pushOn && !!(s.qboType ?? parentQbo.get(s.nameId)),
                     },
                 ]
                 : [];
@@ -243,6 +249,7 @@ let SubNamesService = SubNamesService_1 = class SubNamesService {
         }
         if (input.group !== undefined) {
             await this.tax.checkGroup(scope, input.group);
+            await (0, qbo_group_lock_1.refuseQboGroupChange)(this.prisma, scope, { subNameId: id }, sub.group, input.group);
             data.group = input.group;
         }
         if (input.fields !== undefined)

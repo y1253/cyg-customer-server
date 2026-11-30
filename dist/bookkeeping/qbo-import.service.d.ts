@@ -103,6 +103,7 @@ export declare class QboImportService {
     private applyTax;
     private bookHasName;
     private subNamesOf;
+    adoptQboSpellings(scope: BookScope, names: readonly string[], errors: string[]): Promise<number>;
     private categories;
 }
 export declare function cleanPlan(raw: unknown): ImportPlan;

@@ -16,6 +16,8 @@ const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
 const phone_number_util_1 = require("../customer-auth/phone-number.util");
 const prisma_service_1 = require("../prisma/prisma.service");
+const qbo_push_state_1 = require("../quickbooks-sync/qbo-push-state");
+const qbo_group_lock_1 = require("./qbo-group-lock");
 const chart_of_accounts_1 = require("./chart-of-accounts");
 const customer_accounts_service_1 = require("./customer-accounts.service");
 const name_memory_util_1 = require("./name-memory.util");
@@ -441,9 +443,16 @@ let TaxService = class TaxService {
                         { group: { not: null } },
                         { fields: { not: client_1.Prisma.DbNull } },
                         { manual: true },
+                        { qboType: { not: null } },
                     ],
                 },
-                select: { name: true, group: true, fields: true, manual: true },
+                select: {
+                    name: true,
+                    group: true,
+                    fields: true,
+                    manual: true,
+                    qboType: true,
+                },
             }),
             this.prisma.customerNameGroup.findMany({
                 where: { ...(0, scope_1.scopeWhere)(scope), deletedAt: null },
@@ -464,6 +473,8 @@ let TaxService = class TaxService {
             .filter((l) => l.group && validGroups.has(l.group))
             .map((l) => [(0, name_memory_util_1.nameKey)(l.name), l.group]));
         const fieldsOf = new Map(placed.map((l) => [(0, name_memory_util_1.nameKey)(l.name), parseNameFields(l.fields)]));
+        const qboTypeOf = new Map(placed.filter((l) => l.qboType).map((l) => [(0, name_memory_util_1.nameKey)(l.name), l.qboType]));
+        const pushOn = (await (0, qbo_push_state_1.qboPushState)(this.prisma, scope.companyId)) !== 'OFF';
         const ruleSubIds = rules.flatMap((r) => (r.subNameId ? [r.subNameId] : []));
         const ruleSubs = ruleSubIds.length
             ? await this.prisma.subName.findMany({
@@ -599,6 +610,8 @@ let TaxService = class TaxService {
                 })),
                 exceptionOf: exceptionOf.get(key) ?? [],
                 group: groupOf.get(key) ?? typeOfCategory(category, ctx),
+                qboType: qboTypeOf.get(key) ?? null,
+                groupLocked: pushOn && !!qboTypeOf.get(key),
                 ruleKey: rule?.matchType === 'NAME' ? rule.matchKey : key,
                 rule,
             };
@@ -703,6 +716,8 @@ let TaxService = class TaxService {
                 followsContains: [],
                 exceptionOf: [],
                 group: groupOf.get(key) ?? typeOfCategory(chart_of_accounts_1.UNCATEGORIZED, ctx),
+                qboType: qboTypeOf.get(key) ?? null,
+                groupLocked: pushOn && !!qboTypeOf.get(key),
                 ruleKey: key,
                 rule: null,
             });
@@ -939,8 +954,9 @@ let TaxService = class TaxService {
         await this.checkGroup(scope, group);
         const existing = await this.prisma.ledgerName.findFirst({
             where: { ...(0, scope_1.scopeWhere)(scope), name },
-            select: { id: true },
+            select: { id: true, group: true },
         });
+        await (0, qbo_group_lock_1.refuseQboGroupChange)(this.prisma, scope, { name }, existing?.group ?? null, group);
         if (existing) {
             await this.prisma.ledgerName.update({
                 where: { id: existing.id },

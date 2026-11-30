@@ -377,6 +377,7 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
             pendingDate: day(r.pendingDate),
             postingDate: day(r.postingDate),
             description: r.description,
+            ...(r.memo && { memo: r.memo }),
             name: r.name,
             ...(r.itemName && { itemName: r.itemName }),
             ...(r.subNameId !== null &&
@@ -523,6 +524,21 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
             })),
         });
     }
+    async setMemo(scope, id, raw) {
+        const row = await this.prisma.bankTransaction.findFirst({
+            where: { id, ...(0, scope_1.scopeWhere)(scope), splitOfId: null },
+            select: { id: true, description: true },
+        });
+        if (!row)
+            throw new common_1.NotFoundException('Transaction not found');
+        const text = raw.replace(/\s+/g, ' ').trim().slice(0, 512);
+        const memo = text && text !== row.description.trim() ? text : null;
+        await this.prisma.bankTransaction.update({
+            where: { id },
+            data: { memo },
+        });
+        return memo;
+    }
     async retry(scope, id, note, opts = {}) {
         const s = await this.owned(scope, id);
         if (s.source === 'PLAID') {
@@ -659,9 +675,7 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
             : fit.balancesMatch === false
                 ? `Opening ± this statement's transactions comes to ${fit.expectedClosing?.toFixed(2)}, not the closing balance — the transactions themselves were read wrong. Tell the customer, and read it again with retry_statement (a note quoting the printed balances) instead of setting more balances.`
                 : 'Its opening or closing balance is still unknown, so its transactions are NOT checked. Read it again with retry_statement (a note quoting the printed balances) so they are.';
-        const carry = saved
-            ?.get(s.id)
-            ?.some((e) => e.kind === 'MISMATCH')
+        const carry = saved?.get(s.id)?.some((e) => e.kind === 'MISMATCH')
             ? await this.carryOverAdvice(scope, s.id)
             : null;
         const advice = [fitAdvice, carry].filter(Boolean).join(' ');

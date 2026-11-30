@@ -19,6 +19,8 @@ export interface SubNameView {
     agencyIds: number[];
     agencyAlone: boolean;
     fromRule: boolean;
+    qboType: string | null;
+    groupLocked: boolean;
 }
 export interface SubNameSettings {
     name?: string;

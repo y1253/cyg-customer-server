@@ -73,6 +73,7 @@ import {
   ResetProductRuleDto,
   SaveSplitsDto,
   EditSplitDto,
+  SetMemoDto,
   SetProductDto,
   SetSubNameCategoryDto,
   SetSubNameParentDto,
@@ -92,16 +93,17 @@ import { ReportsQueryDto } from './dto/reports-query.dto';
 import { LedgerQueryDto, ledgerQueryOf } from './dto/ledger-query.dto';
 import { LedgerQueryService, type LedgerPage } from './ledger-query.service';
 import type { LedgerSummary } from './ledger-query.util';
-import { NamesPageDto, NamesSearchDto, namesPageOf } from './dto/names-page.dto';
+import {
+  NamesPageDto,
+  NamesSearchDto,
+  namesPageOf,
+} from './dto/names-page.dto';
 import { NamesQueryService, type NamesPage } from './names-query.service';
 import { RetryAttachmentsDto } from './dto/retry-attachments.dto';
 import { LedgerExportService } from './export.service';
 import { FxService } from './fx.service';
 import { ReportsService } from './reports.service';
-import {
-  SplitRulesService,
-  type OneTimeResult,
-} from './split-rules.service';
+import { SplitRulesService, type OneTimeResult } from './split-rules.service';
 import { SplitsService } from './splits.service';
 import { SubNamesService, type SubNameView } from './sub-names.service';
 import {
@@ -450,6 +452,18 @@ export class BookkeepingController {
     @Body() dto: SetProductDto,
   ): Promise<void> {
     return this.splits.setProduct(scope, id, dto.itemName);
+  }
+
+  /** step11 part 6: a transaction's own description (QuickBooks' memo), then QuickBooks. */
+  @Patch('transactions/:id/memo')
+  async setMemo(
+    @Book() scope: BookScope,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SetMemoDto,
+  ): Promise<{ memo: string | null }> {
+    const memo = await this.bookkeeping.setMemo(scope, id, dto.memo);
+    this.qbo.syncSoon(scope.bookId);
+    return { memo };
   }
 
   /** step2 (2026-11-15): the book's sub-names ("Walmart - Maintenance"), for the Names tab. */

@@ -12,9 +12,11 @@ export declare class QboSystemClient {
     query<T = Record<string, unknown>>(companyId: number, query: string): Promise<T>;
     create(companyId: number, entity: Entity, body: Record<string, unknown>): Promise<Record<string, {
         Id?: string;
+        TotalAmt?: number;
     } | undefined>>;
     update(companyId: number, entity: Entity, id: string, body: Record<string, unknown>): Promise<Record<string, {
         Id?: string;
+        TotalAmt?: number;
     } | undefined>>;
     remove(companyId: number, entity: 'Purchase' | 'Deposit', id: string): Promise<unknown>;
     private post;

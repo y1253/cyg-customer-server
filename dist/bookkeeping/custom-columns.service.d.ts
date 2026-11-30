@@ -1,7 +1,7 @@
 import { PrismaService } from '../prisma/prisma.service';
 import { type ColumnInput, type CustomColumnType } from './custom-column.util';
 import { type BookScope } from './scope';
-export type QboColumnKind = 'CLASS' | 'FIELD' | 'LOCATION' | 'CUSTOMER';
+export type QboColumnKind = 'CLASS' | 'FIELD' | 'LOCATION' | 'CUSTOMER' | 'TAXCODE';
 export declare const QBO_COLUMN_KINDS: readonly QboColumnKind[];
 export declare const qboColumnKind: (v: unknown) => QboColumnKind | null;
 export interface CustomColumnView {
