@@ -37,6 +37,11 @@ function accessOf(sub, trial, now = new Date()) {
             reason: s.status === 'PAST_DUE' ? 'PAST_DUE' : 'PAID',
             limited: 'MONTHLY',
         };
+    if (s.everPaid &&
+        s.lastPaymentStatus === 'SUCCEEDED' &&
+        s.currentPeriodEnd &&
+        s.currentPeriodEnd.getTime() > now.getTime())
+        return { active: true, reason: 'PAID', limited: 'MONTHLY' };
     if (!s.everPaid && trial) {
         if (!trialUsedUp(trial.allowance, trial.used).length)
             return { active: true, reason: 'TRIAL', limited: 'TRIAL' };

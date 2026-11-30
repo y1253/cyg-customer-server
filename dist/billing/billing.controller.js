@@ -24,16 +24,31 @@ let BillingController = class BillingController {
         this.billing = billing;
     }
     async config() {
-        return { price: await this.billing.price() };
+        return {
+            price: await this.billing.price(),
+            publishableKey: this.billing.publishableKey(),
+        };
     }
     subscription(req) {
         return this.billing.view(req.user.customerId);
     }
     subscribe(req) {
-        return this.billing.startCheckout(req.user.customerId);
+        return this.billing.startSubscription(req.user.customerId);
     }
-    portal(req) {
-        return this.billing.portal(req.user.customerId);
+    refresh(req) {
+        return this.billing.refresh(req.user.customerId);
+    }
+    cancel(req) {
+        return this.billing.cancel(req.user.customerId);
+    }
+    resume(req) {
+        return this.billing.resume(req.user.customerId);
+    }
+    card(req) {
+        return this.billing.startCardUpdate(req.user.customerId);
+    }
+    defaultCard(req, dto) {
+        return this.billing.setDefaultCard(req.user.customerId, dto.paymentMethodId);
     }
     redeem(req, dto) {
         return this.billing.redeemPromo(req.user.customerId, dto.promoCode);
@@ -62,13 +77,46 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], BillingController.prototype, "subscribe", null);
 __decorate([
-    (0, common_1.Post)('portal'),
+    (0, common_1.Post)('subscription/refresh'),
     (0, common_1.HttpCode)(200),
     __param(0, (0, common_1.Req)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", Promise)
-], BillingController.prototype, "portal", null);
+], BillingController.prototype, "refresh", null);
+__decorate([
+    (0, common_1.Post)('cancel'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], BillingController.prototype, "cancel", null);
+__decorate([
+    (0, common_1.Post)('resume'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], BillingController.prototype, "resume", null);
+__decorate([
+    (0, common_1.Post)('card'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], BillingController.prototype, "card", null);
+__decorate([
+    (0, common_1.Post)('card/default'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, billing_dto_1.DefaultCardDto]),
+    __metadata("design:returntype", Promise)
+], BillingController.prototype, "defaultCard", null);
 __decorate([
     (0, common_1.Post)('redeem'),
     (0, common_1.HttpCode)(200),

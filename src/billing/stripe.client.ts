@@ -5,8 +5,9 @@ import Stripe from 'stripe';
 /**
  * The one Stripe SDK instance. Built lazily, so the server starts (and every free route
  * works) without keys; a paid route then answers 503 instead of crashing on boot.
- * `STRIPE_SECRET_KEY` may be a restricted key (`rk_…`): Customers, Checkout Sessions,
- * Subscriptions and Billing Portal write; Invoices, Prices, Charges and Disputes read.
+ * `STRIPE_SECRET_KEY` may be a restricted key (`rk_…`): Customers, Subscriptions,
+ * SetupIntents and Invoices write; Prices, Charges, Disputes and PaymentMethods read
+ * (2026-11-30: our own Subscribe / card pages — Checkout and the Billing Portal are gone).
  */
 @Injectable()
 export class StripeClient {

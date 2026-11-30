@@ -49,7 +49,7 @@ export const TEXT_CALLER_TOOL: ToolDefinition = {
 
 /**
  * 2026-11-25: for an existing customer whose plan is not active (trial used up, cancelled,
- * unpaid) — a Stripe Checkout link to subscribe, texted (on a call) or added to the answer.
+ * unpaid) — a link to our Subscribe page, texted (on a call) or added to the answer.
  */
 export const SEND_SUBSCRIBE_LINK_TOOL: ToolDefinition = {
   name: 'send_subscribe_link',

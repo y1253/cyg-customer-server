@@ -23,6 +23,15 @@ const pricing_util_1 = require("./pricing.util");
 const stripe_client_1 = require("./stripe.client");
 const subscription_service_1 = require("./subscription.service");
 const FINISHED = ['canceled', 'incomplete_expired'];
+const FINISHED_STATUS = [
+    'CANCELED',
+    'INCOMPLETE_EXPIRED',
+];
+const PAID_LIVE = [
+    'ACTIVE',
+    'TRIALING',
+    'PAST_DUE',
+];
 const SYNC_EVERY_MS = 6 * 3_600_000;
 const PRICE_CACHE_MS = 3_600_000;
 let StripeBillingService = StripeBillingService_1 = class StripeBillingService {
@@ -92,6 +101,9 @@ let StripeBillingService = StripeBillingService_1 = class StripeBillingService {
             }),
         ]);
         const withCard = rows.find((r) => r.cardLast4);
+        const card = customer?.stripeCustomerId && sub.stripeSubscriptionId
+            ? await this.defaultCard(customer.stripeCustomerId)
+            : null;
         return {
             access,
             price,
@@ -102,50 +114,158 @@ let StripeBillingService = StripeBillingService_1 = class StripeBillingService {
             freeForever: sub.freeForever,
             failedSince: iso(sub.failedSince),
             lastFailureMessage: sub.lastFailureMessage,
-            card: withCard
-                ? { brand: withCard.cardBrand ?? 'card', last4: withCard.cardLast4 }
-                : null,
+            card: card ??
+                (withCard
+                    ? { brand: withCard.cardBrand ?? 'card', last4: withCard.cardLast4 }
+                    : null),
             hasStripeCustomer: !!customer?.stripeCustomerId,
             transactions: rows.map(transactionView),
         };
     }
-    async startCheckout(customerId) {
+    async startSubscription(customerId) {
         const priceId = this.stripeClient.priceId;
         if (!priceId)
             throw new common_1.ServiceUnavailableException('Subscriptions are not set up yet — please contact us.');
         const sub = await this.subs.row(customerId);
-        if (['ACTIVE', 'TRIALING', 'PAST_DUE'].includes(sub.status))
-            throw new common_1.ConflictException('Your plan is already active — manage it from Billing.');
+        if (PAID_LIVE.includes(sub.status))
+            throw new common_1.ConflictException('Your plan is already active.');
+        const stripe = this.stripeClient.stripe;
         const stripeCustomerId = await this.ensureStripeCustomer(customerId);
-        const base = this.subs.baseUrl();
-        const session = await this.stripeClient.stripe.checkout.sessions.create({
-            mode: 'subscription',
-            customer: stripeCustomerId,
-            line_items: [{ price: priceId, quantity: 1 }],
-            client_reference_id: String(customerId),
-            subscription_data: { metadata: { customerId: String(customerId) } },
-            metadata: { customerId: String(customerId), purpose: 'subscription' },
-            allow_promotion_codes: false,
-            success_url: `${base}/dashboard/subscribe?done=1`,
-            cancel_url: `${base}/dashboard/subscribe`,
-        });
-        if (!session.url)
-            throw new common_1.ServiceUnavailableException('Stripe did not return a page.');
-        this.logger.log(`checkout ${session.id} opened for customer ${customerId}`);
-        return { url: session.url };
+        const expand = ['latest_invoice.confirmation_secret'];
+        let live = null;
+        if (sub.stripeSubscriptionId && sub.status === 'INCOMPLETE') {
+            const found = await stripe.subscriptions.retrieve(sub.stripeSubscriptionId, { expand });
+            if (found.status === 'incomplete')
+                live = found;
+        }
+        if (!live) {
+            live = await stripe.subscriptions.create({
+                customer: stripeCustomerId,
+                items: [{ price: priceId }],
+                payment_behavior: 'default_incomplete',
+                payment_settings: { save_default_payment_method: 'on_subscription' },
+                metadata: { customerId: String(customerId) },
+                expand,
+            }, {
+                idempotencyKey: `cyg-subscribe-${customerId}-${Math.floor(Date.now() / 60_000)}`,
+            });
+            this.logger.log(`subscription ${live.id} opened for customer ${customerId}`);
+        }
+        const invoice = live.latest_invoice;
+        const clientSecret = invoice?.confirmation_secret?.client_secret;
+        if (!clientSecret)
+            throw new common_1.ServiceUnavailableException('Stripe did not return a payment to confirm.');
+        await this.syncSubscription(live.id);
+        return { clientSecret, subscriptionId: live.id };
     }
-    async portal(customerId) {
-        const customer = await this.prisma.customer.findUnique({
-            where: { id: customerId },
-            select: { stripeCustomerId: true },
+    async refresh(customerId) {
+        const sub = await this.subs.row(customerId);
+        if (sub.stripeSubscriptionId) {
+            try {
+                await this.syncSubscription(sub.stripeSubscriptionId);
+                await this.syncInvoices(sub.stripeSubscriptionId);
+            }
+            catch (err) {
+                this.logger.warn(`refresh of customer ${customerId} failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        return this.view(customerId);
+    }
+    async cancel(customerId) {
+        const id = await this.paidSubscriptionId(customerId);
+        await this.stripeClient.stripe.subscriptions.update(id, {
+            cancel_at_period_end: true,
         });
-        if (!customer?.stripeCustomerId)
-            throw new common_1.NotFoundException('You have no billing account yet — subscribe first.');
-        const session = await this.stripeClient.stripe.billingPortal.sessions.create({
-            customer: customer.stripeCustomerId,
-            return_url: `${this.subs.baseUrl()}/dashboard/account`,
+        await this.syncSubscription(id);
+        this.logger.log(`customer ${customerId} cancelled ${id} at the end of its cycle`);
+        return this.view(customerId);
+    }
+    async resume(customerId) {
+        const id = await this.paidSubscriptionId(customerId);
+        await this.stripeClient.stripe.subscriptions.update(id, {
+            cancel_at_period_end: false,
         });
-        return { url: session.url };
+        await this.syncSubscription(id);
+        this.logger.log(`customer ${customerId} kept ${id}`);
+        return this.view(customerId);
+    }
+    async startCardUpdate(customerId) {
+        const stripeCustomerId = await this.ensureStripeCustomer(customerId);
+        const intent = await this.stripeClient.stripe.setupIntents.create({
+            customer: stripeCustomerId,
+            usage: 'off_session',
+            automatic_payment_methods: { enabled: true },
+            metadata: { customerId: String(customerId), purpose: 'card_update' },
+        });
+        if (!intent.client_secret)
+            throw new common_1.ServiceUnavailableException('Stripe did not return a card form.');
+        return { clientSecret: intent.client_secret };
+    }
+    async setDefaultCard(customerId, paymentMethodId) {
+        const stripe = this.stripeClient.stripe;
+        const stripeCustomerId = await this.ensureStripeCustomer(customerId);
+        const pm = await stripe.paymentMethods
+            .retrieve(paymentMethodId)
+            .catch(() => null);
+        if (!pm || idOf(pm.customer) !== stripeCustomerId)
+            throw new common_1.NotFoundException('That card was not found.');
+        await stripe.customers.update(stripeCustomerId, {
+            invoice_settings: { default_payment_method: pm.id },
+        });
+        const sub = await this.subs.row(customerId);
+        if (sub.stripeSubscriptionId && !FINISHED_STATUS.includes(sub.status)) {
+            await stripe.subscriptions.update(sub.stripeSubscriptionId, {
+                default_payment_method: pm.id,
+            });
+            if (['PAST_DUE', 'UNPAID'].includes(sub.status))
+                await this.payOpenInvoice(sub.stripeSubscriptionId, customerId);
+            await this.syncSubscription(sub.stripeSubscriptionId);
+        }
+        this.logger.log(`customer ${customerId} changed card (${pm.card?.brand ?? pm.type} ${pm.card?.last4 ?? ''})`);
+        return this.view(customerId);
+    }
+    async payOpenInvoice(subscriptionId, customerId) {
+        try {
+            const open = await this.stripeClient.stripe.invoices.list({
+                subscription: subscriptionId,
+                status: 'open',
+                limit: 1,
+            });
+            const inv = open.data[0];
+            if (inv?.id)
+                await this.stripeClient.stripe.invoices.pay(inv.id);
+        }
+        catch (err) {
+            this.logger.warn(`retry with the new card for customer ${customerId} failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+    async paidSubscriptionId(customerId) {
+        const sub = await this.subs.row(customerId);
+        if (!sub.stripeSubscriptionId || !PAID_LIVE.includes(sub.status))
+            throw new common_1.ConflictException('You have no active paid plan.');
+        return sub.stripeSubscriptionId;
+    }
+    async defaultCard(stripeCustomerId) {
+        try {
+            const c = await this.stripeClient.stripe.customers.retrieve(stripeCustomerId, { expand: ['invoice_settings.default_payment_method'] });
+            if (c.deleted)
+                return null;
+            const pm = c.invoice_settings?.default_payment_method;
+            if (!pm || typeof pm === 'string' || !pm.card)
+                return null;
+            return { brand: pm.card.brand, last4: pm.card.last4 };
+        }
+        catch {
+            return null;
+        }
+    }
+    publishableKey() {
+        return this.stripeClient.configured
+            ? this.stripeClient.publishableKey
+            : null;
+    }
+    subscribePageUrl() {
+        return `${this.subs.baseUrl()}/dashboard/subscribe`;
     }
     async redeemPromo(customerId, code) {
         const promo = await this.prisma.promoCode.findUnique({
@@ -158,7 +278,7 @@ let StripeBillingService = StripeBillingService_1 = class StripeBillingService {
             throw new common_1.BadRequestException(problem);
         const sub = await this.subs.row(customerId);
         if (['ACTIVE', 'TRIALING', 'PAST_DUE'].includes(sub.status))
-            throw new common_1.ConflictException('Your paid plan is active — cancel it first (Manage billing), or contact us.');
+            throw new common_1.ConflictException('Your paid plan is active — cancel it first (Account → Subscription), or contact us.');
         if (sub.freeForever)
             throw new common_1.ConflictException('Your account is already free.');
         const used = await this.prisma.billingTransaction.findFirst({
@@ -287,6 +407,8 @@ let StripeBillingService = StripeBillingService_1 = class StripeBillingService {
                 syncedAt: new Date(),
             },
         });
+        if (status === 'ACTIVE' && row.status !== 'ACTIVE')
+            await this.saveDefaultCard(sub.id);
         if (row.status !== status)
             this.logger.log(`customer ${customerId} subscription ${sub.id}: ${row.status} → ${status}`);
         this.subs.forget(customerId);
@@ -403,7 +525,6 @@ let StripeBillingService = StripeBillingService_1 = class StripeBillingService {
                     this.logger.warn(`sync of customer ${row.customerId} failed: ${err instanceof Error ? err.message : String(err)}`);
                 }
             }
-            await this.adoptMissing();
             await this.ensureAllStripeCustomers();
             if (rows.length || invoices)
                 this.logger.log(`hourly sync: ${rows.length} subscription(s), ${invoices} invoice row(s) recorded late`);
@@ -441,33 +562,6 @@ let StripeBillingService = StripeBillingService_1 = class StripeBillingService {
             added += after - before;
         }
         return added;
-    }
-    async adoptMissing() {
-        const sessions = await this.stripeClient.stripe.checkout.sessions.list({
-            status: 'complete',
-            created: { gte: Math.floor(Date.now() / 1000) - 72 * 3_600 },
-            limit: 100,
-        });
-        for (const s of sessions.data) {
-            const subId = s.mode === 'subscription' ? idOf(s.subscription) : null;
-            if (!subId)
-                continue;
-            const known = await this.prisma.customerSubscription.findFirst({
-                where: { stripeSubscriptionId: subId },
-                select: { id: true },
-            });
-            if (known)
-                continue;
-            try {
-                await this.syncSubscription(subId);
-                await this.syncInvoices(subId);
-                await this.saveDefaultCard(subId);
-                this.logger.log(`adopted subscription ${subId} (checkout ${s.id})`);
-            }
-            catch (err) {
-                this.logger.warn(`adopt ${subId} failed: ${err instanceof Error ? err.message : String(err)}`);
-            }
-        }
     }
     async saveDefaultCard(subscriptionId) {
         try {

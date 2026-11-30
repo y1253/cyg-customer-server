@@ -246,16 +246,8 @@ let SalesService = SalesService_1 = class SalesService {
             maxMinutes: call?.maxMinutes,
         }, extras);
     }
-    async subscribeUrl(customerId) {
-        if (!this.billing)
-            return null;
-        try {
-            return (await this.billing.startCheckout(customerId)).url;
-        }
-        catch (err) {
-            this.logger.warn(`subscribe link for customer ${customerId}: ${err instanceof Error ? err.message : String(err)}`);
-            return null;
-        }
+    subscribeUrl() {
+        return Promise.resolve(this.billing?.subscribePageUrl() ?? null);
     }
     async replyToLockedCustomer(input) {
         const text = input.text.trim();
@@ -295,7 +287,7 @@ let SalesService = SalesService_1 = class SalesService {
                 for (const call of r.toolCalls) {
                     let content = `Unknown tool ${call.name}.`;
                     if (call.name === sales_prompt_1.SEND_SUBSCRIBE_LINK_TOOL.name) {
-                        url = url ?? (await this.subscribeUrl(input.customerId));
+                        url = url ?? (await this.subscribeUrl());
                         content = url
                             ? 'Done: the secure payment link is added under your answer. Write only a short, warm answer.'
                             : 'The link could not be made right now: tell them to log in at cygfinance.com and click Subscribe.';
@@ -316,7 +308,7 @@ let SalesService = SalesService_1 = class SalesService {
         if (this.callTexts.has(`sub-${customerId}`)) {
             return 'The link was already texted on this call: tell them to open it.';
         }
-        const url = await this.subscribeUrl(customerId);
+        const url = await this.subscribeUrl();
         if (!url)
             return 'The link could not be made: tell them to log in at cygfinance.com and click Subscribe.';
         const outcome = await this.messenger.send({

@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.RedeemDto = void 0;
+exports.DefaultCardDto = exports.RedeemDto = void 0;
 const class_validator_1 = require("class-validator");
 class RedeemDto {
     promoCode;
@@ -21,4 +21,14 @@ __decorate([
     (0, class_validator_1.MaxLength)(64),
     __metadata("design:type", String)
 ], RedeemDto.prototype, "promoCode", void 0);
+class DefaultCardDto {
+    paymentMethodId;
+}
+exports.DefaultCardDto = DefaultCardDto;
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.Matches)(/^pm_[A-Za-z0-9]+$/),
+    (0, class_validator_1.MaxLength)(64),
+    __metadata("design:type", String)
+], DefaultCardDto.prototype, "paymentMethodId", void 0);
 //# sourceMappingURL=billing.dto.js.map

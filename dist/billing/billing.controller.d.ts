@@ -1,7 +1,7 @@
 import { type RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import type { CustomerRequestUser } from '../customer-auth/customer-jwt.strategy';
-import { RedeemDto } from './dto/billing.dto';
+import { DefaultCardDto, RedeemDto } from './dto/billing.dto';
 import { StripeBillingService, type PlanPrice, type SubscriptionView } from './stripe-billing.service';
 type AuthedRequest = Request & {
     user: CustomerRequestUser;
@@ -11,14 +11,20 @@ export declare class BillingController {
     constructor(billing: StripeBillingService);
     config(): Promise<{
         price: PlanPrice | null;
+        publishableKey: string | null;
     }>;
     subscription(req: AuthedRequest): Promise<SubscriptionView>;
     subscribe(req: AuthedRequest): Promise<{
-        url: string;
+        clientSecret: string;
+        subscriptionId: string;
     }>;
-    portal(req: AuthedRequest): Promise<{
-        url: string;
+    refresh(req: AuthedRequest): Promise<SubscriptionView>;
+    cancel(req: AuthedRequest): Promise<SubscriptionView>;
+    resume(req: AuthedRequest): Promise<SubscriptionView>;
+    card(req: AuthedRequest): Promise<{
+        clientSecret: string;
     }>;
+    defaultCard(req: AuthedRequest, dto: DefaultCardDto): Promise<SubscriptionView>;
     redeem(req: AuthedRequest, dto: RedeemDto): Promise<{
         freeUntil: string | null;
         freeForever: boolean;

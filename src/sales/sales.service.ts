@@ -318,17 +318,12 @@ export class SalesService {
     );
   }
 
-  /** A Stripe Checkout link for this customer (null when it cannot be made). */
-  async subscribeUrl(customerId: number): Promise<string | null> {
-    if (!this.billing) return null;
-    try {
-      return (await this.billing.startCheckout(customerId)).url;
-    } catch (err) {
-      this.logger.warn(
-        `subscribe link for customer ${customerId}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return null;
-    }
+  /**
+   * The link to our own Subscribe page (they log in and pay there; 2026-11-30 — no Stripe
+   * Checkout page any more). Null when billing is not wired.
+   */
+  subscribeUrl(): Promise<string | null> {
+    return Promise.resolve(this.billing?.subscribePageUrl() ?? null);
   }
 
   /**
@@ -388,7 +383,7 @@ export class SalesService {
           for (const call of r.toolCalls) {
             let content = `Unknown tool ${call.name}.`;
             if (call.name === SEND_SUBSCRIBE_LINK_TOOL.name) {
-              url = url ?? (await this.subscribeUrl(input.customerId));
+              url = url ?? (await this.subscribeUrl());
               content = url
                 ? 'Done: the secure payment link is added under your answer. Write only a short, warm answer.'
                 : 'The link could not be made right now: tell them to log in at cygfinance.com and click Subscribe.';
@@ -417,7 +412,7 @@ export class SalesService {
     if (this.callTexts.has(`sub-${customerId}`)) {
       return 'The link was already texted on this call: tell them to open it.';
     }
-    const url = await this.subscribeUrl(customerId);
+    const url = await this.subscribeUrl();
     if (!url)
       return 'The link could not be made: tell them to log in at cygfinance.com and click Subscribe.';
     const outcome = await this.messenger.send({

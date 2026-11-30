@@ -48,7 +48,7 @@ export declare class SalesService {
         language: string;
         maxMinutes: number;
     }): Promise<string>;
-    subscribeUrl(customerId: number): Promise<string | null>;
+    subscribeUrl(): Promise<string | null>;
     replyToLockedCustomer(input: {
         customerId: number;
         customer: LockedCustomer;

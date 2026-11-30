@@ -59,12 +59,22 @@ export declare class StripeBillingService implements OnModuleInit, OnApplication
     onApplicationBootstrap(): void;
     price(): Promise<PlanPrice | null>;
     view(customerId: number): Promise<SubscriptionView>;
-    startCheckout(customerId: number): Promise<{
-        url: string;
+    startSubscription(customerId: number): Promise<{
+        clientSecret: string;
+        subscriptionId: string;
     }>;
-    portal(customerId: number): Promise<{
-        url: string;
+    refresh(customerId: number): Promise<SubscriptionView>;
+    cancel(customerId: number): Promise<SubscriptionView>;
+    resume(customerId: number): Promise<SubscriptionView>;
+    startCardUpdate(customerId: number): Promise<{
+        clientSecret: string;
     }>;
+    setDefaultCard(customerId: number, paymentMethodId: string): Promise<SubscriptionView>;
+    private payOpenInvoice;
+    private paidSubscriptionId;
+    private defaultCard;
+    publishableKey(): string | null;
+    subscribePageUrl(): string;
     redeemPromo(customerId: number, code: string): Promise<{
         freeUntil: string | null;
         freeForever: boolean;
@@ -78,7 +88,6 @@ export declare class StripeBillingService implements OnModuleInit, OnApplication
     private write;
     syncAll(): Promise<void>;
     private syncInvoices;
-    private adoptMissing;
     private saveDefaultCard;
     ensureAllStripeCustomers(): Promise<number>;
     ensureStripeCustomerSoon(customerId: number): void;

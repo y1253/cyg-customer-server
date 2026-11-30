@@ -14,7 +14,7 @@ import type { Request } from 'express';
 import { CustomerJwtGuard } from '../customer-auth/customer-jwt.guard';
 import type { CustomerRequestUser } from '../customer-auth/customer-jwt.strategy';
 import { NoSubscriptionNeeded } from '../customer-auth/no-subscription-needed.decorator';
-import { RedeemDto } from './dto/billing.dto';
+import { DefaultCardDto, RedeemDto } from './dto/billing.dto';
 import {
   StripeBillingService,
   type PlanPrice,
@@ -34,8 +34,14 @@ export class BillingController {
   constructor(private readonly billing: StripeBillingService) {}
 
   @Get('config')
-  async config(): Promise<{ price: PlanPrice | null }> {
-    return { price: await this.billing.price() };
+  async config(): Promise<{
+    price: PlanPrice | null;
+    publishableKey: string | null;
+  }> {
+    return {
+      price: await this.billing.price(),
+      publishableKey: this.billing.publishableKey(),
+    };
   }
 
   @Get('subscription')
@@ -43,18 +49,53 @@ export class BillingController {
     return this.billing.view(req.user.customerId);
   }
 
-  /** A Stripe Checkout page for the plan; the client redirects to `url`. */
+  /** The plan's first payment, confirmed on our page with Stripe's Payment Element. */
   @Post('subscribe')
   @HttpCode(200)
-  subscribe(@Req() req: AuthedRequest): Promise<{ url: string }> {
-    return this.billing.startCheckout(req.user.customerId);
+  subscribe(
+    @Req() req: AuthedRequest,
+  ): Promise<{ clientSecret: string; subscriptionId: string }> {
+    return this.billing.startSubscription(req.user.customerId);
   }
 
-  /** The Stripe Billing Portal (card, cancel, invoices). */
-  @Post('portal')
+  /** Re-read from Stripe now (after the page confirmed a payment / card). */
+  @Post('subscription/refresh')
   @HttpCode(200)
-  portal(@Req() req: AuthedRequest): Promise<{ url: string }> {
-    return this.billing.portal(req.user.customerId);
+  refresh(@Req() req: AuthedRequest): Promise<SubscriptionView> {
+    return this.billing.refresh(req.user.customerId);
+  }
+
+  /** Cancel at the end of the paid cycle. */
+  @Post('cancel')
+  @HttpCode(200)
+  cancel(@Req() req: AuthedRequest): Promise<SubscriptionView> {
+    return this.billing.cancel(req.user.customerId);
+  }
+
+  /** Keep the plan after a cancel, before the cycle ends. */
+  @Post('resume')
+  @HttpCode(200)
+  resume(@Req() req: AuthedRequest): Promise<SubscriptionView> {
+    return this.billing.resume(req.user.customerId);
+  }
+
+  /** A SetupIntent for the Change card form. */
+  @Post('card')
+  @HttpCode(200)
+  card(@Req() req: AuthedRequest): Promise<{ clientSecret: string }> {
+    return this.billing.startCardUpdate(req.user.customerId);
+  }
+
+  @Post('card/default')
+  @HttpCode(200)
+  defaultCard(
+    @Req() req: AuthedRequest,
+    @Body() dto: DefaultCardDto,
+  ): Promise<SubscriptionView> {
+    return this.billing.setDefaultCard(
+      req.user.customerId,
+      dto.paymentMethodId,
+    );
   }
 
   @Post('redeem')

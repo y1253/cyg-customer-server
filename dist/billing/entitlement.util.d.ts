@@ -10,6 +10,8 @@ export interface SubscriptionLike {
     everPaid: boolean;
     freeForever: boolean;
     freeUntil: Date | null;
+    currentPeriodEnd?: Date | null;
+    lastPaymentStatus?: string | null;
 }
 export interface TrialAllowance {
     transactions: number;

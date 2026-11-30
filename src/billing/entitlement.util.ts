@@ -30,6 +30,10 @@ export interface SubscriptionLike {
   everPaid: boolean;
   freeForever: boolean;
   freeUntil: Date | null;
+  /** The end of the cycle Stripe last billed (a cancelled plan stays open until it). */
+  currentPeriodEnd?: Date | null;
+  /** SUCCEEDED / FAILED — whether that cycle was actually paid. */
+  lastPaymentStatus?: string | null;
 }
 
 /** What the free trial gives, and what was used of it. */
@@ -80,6 +84,15 @@ export function accessOf(
       reason: s.status === 'PAST_DUE' ? 'PAST_DUE' : 'PAID',
       limited: 'MONTHLY',
     };
+  // Cancelled mid-cycle: the cycle already paid for stays open until it ends (the last
+  // payment + one cycle = Stripe's period end). A renewal that failed paid for nothing.
+  if (
+    s.everPaid &&
+    s.lastPaymentStatus === 'SUCCEEDED' &&
+    s.currentPeriodEnd &&
+    s.currentPeriodEnd.getTime() > now.getTime()
+  )
+    return { active: true, reason: 'PAID', limited: 'MONTHLY' };
   if (!s.everPaid && trial) {
     if (!trialUsedUp(trial.allowance, trial.used).length)
       return { active: true, reason: 'TRIAL', limited: 'TRIAL' };

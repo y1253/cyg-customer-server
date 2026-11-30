@@ -79,13 +79,24 @@ export interface SubscriptionView {
 
 /** Statuses after which Stripe never bills the subscription again. */
 const FINISHED = ['canceled', 'incomplete_expired'];
+const FINISHED_STATUS: readonly CustomerSubscription['status'][] = [
+  'CANCELED',
+  'INCOMPLETE_EXPIRED',
+];
+/** A paid plan that is running (PAST_DUE = Stripe still retrying the card). */
+const PAID_LIVE: readonly CustomerSubscription['status'][] = [
+  'ACTIVE',
+  'TRIALING',
+  'PAST_DUE',
+];
 const SYNC_EVERY_MS = 6 * 3_600_000;
 const PRICE_CACHE_MS = 3_600_000;
 
 /**
- * 2026-11-25: the Stripe half of the subscription. Stripe Checkout (hosted) starts it, the
- * Billing Portal manages it (card, cancel, invoices), and Stripe's webhooks + an hourly
- * sync keep `CustomerSubscription` and `BillingTransaction` true:
+ * 2026-11-25: the Stripe half of the subscription. Since 2026-11-30 everything happens on
+ * our own pages — the Subscribe page confirms an incomplete subscription with Stripe's
+ * Payment Element, the Account page cancels / resumes it and changes the card (a
+ * SetupIntent) — and Stripe's webhooks + an hourly sync keep `CustomerSubscription` and `BillingTransaction` true:
  *
  * - `syncSubscription` is the ONE writer of the Stripe-derived columns, always from a fresh
  *   `subscriptions.retrieve` — so events arriving out of order can never leave a stale
@@ -169,6 +180,10 @@ export class StripeBillingService implements OnModuleInit, OnApplicationBootstra
       }),
     ]);
     const withCard = rows.find((r) => r.cardLast4);
+    const card =
+      customer?.stripeCustomerId && sub.stripeSubscriptionId
+        ? await this.defaultCard(customer.stripeCustomerId)
+        : null;
     return {
       access,
       price,
@@ -179,58 +194,227 @@ export class StripeBillingService implements OnModuleInit, OnApplicationBootstra
       freeForever: sub.freeForever,
       failedSince: iso(sub.failedSince),
       lastFailureMessage: sub.lastFailureMessage,
-      card: withCard
-        ? { brand: withCard.cardBrand ?? 'card', last4: withCard.cardLast4! }
-        : null,
+      card:
+        card ??
+        (withCard
+          ? { brand: withCard.cardBrand ?? 'card', last4: withCard.cardLast4! }
+          : null),
       hasStripeCustomer: !!customer?.stripeCustomerId,
       transactions: rows.map(transactionView),
     };
   }
 
-  /** A Stripe Checkout page for the monthly plan. 409 while a paid plan is already on. */
-  async startCheckout(customerId: number): Promise<{ url: string }> {
+  /**
+   * The monthly plan, paid on OUR Subscribe page (Stripe's Payment Element — the card is
+   * typed into Stripe's own frame and never reaches us). The subscription is created
+   * `default_incomplete`; the page confirms its first invoice with the client secret and
+   * the webhooks (or `refresh`) turn it ACTIVE. An INCOMPLETE one is reused, so a reload or
+   * a double click never opens a second. 409 while a paid plan is already on.
+   */
+  async startSubscription(
+    customerId: number,
+  ): Promise<{ clientSecret: string; subscriptionId: string }> {
     const priceId = this.stripeClient.priceId;
     if (!priceId)
       throw new ServiceUnavailableException(
         'Subscriptions are not set up yet — please contact us.',
       );
     const sub = await this.subs.row(customerId);
-    if (['ACTIVE', 'TRIALING', 'PAST_DUE'].includes(sub.status))
-      throw new ConflictException(
-        'Your plan is already active — manage it from Billing.',
-      );
+    if (PAID_LIVE.includes(sub.status))
+      throw new ConflictException('Your plan is already active.');
+    const stripe = this.stripeClient.stripe;
     const stripeCustomerId = await this.ensureStripeCustomer(customerId);
-    const base = this.subs.baseUrl();
-    const session = await this.stripeClient.stripe.checkout.sessions.create({
-      mode: 'subscription',
-      customer: stripeCustomerId,
-      line_items: [{ price: priceId, quantity: 1 }],
-      client_reference_id: String(customerId),
-      subscription_data: { metadata: { customerId: String(customerId) } },
-      metadata: { customerId: String(customerId), purpose: 'subscription' },
-      allow_promotion_codes: false,
-      success_url: `${base}/dashboard/subscribe?done=1`,
-      cancel_url: `${base}/dashboard/subscribe`,
-    });
-    if (!session.url)
-      throw new ServiceUnavailableException('Stripe did not return a page.');
-    this.logger.log(`checkout ${session.id} opened for customer ${customerId}`);
-    return { url: session.url };
+    const expand = ['latest_invoice.confirmation_secret'];
+
+    let live: Stripe.Subscription | null = null;
+    if (sub.stripeSubscriptionId && sub.status === 'INCOMPLETE') {
+      const found = await stripe.subscriptions.retrieve(
+        sub.stripeSubscriptionId,
+        { expand },
+      );
+      if (found.status === 'incomplete') live = found;
+    }
+    if (!live) {
+      live = await stripe.subscriptions.create(
+        {
+          customer: stripeCustomerId,
+          items: [{ price: priceId }],
+          payment_behavior: 'default_incomplete',
+          payment_settings: { save_default_payment_method: 'on_subscription' },
+          metadata: { customerId: String(customerId) },
+          expand,
+        },
+        // Two clicks in the same minute make ONE subscription.
+        {
+          idempotencyKey: `cyg-subscribe-${customerId}-${Math.floor(Date.now() / 60_000)}`,
+        },
+      );
+      this.logger.log(
+        `subscription ${live.id} opened for customer ${customerId}`,
+      );
+    }
+    const invoice = live.latest_invoice as Stripe.Invoice | null;
+    const clientSecret = invoice?.confirmation_secret?.client_secret;
+    if (!clientSecret)
+      throw new ServiceUnavailableException(
+        'Stripe did not return a payment to confirm.',
+      );
+    await this.syncSubscription(live.id);
+    return { clientSecret, subscriptionId: live.id };
   }
 
-  /** The Stripe Billing Portal (update card, cancel, invoices). */
-  async portal(customerId: number): Promise<{ url: string }> {
-    const customer = await this.prisma.customer.findUnique({
-      where: { id: customerId },
-      select: { stripeCustomerId: true },
+  /**
+   * Right after the page confirmed a payment or a card: re-read the subscription and its
+   * invoices now instead of waiting for the webhook. A Stripe hiccup only logs.
+   */
+  async refresh(customerId: number): Promise<SubscriptionView> {
+    const sub = await this.subs.row(customerId);
+    if (sub.stripeSubscriptionId) {
+      try {
+        await this.syncSubscription(sub.stripeSubscriptionId);
+        await this.syncInvoices(sub.stripeSubscriptionId);
+      } catch (err) {
+        this.logger.warn(
+          `refresh of customer ${customerId} failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    return this.view(customerId);
+  }
+
+  /**
+   * Cancel at the end of the paid cycle: the plan stays ACTIVE until `currentPeriodEnd`
+   * (the last payment + one cycle), then Stripe ends it and the app locks.
+   */
+  async cancel(customerId: number): Promise<SubscriptionView> {
+    const id = await this.paidSubscriptionId(customerId);
+    await this.stripeClient.stripe.subscriptions.update(id, {
+      cancel_at_period_end: true,
     });
-    if (!customer?.stripeCustomerId)
-      throw new NotFoundException('You have no billing account yet — subscribe first.');
-    const session = await this.stripeClient.stripe.billingPortal.sessions.create({
-      customer: customer.stripeCustomerId,
-      return_url: `${this.subs.baseUrl()}/dashboard/account`,
+    await this.syncSubscription(id);
+    this.logger.log(
+      `customer ${customerId} cancelled ${id} at the end of its cycle`,
+    );
+    return this.view(customerId);
+  }
+
+  /** Undo a cancel while the cycle is still running. */
+  async resume(customerId: number): Promise<SubscriptionView> {
+    const id = await this.paidSubscriptionId(customerId);
+    await this.stripeClient.stripe.subscriptions.update(id, {
+      cancel_at_period_end: false,
     });
-    return { url: session.url };
+    await this.syncSubscription(id);
+    this.logger.log(`customer ${customerId} kept ${id}`);
+    return this.view(customerId);
+  }
+
+  /** A SetupIntent for the "Change card" form (the card is saved at Stripe). */
+  async startCardUpdate(customerId: number): Promise<{ clientSecret: string }> {
+    const stripeCustomerId = await this.ensureStripeCustomer(customerId);
+    const intent = await this.stripeClient.stripe.setupIntents.create({
+      customer: stripeCustomerId,
+      usage: 'off_session',
+      automatic_payment_methods: { enabled: true },
+      metadata: { customerId: String(customerId), purpose: 'card_update' },
+    });
+    if (!intent.client_secret)
+      throw new ServiceUnavailableException(
+        'Stripe did not return a card form.',
+      );
+    return { clientSecret: intent.client_secret };
+  }
+
+  /**
+   * The card just saved becomes the one every renewal charges. A plan waiting on a failed
+   * renewal is charged again with it at once.
+   */
+  async setDefaultCard(
+    customerId: number,
+    paymentMethodId: string,
+  ): Promise<SubscriptionView> {
+    const stripe = this.stripeClient.stripe;
+    const stripeCustomerId = await this.ensureStripeCustomer(customerId);
+    const pm = await stripe.paymentMethods
+      .retrieve(paymentMethodId)
+      .catch(() => null);
+    if (!pm || idOf(pm.customer) !== stripeCustomerId)
+      throw new NotFoundException('That card was not found.');
+    await stripe.customers.update(stripeCustomerId, {
+      invoice_settings: { default_payment_method: pm.id },
+    });
+    const sub = await this.subs.row(customerId);
+    if (sub.stripeSubscriptionId && !FINISHED_STATUS.includes(sub.status)) {
+      await stripe.subscriptions.update(sub.stripeSubscriptionId, {
+        default_payment_method: pm.id,
+      });
+      if (['PAST_DUE', 'UNPAID'].includes(sub.status))
+        await this.payOpenInvoice(sub.stripeSubscriptionId, customerId);
+      await this.syncSubscription(sub.stripeSubscriptionId);
+    }
+    this.logger.log(
+      `customer ${customerId} changed card (${pm.card?.brand ?? pm.type} ${pm.card?.last4 ?? ''})`,
+    );
+    return this.view(customerId);
+  }
+
+  /** The subscription's open invoice, paid now with the default card. Never throws. */
+  private async payOpenInvoice(
+    subscriptionId: string,
+    customerId: number,
+  ): Promise<void> {
+    try {
+      const open = await this.stripeClient.stripe.invoices.list({
+        subscription: subscriptionId,
+        status: 'open',
+        limit: 1,
+      });
+      const inv = open.data[0];
+      if (inv?.id) await this.stripeClient.stripe.invoices.pay(inv.id);
+    } catch (err) {
+      // A decline arrives as invoice.payment_failed and is recorded there.
+      this.logger.warn(
+        `retry with the new card for customer ${customerId} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /** The live paid subscription's id, else 409. */
+  private async paidSubscriptionId(customerId: number): Promise<string> {
+    const sub = await this.subs.row(customerId);
+    if (!sub.stripeSubscriptionId || !PAID_LIVE.includes(sub.status))
+      throw new ConflictException('You have no active paid plan.');
+    return sub.stripeSubscriptionId;
+  }
+
+  /** The card renewals charge (the Customer's default), else null. Never throws. */
+  private async defaultCard(
+    stripeCustomerId: string,
+  ): Promise<{ brand: string; last4: string } | null> {
+    try {
+      const c = await this.stripeClient.stripe.customers.retrieve(
+        stripeCustomerId,
+        { expand: ['invoice_settings.default_payment_method'] },
+      );
+      if (c.deleted) return null;
+      const pm = c.invoice_settings?.default_payment_method;
+      if (!pm || typeof pm === 'string' || !pm.card) return null;
+      return { brand: pm.card.brand, last4: pm.card.last4 };
+    } catch {
+      return null;
+    }
+  }
+
+  /** For the client's Stripe.js (null = payments not set up). */
+  publishableKey(): string | null {
+    return this.stripeClient.configured
+      ? this.stripeClient.publishableKey
+      : null;
+  }
+
+  /** Where a texted "subscribe" link points: our own Subscribe page. */
+  subscribePageUrl(): string {
+    return `${this.subs.baseUrl()}/dashboard/subscribe`;
   }
 
   /**
@@ -253,7 +437,7 @@ export class StripeBillingService implements OnModuleInit, OnApplicationBootstra
     const sub = await this.subs.row(customerId);
     if (['ACTIVE', 'TRIALING', 'PAST_DUE'].includes(sub.status))
       throw new ConflictException(
-        'Your paid plan is active — cancel it first (Manage billing), or contact us.',
+        'Your paid plan is active — cancel it first (Account → Subscription), or contact us.',
       );
     if (sub.freeForever)
       throw new ConflictException('Your account is already free.');
@@ -323,6 +507,7 @@ export class StripeBillingService implements OnModuleInit, OnApplicationBootstra
     }
     const when = new Date(event.created * 1000);
     switch (event.type) {
+      // Checkout is no longer opened (2026-11-30); a session started before still lands.
       case 'checkout.session.completed': {
         const s = event.data.object;
         if (s.mode === 'subscription' && s.subscription) {
@@ -408,6 +593,8 @@ export class StripeBillingService implements OnModuleInit, OnApplicationBootstra
         syncedAt: new Date(),
       },
     });
+    if (status === 'ACTIVE' && row.status !== 'ACTIVE')
+      await this.saveDefaultCard(sub.id);
     if (row.status !== status)
       this.logger.log(
         `customer ${customerId} subscription ${sub.id}: ${row.status} → ${status}`,
@@ -574,8 +761,6 @@ export class StripeBillingService implements OnModuleInit, OnApplicationBootstra
           );
         }
       }
-      // Customers who paid in Checkout whose webhook never came: find their subscription.
-      await this.adoptMissing();
       await this.ensureAllStripeCustomers();
       if (rows.length || invoices)
         this.logger.log(
@@ -624,41 +809,9 @@ export class StripeBillingService implements OnModuleInit, OnApplicationBootstra
   }
 
   /**
-   * A Checkout completed in the last 72 h whose subscription we have no row for (its
-   * `checkout.session.completed` was lost). One Stripe call, however many accounts there
-   * are — every account has a Stripe Customer now, so listing per customer would not scale.
-   */
-  private async adoptMissing(): Promise<void> {
-    const sessions = await this.stripeClient.stripe.checkout.sessions.list({
-      status: 'complete',
-      created: { gte: Math.floor(Date.now() / 1000) - 72 * 3_600 },
-      limit: 100,
-    });
-    for (const s of sessions.data) {
-      const subId = s.mode === 'subscription' ? idOf(s.subscription) : null;
-      if (!subId) continue;
-      const known = await this.prisma.customerSubscription.findFirst({
-        where: { stripeSubscriptionId: subId },
-        select: { id: true },
-      });
-      if (known) continue;
-      try {
-        await this.syncSubscription(subId);
-        await this.syncInvoices(subId);
-        await this.saveDefaultCard(subId);
-        this.logger.log(`adopted subscription ${subId} (checkout ${s.id})`);
-      } catch (err) {
-        this.logger.warn(
-          `adopt ${subId} failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
-  }
-
-  /**
-   * The card a Checkout saved becomes the Stripe Customer's default too (Checkout makes it
-   * only the subscription's), so the Billing Portal shows it and anything billed later
-   * uses it. Never throws.
+   * The card the first payment saved becomes the Stripe Customer's default too (Stripe
+   * makes it only the subscription's), so the Account page shows it and anything billed
+   * later uses it. Never throws.
    */
   private async saveDefaultCard(subscriptionId: string): Promise<void> {
     try {

@@ -49,6 +49,28 @@ describe('accessOf', () => {
     });
   });
 
+  it('a plan cancelled mid-cycle stays open until the paid cycle ends', () => {
+    const cancelled = (end: string, last = 'SUCCEEDED') =>
+      sub({
+        status: 'CANCELED',
+        everPaid: true,
+        lastPaymentStatus: last,
+        currentPeriodEnd: new Date(end),
+      });
+    expect(accessOf(cancelled('2026-12-10T00:00:00Z'), null, now)).toEqual({
+      active: true,
+      reason: 'PAID',
+      limited: 'MONTHLY',
+    });
+    expect(
+      accessOf(cancelled('2026-11-20T00:00:00Z'), null, now),
+    ).toMatchObject({ active: false, reason: 'ENDED' });
+    // The renewal failed: that cycle was never paid for.
+    expect(
+      accessOf(cancelled('2026-12-10T00:00:00Z', 'FAILED'), null, now),
+    ).toMatchObject({ active: false });
+  });
+
   it('a free promo opens it, until its end; forever never ends', () => {
     expect(
       accessOf(sub({ freeUntil: new Date('2026-12-01T00:00:00Z') }), null, now).reason,
