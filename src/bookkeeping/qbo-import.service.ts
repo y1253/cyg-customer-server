@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { toE164 } from '../customer-auth/phone-number.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizeAccount, UNCATEGORIZED } from './chart-of-accounts';
 import {
@@ -21,7 +22,9 @@ import {
   type QboMatch,
 } from './qbo-import.util';
 import { bookLabel, scopeWhere, type BookScope } from './scope';
-import { ensureSubName, wrapperNames } from './sub-name-parents';
+import { ensureSubName, ledgerNameId, wrapperNames } from './sub-name-parents';
+import { SubNamesService } from './sub-names.service';
+import { parseNameFields, TaxService, type NameField } from './tax.service';
 
 /** What the admin decided — the rules to make (built by the internal API). */
 export interface ImportPlan {
@@ -61,6 +64,28 @@ export interface ImportPlan {
     ref: string | null;
     value: string;
   }>;
+  /** step11 part 5: QuickBooks' sales taxes as split rules (In = SALES, Out = PURCHASE)… */
+  splitRules: Array<{
+    name: string;
+    rates: Array<{ kind: 'SALES' | 'PURCHASE'; rate: number }>;
+  }>;
+  /** …a tax code of several rates as a split group of those rules… */
+  splitGroups: Array<{ name: string; rules: string[] }>;
+  /** …and each payee's (or its sub-name's) usual tax as its pick. */
+  namePicks: Array<{
+    payee: string;
+    category: string | null;
+    group: string | null;
+    rule: string | null;
+    alone: boolean;
+  }>;
+  /** step11 part 5: each payee's QuickBooks profile and the payee it is there. */
+  profiles: Array<{
+    payee: string;
+    qboId: string;
+    qboType: 'Vendor' | 'Customer' | 'Employee';
+    fields: NameField[];
+  }>;
 }
 
 export interface ImportResult {
@@ -73,6 +98,10 @@ export interface ImportResult {
   defaults: number;
   /** step11 part 4: transaction cells filled with their own QuickBooks value. */
   cells: number;
+  /** step11 part 5: split rules made, names / sub-names given one, profiles filled. */
+  splitRules: number;
+  namePicks: number;
+  profiles: number;
 }
 
 const str = (v: unknown, max = 191): string =>
@@ -92,6 +121,8 @@ export class QboImportService {
     private readonly accounts: CustomerAccountsService,
     private readonly names: NameMemoryService,
     private readonly columns: CustomColumnsService,
+    private readonly tax: TaxService,
+    private readonly subNames: SubNamesService,
   ) {}
 
   async analyze(
@@ -421,11 +452,18 @@ export class QboImportService {
       }
     }
 
+    // step11 part 5: profiles BEFORE the split rules — a pick cuts the name's rows into
+    // sub-names, after which its own profile can no longer be set.
+    const profiles = await this.applyProfiles(scope, plan.profiles, errors);
+    const tax = await this.applyTax(scope, plan, ours, ensure, errors);
+
     this.logger.log(
       `${bookLabel(scope)}: QuickBooks import saved ${ops.length} rule(s), ` +
         `${created.length} new categor${created.length === 1 ? 'y' : 'ies'}, ` +
         `${subNames} sub-name(s), ${columnIds.size} QuickBooks column(s), ` +
-        `${defaults} name default(s), ${cells} transaction value(s), ${errors.length} problem(s)`,
+        `${defaults} name default(s), ${cells} transaction value(s), ` +
+        `${tax.rules} split rule(s), ${tax.picks} tax pick(s), ${profiles} profile(s), ` +
+        `${errors.length} problem(s)`,
     );
     return {
       rules: ops.length,
@@ -435,7 +473,187 @@ export class QboImportService {
       columns: columnIds.size,
       defaults,
       cells,
+      splitRules: tax.rules,
+      namePicks: tax.picks,
+      profiles,
     };
+  }
+
+  /**
+   * step11 part 5: each payee's QuickBooks profile fills what its name has none of (a wrapper:
+   * each of its sub-names), and the name is linked to that QuickBooks payee (`qboId`) so the
+   * push and every later profile edit go to it. A phone that will not read as a number is kept
+   * as text. A payee no row of the book carries is skipped (no empty name made).
+   */
+  private async applyProfiles(
+    scope: BookScope,
+    profiles: ImportPlan['profiles'],
+    errors: string[],
+  ): Promise<number> {
+    let done = 0;
+    const wrappers = await wrapperNames(this.prisma, scope);
+    for (const p of profiles) {
+      try {
+        if (!(await this.bookHasName(scope, p.payee))) continue;
+        const theirs = usableFields(p.fields);
+        if (wrappers.has(nameKey(p.payee))) {
+          for (const id of await this.subNamesOf(scope, p.payee)) {
+            const sub = await this.prisma.subName.findUnique({
+              where: { id },
+              select: { fields: true },
+            });
+            const own = parseNameFields(sub?.fields);
+            const merged = fillMissing(own, theirs);
+            if (merged.length > own.length)
+              await this.subNames.setSettings(scope, id, { fields: merged });
+          }
+        } else {
+          const row = await this.prisma.ledgerName.findFirst({
+            where: { ...scopeWhere(scope), name: p.payee },
+            select: { fields: true },
+          });
+          const own = parseNameFields(row?.fields);
+          const merged = fillMissing(own, theirs);
+          if (merged.length > own.length)
+            await this.tax.setNameFields(scope, p.payee, merged);
+        }
+        const id = await ledgerNameId(this.prisma, scope, p.payee);
+        await this.prisma.ledgerName.updateMany({
+          where: { id, qboId: null },
+          data: { qboId: p.qboId, qboType: p.qboType },
+        });
+        done++;
+      } catch (err) {
+        errors.push(
+          `profile of ${p.payee}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    return done;
+  }
+
+  /**
+   * step11 part 5: QuickBooks' sales taxes as split rules (one of that name is reused), a
+   * multi-rate code as a split group, then each payee's usual tax picked on it — a split payee
+   * per category on its sub-name, a wrapper on each of its sub-names — only where nothing is
+   * picked yet. A pick splits the name's rows like any pick.
+   */
+  private async applyTax(
+    scope: BookScope,
+    plan: ImportPlan,
+    ours: (c: string | null) => string | null,
+    ensure: (payee: string, category: string) => Promise<number | null>,
+    errors: string[],
+  ): Promise<{ rules: number; picks: number }> {
+    if (!plan.splitRules.length) return { rules: 0, picks: 0 };
+    let rules = 0;
+    const settings = await this.tax.settings(scope);
+    const ruleIds = new Map(
+      settings.agencies.map((a) => [a.name.toLowerCase(), a.id]),
+    );
+    for (const r of plan.splitRules) {
+      if (ruleIds.has(r.name.toLowerCase())) continue;
+      try {
+        const made = await this.tax.createAgency(scope, {
+          name: r.name,
+          rates: r.rates.map((x) => ({
+            kind: x.kind,
+            mode: 'PERCENT',
+            rate: x.rate,
+          })),
+          active: true,
+        });
+        ruleIds.set(r.name.toLowerCase(), made.id);
+        rules++;
+      } catch (err) {
+        errors.push(
+          `split rule “${r.name}”: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    const groupIds = new Map(
+      settings.groups.map((g) => [g.name.toLowerCase(), g.id]),
+    );
+    const groupOf = new Map(
+      settings.agencies.map((a) => [a.id, a.groupId ?? null]),
+    );
+    for (const g of plan.splitGroups) {
+      try {
+        let id = groupIds.get(g.name.toLowerCase());
+        if (!id) {
+          id = (
+            await this.tax.createGroup(scope, { name: g.name, active: true })
+          ).id;
+          groupIds.set(g.name.toLowerCase(), id);
+        }
+        for (const ruleName of g.rules) {
+          const ruleId = ruleIds.get(ruleName.toLowerCase());
+          // A rule is in ONE group: one already in another stays there.
+          if (!ruleId || groupOf.get(ruleId)) continue;
+          await this.tax.updateAgency(scope, ruleId, { groupId: id });
+          groupOf.set(ruleId, id);
+        }
+      } catch (err) {
+        errors.push(
+          `split group “${g.name}”: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    const unitIds = (p: ImportPlan['namePicks'][number]): number[] => {
+      if (p.group) {
+        const id = groupIds.get(p.group.toLowerCase());
+        return id
+          ? [...groupOf].filter(([, g]) => g === id).map(([rule]) => rule)
+          : [];
+      }
+      const id = p.rule ? ruleIds.get(p.rule.toLowerCase()) : undefined;
+      return id ? [id] : [];
+    };
+    const picked = async (name: string): Promise<boolean> =>
+      !!(await this.prisma.ledgerNameAgency.findFirst({
+        where: { ...scopeWhere(scope), name },
+        select: { id: true },
+      }));
+
+    let picks = 0;
+    const wrappers = await wrapperNames(this.prisma, scope);
+    for (const p of plan.namePicks) {
+      const ids = unitIds(p);
+      if (!ids.length) continue;
+      const alone = p.alone && ids.length === 1;
+      try {
+        let subs: number[] = [];
+        if (p.category) {
+          const cat = ours(p.category);
+          if (!cat || cat === UNCATEGORIZED) continue;
+          const sub = await ensure(p.payee, cat);
+          if (!sub) continue;
+          subs = [sub];
+        } else if (wrappers.has(nameKey(p.payee))) {
+          subs = await this.subNamesOf(scope, p.payee);
+        } else {
+          if (!(await this.bookHasName(scope, p.payee))) continue;
+          if (await picked(p.payee)) continue;
+          await this.tax.setNameAgencies(scope, p.payee, ids, alone);
+          picks++;
+          continue;
+        }
+        for (const id of subs) {
+          const sub = await this.prisma.subName.findUnique({
+            where: { id },
+            select: { name: true },
+          });
+          if (!sub || (await picked(sub.name))) continue;
+          await this.subNames.setSettings(scope, id, { agencyIds: ids, alone });
+          picks++;
+        }
+      } catch (err) {
+        errors.push(
+          `${p.payee}${p.category ? ` (${p.category})` : ''} tax: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    return { rules, picks };
   }
 
   /** Does any row of the book carry this name (or the book keep it as a name)? */
@@ -603,7 +821,86 @@ export function cleanPlan(raw: unknown): ImportPlan {
       )
       .map((c) => (c.kind !== 'FIELD' ? { ...c, ref: null } : c))
       .slice(0, 50_000),
+    splitRules: arr(p.splitRules)
+      .map((r) => ({
+        name: str(r.name, 100),
+        rates: arr(r.rates)
+          .map((x) => ({
+            kind: x.kind === 'SALES' || x.kind === 'PURCHASE' ? x.kind : null,
+            rate: Math.round(Number(x.rate) * 1000) / 1000,
+          }))
+          .filter(
+            (x): x is { kind: 'SALES' | 'PURCHASE'; rate: number } =>
+              !!x.kind &&
+              Number.isFinite(x.rate) &&
+              x.rate > 0 &&
+              x.rate <= 100,
+          )
+          .filter((x, i, all) => all.findIndex((y) => y.kind === x.kind) === i),
+      }))
+      .filter((r) => r.name && r.rates.length)
+      .slice(0, 100),
+    splitGroups: arr(p.splitGroups)
+      .map((g) => ({
+        name: str(g.name, 100),
+        rules: Array.isArray(g.rules)
+          ? (g.rules as unknown[]).map((r) => str(r, 100)).filter(Boolean)
+          : [],
+      }))
+      .filter((g) => g.name && g.rules.length > 1)
+      .slice(0, 50),
+    namePicks: arr(p.namePicks)
+      .map((n) => ({
+        payee: str(n.payee, 100),
+        category: str(n.category, 120) || null,
+        group: str(n.group, 100) || null,
+        rule: str(n.rule, 100) || null,
+        alone: n.alone === true,
+      }))
+      .filter((n) => n.payee && (n.group || n.rule))
+      .slice(0, 20_000),
+    profiles: arr(p.profiles)
+      .map((x) => ({
+        payee: str(x.payee, 100),
+        qboId: str(x.qboId, 32),
+        qboType:
+          x.qboType === 'Vendor' ||
+          x.qboType === 'Customer' ||
+          x.qboType === 'Employee'
+            ? x.qboType
+            : null,
+        fields: parseNameFields(x.fields).slice(0, 30),
+      }))
+      .filter(
+        (x): x is ImportPlan['profiles'][number] =>
+          !!x.payee && !!x.qboId && !!x.qboType,
+      )
+      .slice(0, 20_000),
   };
+}
+
+/** A profile's phones that do not read as a number are kept as text (they would refuse). */
+export function usableFields(fields: readonly NameField[]): NameField[] {
+  return fields.map((f) =>
+    f.kind === 'PHONE' && !toE164(f.value)
+      ? { kind: 'TEXT', label: f.label || 'Phone', value: f.value }
+      : f,
+  );
+}
+
+/** Ours, plus each of theirs whose kind + label ours has none of (nothing overwritten). */
+export function fillMissing(
+  own: readonly NameField[],
+  theirs: readonly NameField[],
+): NameField[] {
+  const out = [...own];
+  const slot = (f: NameField) => `${f.kind}:${f.label.trim().toLowerCase()}`;
+  const value = (f: NameField) => f.value.trim().toLowerCase();
+  for (const f of theirs) {
+    if (out.some((o) => slot(o) === slot(f) || value(o) === value(f))) continue;
+    out.push(f);
+  }
+  return out.slice(0, 30);
 }
 
 const qboKind = qboColumnKind;

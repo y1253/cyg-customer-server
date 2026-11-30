@@ -7,6 +7,9 @@ exports.qboCategoryName = qboCategoryName;
 exports.qboAccountType = qboAccountType;
 exports.qboText = qboText;
 exports.qboPayeeName = qboPayeeName;
+exports.qboPayeeOf = qboPayeeOf;
+exports.qboProfileBody = qboProfileBody;
+exports.qboProfileSame = qboProfileSame;
 exports.repointEntity = repointEntity;
 exports.qboQuote = qboQuote;
 exports.familyHash = familyHash;
@@ -84,6 +87,58 @@ function qboPayeeName(name, mixed) {
     if (!mixed)
         return qboText(name);
     return `${qboText(name, 100 - exports.MIX_SUFFIX.length)}${exports.MIX_SUFFIX}`;
+}
+function qboPayeeOf(name, subName, lines) {
+    if (!name?.trim())
+        return null;
+    if (new Set(lines.map((l) => l.category)).size > 1) {
+        return qboPayeeName(name, true) || null;
+    }
+    return qboText(subName?.trim() || name) || null;
+}
+const isMobile = (label) => /mobile|cell/i.test(label);
+function qboProfileBody(type, fields) {
+    const of = (kind) => fields.filter((f) => f.kind === kind);
+    const phones = of('PHONE');
+    const mobile = phones.find((p) => isMobile(p.label));
+    const primary = phones.find((p) => p !== mobile) ?? null;
+    const [email, address, website] = ['EMAIL', 'ADDRESS', 'WEBSITE'].map((k) => of(k)[0]);
+    const used = new Set([primary, mobile, email, address, website]);
+    const notes = fields
+        .filter((f) => !used.has(f))
+        .map((f) => (f.label ? `${f.label}: ${f.value}` : f.value))
+        .join('\n');
+    const body = {
+        PrimaryPhone: { FreeFormNumber: (primary?.value ?? '').slice(0, 30) },
+        Mobile: { FreeFormNumber: (mobile?.value ?? '').slice(0, 30) },
+        PrimaryEmailAddr: { Address: (email?.value ?? '').slice(0, 100) },
+    };
+    if (type === 'Employee') {
+        body.PrimaryAddr = { Line1: (address?.value ?? '').slice(0, 500) };
+        return body;
+    }
+    body.BillAddr = { Line1: (address?.value ?? '').slice(0, 500) };
+    body.WebAddr = { URI: (website?.value ?? '').slice(0, 1000) };
+    body.Notes = notes.slice(0, 2000);
+    return body;
+}
+function qboProfileSame(entity, body) {
+    const get = (o, k) => {
+        const v = o?.[k];
+        return typeof v === 'string' ? v : '';
+    };
+    for (const [key, value] of Object.entries(body)) {
+        if (typeof value === 'string') {
+            if (get(entity, key) !== value)
+                return false;
+            continue;
+        }
+        for (const [k, v] of Object.entries(value)) {
+            if (get(entity[key], k) !== v)
+                return false;
+        }
+    }
+    return true;
 }
 const refId = (ref) => {
     const v = ref?.value;

@@ -4,6 +4,9 @@ import {
   qboBody,
   qboCategoryName,
   qboPayeeName,
+  qboPayeeOf,
+  qboProfileBody,
+  qboProfileSame,
   qboQuote,
   qboText,
   qboTypeOf,
@@ -463,5 +466,62 @@ describe('location and customer (step11 part 4)', () => {
     expect(familyHash(withCustomer)).not.toBe(plain);
     expect(familyHash(family({ location: 'Laval' }))).not.toBe(plain);
     expect(familyHash(family({ location: null }))).toBe(plain);
+  });
+});
+
+describe('step11 part 5 — the payee and its profile', () => {
+  const office = { category: 'Office Expense' };
+  it('a transaction under a sub-name is that sub-name, else the name', () => {
+    expect(qboPayeeOf('Walmart', 'Walmart - Office Expense', [office])).toBe(
+      'Walmart - Office Expense',
+    );
+    expect(qboPayeeOf('Walmart', null, [office, office])).toBe('Walmart');
+    expect(qboPayeeOf(null, 'x', [office])).toBeNull();
+  });
+
+  it('only a transaction divided into two or more categories is "-mix"', () => {
+    expect(
+      qboPayeeOf('Walmart', 'Walmart - Office Expense', [
+        office,
+        { category: 'GST Payable' },
+      ]),
+    ).toBe('Walmart-mix');
+  });
+
+  it('maps the profile, and sends a removed field as empty', () => {
+    const body = qboProfileBody('Vendor', [
+      { kind: 'PHONE', label: '', value: '+15145550100' },
+      { kind: 'PHONE', label: 'Cell', value: '+15145550199' },
+      { kind: 'PHONE', label: 'Fax', value: '+15145550111' },
+      { kind: 'EMAIL', label: '', value: 'a@b.com' },
+      { kind: 'ADDRESS', label: '', value: '1 Main St, Montreal' },
+      { kind: 'NOTE', label: 'Terms', value: 'Net 30' },
+    ]);
+    expect(body).toEqual({
+      PrimaryPhone: { FreeFormNumber: '+15145550100' },
+      Mobile: { FreeFormNumber: '+15145550199' },
+      PrimaryEmailAddr: { Address: 'a@b.com' },
+      BillAddr: { Line1: '1 Main St, Montreal' },
+      WebAddr: { URI: '' },
+      Notes: 'Fax: +15145550111\nTerms: Net 30',
+    });
+    expect(qboProfileBody('Employee', [])).toEqual({
+      PrimaryPhone: { FreeFormNumber: '' },
+      Mobile: { FreeFormNumber: '' },
+      PrimaryEmailAddr: { Address: '' },
+      PrimaryAddr: { Line1: '' },
+    });
+  });
+
+  it('nothing is sent when QuickBooks already shows it', () => {
+    const body = qboProfileBody('Customer', [
+      { kind: 'EMAIL', label: '', value: 'a@b.com' },
+    ]);
+    const theirs = {
+      DisplayName: 'Acme',
+      PrimaryEmailAddr: { Address: 'a@b.com' },
+    };
+    expect(qboProfileSame(theirs, body)).toBe(true);
+    expect(qboProfileSame({ ...theirs, Notes: 'old' }, body)).toBe(false);
   });
 });

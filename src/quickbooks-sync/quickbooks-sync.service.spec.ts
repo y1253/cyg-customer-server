@@ -228,3 +228,113 @@ describe('QuickBooksSyncService — step11 part 3', () => {
     expect(id).toBe('35');
   });
 });
+
+/** step11 part 5 (2026-11-29): a name / sub-name is linked to its QuickBooks payee. */
+describe('QuickBooksSyncService — the payee link', () => {
+  const scope = { customerId: 1, bookId: 2, companyId: 3 };
+  const cache = () => ({
+    accounts: new Map(),
+    entities: new Map(),
+    types: {},
+    classes: new Map(),
+  });
+  type EntityFor = (...a: unknown[]) => Promise<{ id: string; type: string }>;
+
+  function setup(
+    sub: Record<string, unknown> | null,
+    vendors: Record<string, unknown>[],
+  ) {
+    const subUpdate = jest.fn().mockResolvedValue({ count: 1 });
+    const prisma = {
+      subName: {
+        findFirst: jest.fn().mockResolvedValue(sub),
+        updateMany: subUpdate,
+      },
+    };
+    const query = jest.fn((_c: number, q: string) => {
+      const byId = /from Vendor where Id = '(\w+)'/.exec(q);
+      if (byId)
+        return Promise.resolve({
+          Vendor: vendors.filter((v) => v.Id === byId[1]),
+        });
+      const byName = /from (\w+) where DisplayName = '(.*)' MAXRESULTS 1/.exec(
+        q,
+      );
+      if (byName && byName[1] === 'Vendor')
+        return Promise.resolve({
+          Vendor: vendors.filter((v) => v.DisplayName === byName[2]),
+        });
+      return Promise.resolve({});
+    });
+    const update = jest.fn().mockResolvedValue({});
+    const create = jest.fn().mockResolvedValue({ Vendor: { Id: '501' } });
+    const service = new QuickBooksSyncService(
+      prisma as never,
+      { query, update, create } as never,
+      {} as never,
+    );
+    const entityFor = (
+      service as never as { entityFor: EntityFor }
+    ).entityFor.bind(service);
+    return { entityFor, update, create, subUpdate };
+  }
+
+  it('uses the linked vendor and renames it to the sub-name', async () => {
+    const { entityFor, update, create, subUpdate } = setup(
+      {
+        name: 'Walmart - Office',
+        qboId: '40',
+        qboType: 'Vendor',
+        fields: null,
+      },
+      [{ Id: '40', DisplayName: 'Walmart - Supplies' }],
+    );
+    const entity = await entityFor(
+      3,
+      scope,
+      'Walmart - Office',
+      true,
+      cache(),
+      {
+        subNameId: 9,
+      },
+    );
+    expect(entity).toEqual({ id: '40', type: 'Vendor' });
+    expect(update).toHaveBeenCalledWith(3, 'Vendor', '40', {
+      DisplayName: 'Walmart - Office',
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(subUpdate).not.toHaveBeenCalled();
+  });
+
+  it('makes a new vendor with the profile and saves the link', async () => {
+    const { entityFor, create, subUpdate } = setup(
+      {
+        name: 'Walmart - Office',
+        qboId: null,
+        qboType: null,
+        fields: [{ kind: 'PHONE', label: '', value: '+15145550100' }],
+      },
+      [],
+    );
+    const entity = await entityFor(
+      3,
+      scope,
+      'Walmart - Office',
+      true,
+      cache(),
+      {
+        subNameId: 9,
+      },
+    );
+    expect(entity).toEqual({ id: '501', type: 'Vendor' });
+    expect(create).toHaveBeenCalledWith(3, 'Vendor', {
+      DisplayName: 'Walmart - Office',
+      PrimaryPhone: { FreeFormNumber: '+15145550100' },
+    });
+    expect(subUpdate).toHaveBeenCalledWith({
+      where: { id: 9, bookId: 2 },
+      data: { qboId: '501', qboType: 'Vendor' },
+    });
+  });
+});

@@ -25,6 +25,7 @@ import {
   SetNameAgenciesDto,
   SetNameFieldsDto,
   SetNameGroupDto,
+  SetSubNameCategoryDto,
   SubNameSettingsDto,
   MergeNamesDto,
   ResetNameRuleDto,
@@ -140,6 +141,7 @@ export class StaffRulesController {
     @Body() dto: SetNameFieldsDto,
   ): Promise<StaffNamesFull> {
     await this.tax.setNameFields(staff.scope, dto.name, dto.fields);
+    this.qbo.pushProfileSoon(staff.scope, { name: dto.name });
     return this.changed(staff, `saved the profile of "${dto.name}"`);
   }
 
@@ -219,7 +221,34 @@ export class StaffRulesController {
     @Body() dto: SubNameSettingsDto,
   ): Promise<StaffNamesFull> {
     await this.subNames.setSettings(staff.scope, id, dto);
+    this.qbo.pushProfileSoon(staff.scope, { subNameId: id });
     return this.changed(staff, `changed the settings of sub-name #${id}`);
+  }
+
+  /** step11 part 5 (2026-11-29): a sub-name's category — every row of it moves. */
+  @Patch('sub-names/:id')
+  async setSubNameCategory(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Staff() staff: StaffBook,
+    @Body() dto: SetSubNameCategoryDto,
+  ): Promise<StaffNamesFull> {
+    await this.subNames.setCategory(staff.scope, id, dto.category);
+    return this.changed(
+      staff,
+      `moved sub-name #${id} to category "${dto.category}"`,
+    );
+  }
+
+  /** step11 part 5: a name's LAST sub-name removed — its rows go back to the name. */
+  @Delete('sub-names/:id')
+  async removeSubName(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Staff() staff: StaffBook,
+  ): Promise<StaffNamesFull> {
+    await this.subNames.remove(staff.scope, id);
+    return this.changed(staff, `removed sub-name #${id}`);
   }
 
   /** A name's / sub-name's default answer in one of the book's columns (fills its empty cells). */

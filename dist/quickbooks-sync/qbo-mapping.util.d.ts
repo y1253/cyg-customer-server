@@ -22,7 +22,13 @@ export interface QboFamily {
     lines: QboLine[];
     fields?: QboFieldValue[];
     location?: string | null;
+    link?: QboPayeeLink | null;
 }
+export type QboPayeeLink = {
+    subNameId: number;
+} | {
+    name: string;
+};
 export type QboTxnType = 'Purchase' | 'Deposit';
 export declare const UNCATEGORIZED_EXPENSE = "Uncategorized Expense";
 export declare const UNCATEGORIZED_INCOME = "Uncategorized Income";
@@ -47,6 +53,14 @@ export declare function qboAccountType(name: string, type: AccountType): {
 export declare function qboText(value: string, max?: number): string;
 export declare const MIX_SUFFIX = "-mix";
 export declare function qboPayeeName(name: string, mixed: boolean): string;
+export declare function qboPayeeOf(name: string | null, subName: string | null, lines: readonly Pick<QboLine, 'category'>[]): string | null;
+export interface QboProfileField {
+    kind: string;
+    label: string;
+    value: string;
+}
+export declare function qboProfileBody(type: 'Vendor' | 'Customer' | 'Employee', fields: readonly QboProfileField[]): Record<string, unknown>;
+export declare function qboProfileSame(entity: Record<string, unknown>, body: Record<string, unknown>): boolean;
 export interface QboPayeeRef {
     id: string;
     type: string;

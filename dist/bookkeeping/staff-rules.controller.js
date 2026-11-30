@@ -77,6 +77,7 @@ let StaffRulesController = StaffRulesController_1 = class StaffRulesController {
     }
     async setNameFields(_companyId, staff, dto) {
         await this.tax.setNameFields(staff.scope, dto.name, dto.fields);
+        this.qbo.pushProfileSoon(staff.scope, { name: dto.name });
         return this.changed(staff, `saved the profile of "${dto.name}"`);
     }
     async createNameGroup(_companyId, staff, dto) {
@@ -106,7 +107,16 @@ let StaffRulesController = StaffRulesController_1 = class StaffRulesController {
     }
     async setSubNameSettings(_companyId, id, staff, dto) {
         await this.subNames.setSettings(staff.scope, id, dto);
+        this.qbo.pushProfileSoon(staff.scope, { subNameId: id });
         return this.changed(staff, `changed the settings of sub-name #${id}`);
+    }
+    async setSubNameCategory(_companyId, id, staff, dto) {
+        await this.subNames.setCategory(staff.scope, id, dto.category);
+        return this.changed(staff, `moved sub-name #${id} to category "${dto.category}"`);
+    }
+    async removeSubName(_companyId, id, staff) {
+        await this.subNames.remove(staff.scope, id);
+        return this.changed(staff, `removed sub-name #${id}`);
     }
     async setNameAnswer(_companyId, id, staff, dto) {
         await this.columns.setNameAnswer(staff.scope, id, { name: dto.name, subNameId: dto.subNameId }, { value: dto.value ?? null, dropDownId: dto.dropDownId ?? null });
@@ -240,6 +250,25 @@ __decorate([
     __metadata("design:paramtypes", [Number, Number, Object, agency_dto_1.SubNameSettingsDto]),
     __metadata("design:returntype", Promise)
 ], StaffRulesController.prototype, "setSubNameSettings", null);
+__decorate([
+    (0, common_1.Patch)('sub-names/:id'),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, staff_book_guard_1.Staff)()),
+    __param(3, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Number, Object, agency_dto_1.SetSubNameCategoryDto]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "setSubNameCategory", null);
+__decorate([
+    (0, common_1.Delete)('sub-names/:id'),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, staff_book_guard_1.Staff)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Number, Object]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "removeSubName", null);
 __decorate([
     (0, common_1.Put)('custom-columns/:id/names'),
     __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),

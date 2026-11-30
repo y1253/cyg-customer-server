@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { type BookScope } from '../bookkeeping/scope';
 import { TaxService } from '../bookkeeping/tax.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { type QboPayeeLink } from './qbo-mapping.util';
 import { QboSystemClient } from './qbo-system.client';
 export declare class QuickBooksSyncService {
     private readonly prisma;
@@ -27,7 +28,6 @@ export declare class QuickBooksSyncService {
     private runBook;
     private removeOrphans;
     private subNamesOf;
-    private mixedNames;
     private linkedAnswers;
     private familyOf;
     private push;
@@ -41,6 +41,13 @@ export declare class QuickBooksSyncService {
     private qboBankAccounts;
     private recentQboTxns;
     private entityFor;
+    private linkOf;
+    private saveLink;
+    private entityById;
+    private renameEntity;
+    private sendProfile;
+    pushProfileSoon(scope: BookScope, link: QboPayeeLink): void;
+    private pushProfile;
     private findOne;
     private created;
     private removeQuietly;

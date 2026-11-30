@@ -2,7 +2,7 @@ import { QuickBooksSyncService } from '../quickbooks-sync/quickbooks-sync.servic
 import { CustomerAccountsService } from './customer-accounts.service';
 import { CustomColumnsService, type CustomColumnView, type CustomNameAnswerView } from './custom-columns.service';
 import { CustomNameAnswerDto } from './dto/custom-column.dto';
-import { NameGroupDto, SetNameAgenciesDto, SetNameFieldsDto, SetNameGroupDto, SubNameSettingsDto, MergeNamesDto, ResetNameRuleDto, ResetProductRuleDto, SaveNameRuleDto, MergeProductsDto, SaveProductRuleDto } from './dto/agency.dto';
+import { NameGroupDto, SetNameAgenciesDto, SetNameFieldsDto, SetNameGroupDto, SetSubNameCategoryDto, SubNameSettingsDto, MergeNamesDto, ResetNameRuleDto, ResetProductRuleDto, SaveNameRuleDto, MergeProductsDto, SaveProductRuleDto } from './dto/agency.dto';
 import { NameMemoryService } from './name-memory.service';
 import { ProductMemoryService } from './product-memory.service';
 import { type StaffNameView } from './merge-names';
@@ -38,6 +38,8 @@ export declare class StaffRulesController {
     saveDescriptionRule(_companyId: number, staff: StaffBook, dto: SaveNameRuleDto): Promise<StaffNamesFull>;
     resetDescriptionRule(_companyId: number, staff: StaffBook, dto: ResetNameRuleDto): Promise<StaffNamesFull>;
     setSubNameSettings(_companyId: number, id: number, staff: StaffBook, dto: SubNameSettingsDto): Promise<StaffNamesFull>;
+    setSubNameCategory(_companyId: number, id: number, staff: StaffBook, dto: SetSubNameCategoryDto): Promise<StaffNamesFull>;
+    removeSubName(_companyId: number, id: number, staff: StaffBook): Promise<StaffNamesFull>;
     setNameAnswer(_companyId: number, id: number, staff: StaffBook, dto: CustomNameAnswerDto): Promise<StaffNamesFull>;
     namesList(_companyId: number, staff: StaffBook): Promise<StaffNameView[]>;
     mergeNames(_companyId: number, staff: StaffBook, dto: MergeNamesDto): Promise<StaffNameView[]>;

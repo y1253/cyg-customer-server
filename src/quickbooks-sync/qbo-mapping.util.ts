@@ -43,7 +43,15 @@ export interface QboFamily {
   fields?: QboFieldValue[];
   /** step11 part 4: the transaction's QuickBooks location (the LOCATION column). */
   location?: string | null;
+  /**
+   * step11 part 5: the name / sub-name the payee is (its QuickBooks link is saved on it);
+   * null = a "-mix" payee, linked to nothing. Not part of the hash.
+   */
+  link?: QboPayeeLink | null;
 }
+
+/** step11 part 5: which of ours a QuickBooks payee is — a sub-name or a name. */
+export type QboPayeeLink = { subNameId: number } | { name: string };
 
 export type QboTxnType = 'Purchase' | 'Deposit';
 
@@ -169,6 +177,92 @@ export const MIX_SUFFIX = '-mix';
 export function qboPayeeName(name: string, mixed: boolean): string {
   if (!mixed) return qboText(name);
   return `${qboText(name, 100 - MIX_SUFFIX.length)}${MIX_SUFFIX}`;
+}
+
+/**
+ * step11 part 5 (2026-11-29): who a transaction is pushed under. A transaction whose lines are
+ * in two or more categories is "<name>-mix" (user's rule: one payee cannot carry several
+ * categories there); otherwise its sub-name ("Walmart - Office", its own vendor / customer in
+ * QuickBooks), else its name. null = no payee.
+ */
+export function qboPayeeOf(
+  name: string | null,
+  subName: string | null,
+  lines: readonly Pick<QboLine, 'category'>[],
+): string | null {
+  if (!name?.trim()) return null;
+  if (new Set(lines.map((l) => l.category)).size > 1) {
+    return qboPayeeName(name, true) || null;
+  }
+  return qboText(subName?.trim() || name) || null;
+}
+
+/** step11 part 5: one profile field of a name (`LedgerName.fields` / `SubName.fields`). */
+export interface QboProfileField {
+  kind: string;
+  label: string;
+  value: string;
+}
+
+const isMobile = (label: string): boolean => /mobile|cell/i.test(label);
+
+/**
+ * step11 part 5 (2026-11-29): a name's profile as a QuickBooks Vendor / Customer / Employee
+ * sparse-update body. Every part is always sent — '' when the name has none — so a value
+ * removed here is removed there too. The first phone is PrimaryPhone (one labelled mobile /
+ * cell goes to Mobile), the first email, address and website their fields; notes and other
+ * fields are joined into Notes. An Employee has no website, notes or billing address.
+ */
+export function qboProfileBody(
+  type: 'Vendor' | 'Customer' | 'Employee',
+  fields: readonly QboProfileField[],
+): Record<string, unknown> {
+  const of = (kind: string) => fields.filter((f) => f.kind === kind);
+  const phones = of('PHONE');
+  const mobile = phones.find((p) => isMobile(p.label));
+  const primary = phones.find((p) => p !== mobile) ?? null;
+  const [email, address, website] = ['EMAIL', 'ADDRESS', 'WEBSITE'].map(
+    (k) => of(k)[0],
+  );
+  const used = new Set([primary, mobile, email, address, website]);
+  const notes = fields
+    .filter((f) => !used.has(f))
+    .map((f) => (f.label ? `${f.label}: ${f.value}` : f.value))
+    .join('\n');
+  const body: Record<string, unknown> = {
+    PrimaryPhone: { FreeFormNumber: (primary?.value ?? '').slice(0, 30) },
+    Mobile: { FreeFormNumber: (mobile?.value ?? '').slice(0, 30) },
+    PrimaryEmailAddr: { Address: (email?.value ?? '').slice(0, 100) },
+  };
+  if (type === 'Employee') {
+    body.PrimaryAddr = { Line1: (address?.value ?? '').slice(0, 500) };
+    return body;
+  }
+  body.BillAddr = { Line1: (address?.value ?? '').slice(0, 500) };
+  body.WebAddr = { URI: (website?.value ?? '').slice(0, 1000) };
+  body.Notes = notes.slice(0, 2000);
+  return body;
+}
+
+/** Whether a QuickBooks payee already shows this profile (nothing to send). */
+export function qboProfileSame(
+  entity: Record<string, unknown>,
+  body: Record<string, unknown>,
+): boolean {
+  const get = (o: unknown, k: string): string => {
+    const v = (o as Record<string, unknown> | undefined)?.[k];
+    return typeof v === 'string' ? v : '';
+  };
+  for (const [key, value] of Object.entries(body)) {
+    if (typeof value === 'string') {
+      if (get(entity, key) !== value) return false;
+      continue;
+    }
+    for (const [k, v] of Object.entries(value as Record<string, string>)) {
+      if (get(entity[key], k) !== v) return false;
+    }
+  }
+  return true;
 }
 
 /** A QuickBooks payee (Vendor / Customer / Employee) as a reference. */

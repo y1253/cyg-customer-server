@@ -275,6 +275,7 @@ export class BookkeepingController {
     @Body() dto: SetNameFieldsDto,
   ): Promise<NamesView> {
     await this.tax.setNameFields(scope, dto.name, dto.fields);
+    this.qbo.pushProfileSoon(scope, { name: dto.name });
     return this.tax.names(scope);
   }
 
@@ -471,12 +472,14 @@ export class BookkeepingController {
   /** step9 part 3 (2026-11-15): a sub-name's own name, group, profile and agencies. */
   @Patch('sub-names/:id/settings')
   @HttpCode(204)
-  setSubNameSettings(
+  async setSubNameSettings(
     @Book() scope: BookScope,
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: SubNameSettingsDto,
   ): Promise<void> {
-    return this.subNames.setSettings(scope, id, dto);
+    await this.subNames.setSettings(scope, id, dto);
+    // step11 part 5: its name and profile follow in QuickBooks.
+    this.qbo.pushProfileSoon(scope, { subNameId: id });
   }
 
   /**

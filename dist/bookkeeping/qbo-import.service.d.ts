@@ -4,6 +4,8 @@ import { CustomerAccountsService } from './customer-accounts.service';
 import { NameMemoryService } from './name-memory.service';
 import { type ImportAnalysis } from './qbo-import.util';
 import { type BookScope } from './scope';
+import { SubNamesService } from './sub-names.service';
+import { TaxService, type NameField } from './tax.service';
 export interface ImportPlan {
     categories: Array<{
         name: string;
@@ -43,6 +45,30 @@ export interface ImportPlan {
         ref: string | null;
         value: string;
     }>;
+    splitRules: Array<{
+        name: string;
+        rates: Array<{
+            kind: 'SALES' | 'PURCHASE';
+            rate: number;
+        }>;
+    }>;
+    splitGroups: Array<{
+        name: string;
+        rules: string[];
+    }>;
+    namePicks: Array<{
+        payee: string;
+        category: string | null;
+        group: string | null;
+        rule: string | null;
+        alone: boolean;
+    }>;
+    profiles: Array<{
+        payee: string;
+        qboId: string;
+        qboType: 'Vendor' | 'Customer' | 'Employee';
+        fields: NameField[];
+    }>;
 }
 export interface ImportResult {
     rules: number;
@@ -52,14 +78,19 @@ export interface ImportResult {
     columns: number;
     defaults: number;
     cells: number;
+    splitRules: number;
+    namePicks: number;
+    profiles: number;
 }
 export declare class QboImportService {
     private readonly prisma;
     private readonly accounts;
     private readonly names;
     private readonly columns;
+    private readonly tax;
+    private readonly subNames;
     private readonly logger;
-    constructor(prisma: PrismaService, accounts: CustomerAccountsService, names: NameMemoryService, columns: CustomColumnsService);
+    constructor(prisma: PrismaService, accounts: CustomerAccountsService, names: NameMemoryService, columns: CustomColumnsService, tax: TaxService, subNames: SubNamesService);
     analyze(scope: BookScope, input: {
         since?: unknown;
         txns?: unknown;
@@ -68,8 +99,12 @@ export declare class QboImportService {
     private rowsSince;
     private rules;
     apply(scope: BookScope, raw: unknown): Promise<ImportResult>;
+    private applyProfiles;
+    private applyTax;
     private bookHasName;
     private subNamesOf;
     private categories;
 }
 export declare function cleanPlan(raw: unknown): ImportPlan;
+export declare function usableFields(fields: readonly NameField[]): NameField[];
+export declare function fillMissing(own: readonly NameField[], theirs: readonly NameField[]): NameField[];

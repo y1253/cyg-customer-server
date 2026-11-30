@@ -3,7 +3,8 @@ import { Cron } from '@nestjs/schedule';
 import type { Prisma } from '@prisma/client';
 import { typeFor, type TypeContext } from '../bookkeeping/chart-of-accounts';
 import { scopeWhere, type BookScope } from '../bookkeeping/scope';
-import { TaxService } from '../bookkeeping/tax.service';
+import { ledgerNameId } from '../bookkeeping/sub-name-parents';
+import { parseNameFields, TaxService } from '../bookkeeping/tax.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   familyHash,
@@ -12,6 +13,9 @@ import {
   qboBody,
   qboCategoryName,
   qboPayeeName,
+  qboPayeeOf,
+  qboProfileBody,
+  qboProfileSame,
   qboQuote,
   qboText,
   qboTypeOf,
@@ -19,6 +23,8 @@ import {
   type QboBodyOmit,
   type QboFamily,
   type QboFieldValue,
+  type QboPayeeLink,
+  type QboProfileField,
   type QboRefs,
 } from './qbo-mapping.util';
 import {
@@ -41,6 +47,19 @@ const MATCH_DAYS = 90;
 const MATCH_PAGE = 1000;
 
 type EntityType = 'Vendor' | 'Customer' | 'Employee';
+
+const ENTITY_TYPES: readonly string[] = ['Vendor', 'Customer', 'Employee'];
+const isEntityType = (t: string | null | undefined): t is EntityType =>
+  !!t && ENTITY_TYPES.includes(t);
+
+/** step11 part 5: a name / sub-name with its QuickBooks link and profile. */
+interface LinkedName {
+  /** The name it is pushed under (the sub-name's own, or the name). */
+  name: string;
+  qboId: string | null;
+  qboType: string | null;
+  fields: QboProfileField[];
+}
 
 /** Thrown to stop a book's run: QuickBooks is off or needs a reconnect (409 / 404). */
 class StopRun extends Error {}
@@ -111,6 +130,14 @@ const noLinkedAnswers = (): LinkedAnswers => ({
 });
 
 const day = (d: Date): string => d.toISOString().slice(0, 10);
+
+/** A profile body for a NEW payee: only the parts that have a value. */
+const filled = (body: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(body).filter(([, v]) =>
+      typeof v === 'string' ? !!v : Object.values(v as object).some(Boolean),
+    ),
+  );
 
 /**
  * step11 (internal, 2026-11-23): pushes a company's bank-feed transactions to its QuickBooks
@@ -474,7 +501,6 @@ export class QuickBooksSyncService {
         orderBy: { id: 'asc' },
       });
       const subNames = await this.subNamesOf(rows);
-      const mixed = await this.mixedNames(bookId);
       const linked = await this.linkedAnswers(bookId, rows);
       let cache: RunCache | null = null;
       for (const row of rows) {
@@ -482,7 +508,7 @@ export class QuickBooksSyncService {
           this.again.add(bookId);
           break;
         }
-        const family = this.familyOf(row, subNames, mixed, linked);
+        const family = this.familyOf(row, subNames, linked);
         if (!family) continue;
         const hash = familyHash(family);
         if (row.qboId && row.qboHash === hash) continue;
@@ -568,32 +594,6 @@ export class QuickBooksSyncService {
   }
 
   /**
-   * step11.md (2026-11-25): the book's names (lower-cased) whose transactions sit under
-   * sub-names of two or more categories — pushed as "<name>-mix" (`qboPayeeName`).
-   */
-  private async mixedNames(bookId: number): Promise<Set<string>> {
-    const groups = await this.prisma.bankTransaction.groupBy({
-      by: ['name', 'offsetAccount'],
-      where: {
-        bookId,
-        splitOfId: null,
-        subNameId: { not: null },
-        name: { not: null },
-      },
-    });
-    const categories = new Map<string, Set<string>>();
-    for (const g of groups) {
-      const key = g.name!.trim().toLowerCase();
-      const set = categories.get(key) ?? new Set<string>();
-      set.add(g.offsetAccount);
-      categories.set(key, set);
-    }
-    return new Set(
-      [...categories].filter(([, c]) => c.size > 1).map(([k]) => k),
-    );
-  }
-
-  /**
    * step11 part 3: the answers of the book's columns linked to QuickBooks (a CLASS dropdown,
    * FIELD columns) for these rows and their splits. No linked column = nothing read.
    */
@@ -653,7 +653,6 @@ export class QuickBooksSyncService {
   private familyOf(
     row: Row,
     subNames: ReadonlyMap<number, string>,
-    mixed: ReadonlySet<string>,
     linked: LinkedAnswers = noLinkedAnswers(),
   ): QboFamily | null {
     const account = row.statement.plaidAccount;
@@ -663,34 +662,44 @@ export class QuickBooksSyncService {
     const label = (subNameId: number | null, name: string | null) =>
       (subNameId ? subNames.get(subNameId) : null) ??
       (name && name !== row.name ? name : null);
+    const lines = familyLines(
+      {
+        amount,
+        category: row.offsetAccount,
+        description: label(row.subNameId, null),
+        className: linked.classOf.get(row.id) ?? null,
+        customerName: linked.customerOf.get(row.id) ?? null,
+      },
+      row.splits.map((s) => ({
+        amount: Number(s.amount),
+        category: s.offsetAccount,
+        description: label(s.subNameId, s.name),
+        className: linked.classOf.get(s.id) ?? null,
+        customerName: linked.customerOf.get(s.id) ?? null,
+      })),
+    );
+    // step11 part 5: a divided transaction is "<name>-mix"; else its sub-name, else its name.
+    const subName = row.subNameId
+      ? (subNames.get(row.subNameId) ?? null)
+      : null;
+    const name = qboPayeeOf(row.name, subName, lines);
+    const mix = !!name && new Set(lines.map((l) => l.category)).size > 1;
     return {
       rowId: row.id,
       externalId: row.externalId,
       date: day(date),
       cents: Math.round(amount * 100),
-      name: row.name
-        ? qboPayeeName(row.name, mixed.has(row.name.trim().toLowerCase())) ||
-          null
-        : null,
+      name,
       description: row.description,
       kind: account.kind === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'BANK',
       plaidAccountId: account.id,
-      lines: familyLines(
-        {
-          amount,
-          category: row.offsetAccount,
-          description: label(row.subNameId, null),
-          className: linked.classOf.get(row.id) ?? null,
-          customerName: linked.customerOf.get(row.id) ?? null,
-        },
-        row.splits.map((s) => ({
-          amount: Number(s.amount),
-          category: s.offsetAccount,
-          description: label(s.subNameId, s.name),
-          className: linked.classOf.get(s.id) ?? null,
-          customerName: linked.customerOf.get(s.id) ?? null,
-        })),
-      ),
+      lines,
+      link:
+        !name || mix
+          ? null
+          : subName && row.subNameId
+            ? { subNameId: row.subNameId }
+            : { name: row.name! },
       ...(linked.fieldsOf.get(row.id)?.length
         ? { fields: linked.fieldsOf.get(row.id) }
         : {}),
@@ -949,7 +958,14 @@ export class QuickBooksSyncService {
       customerIds,
       bankAccountId: await this.bankAccountId(companyId, scope, row, cache),
       entity: family.name
-        ? await this.entityFor(companyId, family.name, moneyOut, cache)
+        ? await this.entityFor(
+            companyId,
+            scope,
+            family.name,
+            moneyOut,
+            cache,
+            family.link ?? null,
+          )
         : null,
       accountIds,
       classIds,
@@ -1157,34 +1173,205 @@ export class QuickBooksSyncService {
     return out;
   }
 
-  /** The payee: an existing vendor / customer / employee by name, else a new one. */
+  /**
+   * The payee. step11 part 5: the vendor / customer / employee the name or sub-name is linked
+   * to (`qboId`, renamed there when our name changed), else one with that DisplayName, else a
+   * new one carrying its profile. The link is saved on the name / sub-name.
+   */
   private async entityFor(
     companyId: number,
+    scope: BookScope,
     name: string,
     moneyOut: boolean,
     cache: RunCache,
+    link: QboPayeeLink | null = null,
   ): Promise<{ id: string; type: EntityType }> {
     const known = cache.entities.get(name);
     if (known) return known;
-    for (const type of ['Vendor', 'Customer', 'Employee'] as const) {
-      const id = await this.findOne(
-        companyId,
-        type,
-        `DisplayName = ${qboQuote(name)}`,
-      );
-      if (id) {
-        const entity = { id, type };
-        cache.entities.set(name, entity);
-        return entity;
+    const ours = link ? await this.linkOf(scope, link) : null;
+    let entity: { id: string; type: EntityType } | null = null;
+    if (ours?.qboId && isEntityType(ours.qboType)) {
+      const found = await this.entityById(companyId, ours.qboType, ours.qboId);
+      if (found) {
+        entity = { id: ours.qboId, type: ours.qboType };
+        if (found.DisplayName !== name) {
+          await this.renameEntity(companyId, entity, name);
+        }
       }
     }
-    const type: EntityType = moneyOut ? 'Vendor' : 'Customer';
-    const entity = {
-      id: await this.created(companyId, type, { DisplayName: name }),
-      type,
-    };
+    entity ??= await this.findEntity(companyId, name);
+    if (!entity) {
+      const type: EntityType = moneyOut ? 'Vendor' : 'Customer';
+      entity = {
+        id: await this.created(companyId, type, {
+          DisplayName: name,
+          ...filled(qboProfileBody(type, ours?.fields ?? [])),
+        }),
+        type,
+      };
+    } else if (ours && ours.qboId !== entity.id && ours.fields.length) {
+      // Linked for the first time to one QuickBooks already had: our profile goes there.
+      await this.sendProfile(companyId, entity, ours, null).catch((err) =>
+        this.logger.warn(
+          `company #${companyId}: profile of "${name}" not sent: ${String(err)}`,
+        ),
+      );
+    }
+    if (link && (ours?.qboId !== entity.id || ours?.qboType !== entity.type)) {
+      await this.saveLink(scope, link, entity);
+    }
     cache.entities.set(name, entity);
     return entity;
+  }
+
+  // ── step11 part 5 (2026-11-29): a name's QuickBooks link and profile ──────
+
+  /** The name / sub-name behind a payee, with its link and profile; null = none. */
+  private async linkOf(
+    scope: BookScope,
+    link: QboPayeeLink,
+  ): Promise<LinkedName | null> {
+    if ('subNameId' in link) {
+      const sub = await this.prisma.subName.findFirst({
+        where: { id: link.subNameId, bookId: scope.bookId },
+        select: { name: true, qboId: true, qboType: true, fields: true },
+      });
+      return sub ? { ...sub, fields: parseNameFields(sub.fields) } : null;
+    }
+    const row = await this.prisma.ledgerName.findFirst({
+      where: { ...scopeWhere(scope), name: link.name },
+      select: { qboId: true, qboType: true, fields: true },
+    });
+    return {
+      name: link.name,
+      qboId: row?.qboId ?? null,
+      qboType: row?.qboType ?? null,
+      fields: parseNameFields(row?.fields),
+    };
+  }
+
+  private async saveLink(
+    scope: BookScope,
+    link: QboPayeeLink,
+    entity: { id: string; type: EntityType },
+  ): Promise<void> {
+    const data = { qboId: entity.id, qboType: entity.type };
+    if ('subNameId' in link) {
+      await this.prisma.subName.updateMany({
+        where: { id: link.subNameId, bookId: scope.bookId },
+        data,
+      });
+      return;
+    }
+    await this.prisma.ledgerName.update({
+      where: { id: await ledgerNameId(this.prisma, scope, link.name) },
+      data,
+    });
+  }
+
+  /** A live payee by its id (null = gone or inactive). */
+  private async entityById(
+    companyId: number,
+    type: EntityType,
+    id: string,
+  ): Promise<Record<string, unknown> | null> {
+    const res = await this.client.query<Record<string, unknown>>(
+      companyId,
+      `select * from ${type} where Id = ${qboQuote(id)}`,
+    );
+    const found = (
+      res[type] as Array<Record<string, unknown>> | undefined
+    )?.[0];
+    return found && found.Active !== false ? found : null;
+  }
+
+  /** Renames a linked payee; a name QuickBooks already has elsewhere is logged, not forced. */
+  private async renameEntity(
+    companyId: number,
+    entity: { id: string; type: EntityType },
+    name: string,
+  ): Promise<void> {
+    try {
+      await this.client.update(companyId, entity.type, entity.id, {
+        DisplayName: name,
+      });
+      this.logger.log(
+        `company #${companyId}: renamed QuickBooks ${entity.type} ${entity.id} to "${name}"`,
+      );
+    } catch (err) {
+      this.stopOn(err);
+      this.logger.warn(
+        `company #${companyId}: QuickBooks ${entity.type} ${entity.id} not renamed to "${name}": ${String(err)}`,
+      );
+    }
+  }
+
+  /** Sends a profile when QuickBooks shows something else (and the name, when given). */
+  private async sendProfile(
+    companyId: number,
+    entity: { id: string; type: EntityType },
+    ours: LinkedName,
+    current: Record<string, unknown> | null,
+  ): Promise<boolean> {
+    const found =
+      current ?? (await this.entityById(companyId, entity.type, entity.id));
+    if (!found) return false;
+    const body = qboProfileBody(entity.type, ours.fields);
+    if (qboProfileSame(found, body)) return false;
+    await this.client.update(companyId, entity.type, entity.id, body);
+    this.logger.log(
+      `company #${companyId}: profile of "${ours.name}" sent to QuickBooks ${entity.type} ${entity.id}`,
+    );
+    return true;
+  }
+
+  /**
+   * step11 part 5: a name's / sub-name's profile (and a sub-name's new name) changed here →
+   * the QuickBooks payee it is linked to (else the one with its name) gets it. One it has
+   * not been pushed as yet gets it when the push makes it. Background; never throws; only
+   * while the push is on.
+   */
+  pushProfileSoon(scope: BookScope, link: QboPayeeLink): void {
+    if (!scope.companyId) return;
+    const companyId = scope.companyId;
+    void this.pushProfile(companyId, scope, link).catch((err) =>
+      this.logger.warn(
+        `book #${scope.bookId}: QuickBooks profile not sent: ${String(err)}`,
+      ),
+    );
+  }
+
+  private async pushProfile(
+    companyId: number,
+    scope: BookScope,
+    link: QboPayeeLink,
+  ): Promise<void> {
+    const qbo = await this.prisma.quickBooksAccount.findUnique({
+      where: { companyId },
+      select: { updateQuickbooks: true, lastError: true },
+    });
+    if (!qbo?.updateQuickbooks || qbo.lastError) return;
+    const ours = await this.linkOf(scope, link);
+    if (!ours) return;
+    const name = qboText(ours.name);
+    let entity =
+      ours.qboId && isEntityType(ours.qboType)
+        ? { id: ours.qboId, type: ours.qboType }
+        : null;
+    let current = entity
+      ? await this.entityById(companyId, entity.type, entity.id)
+      : null;
+    if (!current) {
+      entity = await this.findEntity(companyId, name);
+      if (!entity) return;
+      current = await this.entityById(companyId, entity.type, entity.id);
+      if (!current) return;
+      await this.saveLink(scope, link, entity);
+    }
+    if ('subNameId' in link && current.DisplayName !== name) {
+      await this.renameEntity(companyId, entity!, name);
+    }
+    await this.sendProfile(companyId, entity!, ours, current);
   }
 
   private async findOne(

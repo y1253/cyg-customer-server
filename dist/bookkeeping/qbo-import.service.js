@@ -12,7 +12,10 @@ var QboImportService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.QboImportService = void 0;
 exports.cleanPlan = cleanPlan;
+exports.usableFields = usableFields;
+exports.fillMissing = fillMissing;
 const common_1 = require("@nestjs/common");
+const phone_number_util_1 = require("../customer-auth/phone-number.util");
 const prisma_service_1 = require("../prisma/prisma.service");
 const chart_of_accounts_1 = require("./chart-of-accounts");
 const custom_columns_service_1 = require("./custom-columns.service");
@@ -22,18 +25,24 @@ const name_memory_util_1 = require("./name-memory.util");
 const qbo_import_util_1 = require("./qbo-import.util");
 const scope_1 = require("./scope");
 const sub_name_parents_1 = require("./sub-name-parents");
+const sub_names_service_1 = require("./sub-names.service");
+const tax_service_1 = require("./tax.service");
 const str = (v, max = 191) => typeof v === 'string' ? v.trim().slice(0, max) : '';
 let QboImportService = QboImportService_1 = class QboImportService {
     prisma;
     accounts;
     names;
     columns;
+    tax;
+    subNames;
     logger = new common_1.Logger(QboImportService_1.name);
-    constructor(prisma, accounts, names, columns) {
+    constructor(prisma, accounts, names, columns, tax, subNames) {
         this.prisma = prisma;
         this.accounts = accounts;
         this.names = names;
         this.columns = columns;
+        this.tax = tax;
+        this.subNames = subNames;
     }
     async analyze(scope, input) {
         const since = typeof input.since === 'string' && /^\d{4}-\d{2}-\d{2}/.test(input.since)
@@ -321,10 +330,14 @@ let QboImportService = QboImportService_1 = class QboImportService {
                 }
             }
         }
+        const profiles = await this.applyProfiles(scope, plan.profiles, errors);
+        const tax = await this.applyTax(scope, plan, ours, ensure, errors);
         this.logger.log(`${(0, scope_1.bookLabel)(scope)}: QuickBooks import saved ${ops.length} rule(s), ` +
             `${created.length} new categor${created.length === 1 ? 'y' : 'ies'}, ` +
             `${subNames} sub-name(s), ${columnIds.size} QuickBooks column(s), ` +
-            `${defaults} name default(s), ${cells} transaction value(s), ${errors.length} problem(s)`);
+            `${defaults} name default(s), ${cells} transaction value(s), ` +
+            `${tax.rules} split rule(s), ${tax.picks} tax pick(s), ${profiles} profile(s), ` +
+            `${errors.length} problem(s)`);
         return {
             rules: ops.length,
             categoriesCreated: created,
@@ -333,7 +346,161 @@ let QboImportService = QboImportService_1 = class QboImportService {
             columns: columnIds.size,
             defaults,
             cells,
+            splitRules: tax.rules,
+            namePicks: tax.picks,
+            profiles,
         };
+    }
+    async applyProfiles(scope, profiles, errors) {
+        let done = 0;
+        const wrappers = await (0, sub_name_parents_1.wrapperNames)(this.prisma, scope);
+        for (const p of profiles) {
+            try {
+                if (!(await this.bookHasName(scope, p.payee)))
+                    continue;
+                const theirs = usableFields(p.fields);
+                if (wrappers.has((0, qbo_import_util_1.nameKey)(p.payee))) {
+                    for (const id of await this.subNamesOf(scope, p.payee)) {
+                        const sub = await this.prisma.subName.findUnique({
+                            where: { id },
+                            select: { fields: true },
+                        });
+                        const own = (0, tax_service_1.parseNameFields)(sub?.fields);
+                        const merged = fillMissing(own, theirs);
+                        if (merged.length > own.length)
+                            await this.subNames.setSettings(scope, id, { fields: merged });
+                    }
+                }
+                else {
+                    const row = await this.prisma.ledgerName.findFirst({
+                        where: { ...(0, scope_1.scopeWhere)(scope), name: p.payee },
+                        select: { fields: true },
+                    });
+                    const own = (0, tax_service_1.parseNameFields)(row?.fields);
+                    const merged = fillMissing(own, theirs);
+                    if (merged.length > own.length)
+                        await this.tax.setNameFields(scope, p.payee, merged);
+                }
+                const id = await (0, sub_name_parents_1.ledgerNameId)(this.prisma, scope, p.payee);
+                await this.prisma.ledgerName.updateMany({
+                    where: { id, qboId: null },
+                    data: { qboId: p.qboId, qboType: p.qboType },
+                });
+                done++;
+            }
+            catch (err) {
+                errors.push(`profile of ${p.payee}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        return done;
+    }
+    async applyTax(scope, plan, ours, ensure, errors) {
+        if (!plan.splitRules.length)
+            return { rules: 0, picks: 0 };
+        let rules = 0;
+        const settings = await this.tax.settings(scope);
+        const ruleIds = new Map(settings.agencies.map((a) => [a.name.toLowerCase(), a.id]));
+        for (const r of plan.splitRules) {
+            if (ruleIds.has(r.name.toLowerCase()))
+                continue;
+            try {
+                const made = await this.tax.createAgency(scope, {
+                    name: r.name,
+                    rates: r.rates.map((x) => ({
+                        kind: x.kind,
+                        mode: 'PERCENT',
+                        rate: x.rate,
+                    })),
+                    active: true,
+                });
+                ruleIds.set(r.name.toLowerCase(), made.id);
+                rules++;
+            }
+            catch (err) {
+                errors.push(`split rule “${r.name}”: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        const groupIds = new Map(settings.groups.map((g) => [g.name.toLowerCase(), g.id]));
+        const groupOf = new Map(settings.agencies.map((a) => [a.id, a.groupId ?? null]));
+        for (const g of plan.splitGroups) {
+            try {
+                let id = groupIds.get(g.name.toLowerCase());
+                if (!id) {
+                    id = (await this.tax.createGroup(scope, { name: g.name, active: true })).id;
+                    groupIds.set(g.name.toLowerCase(), id);
+                }
+                for (const ruleName of g.rules) {
+                    const ruleId = ruleIds.get(ruleName.toLowerCase());
+                    if (!ruleId || groupOf.get(ruleId))
+                        continue;
+                    await this.tax.updateAgency(scope, ruleId, { groupId: id });
+                    groupOf.set(ruleId, id);
+                }
+            }
+            catch (err) {
+                errors.push(`split group “${g.name}”: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        const unitIds = (p) => {
+            if (p.group) {
+                const id = groupIds.get(p.group.toLowerCase());
+                return id
+                    ? [...groupOf].filter(([, g]) => g === id).map(([rule]) => rule)
+                    : [];
+            }
+            const id = p.rule ? ruleIds.get(p.rule.toLowerCase()) : undefined;
+            return id ? [id] : [];
+        };
+        const picked = async (name) => !!(await this.prisma.ledgerNameAgency.findFirst({
+            where: { ...(0, scope_1.scopeWhere)(scope), name },
+            select: { id: true },
+        }));
+        let picks = 0;
+        const wrappers = await (0, sub_name_parents_1.wrapperNames)(this.prisma, scope);
+        for (const p of plan.namePicks) {
+            const ids = unitIds(p);
+            if (!ids.length)
+                continue;
+            const alone = p.alone && ids.length === 1;
+            try {
+                let subs = [];
+                if (p.category) {
+                    const cat = ours(p.category);
+                    if (!cat || cat === chart_of_accounts_1.UNCATEGORIZED)
+                        continue;
+                    const sub = await ensure(p.payee, cat);
+                    if (!sub)
+                        continue;
+                    subs = [sub];
+                }
+                else if (wrappers.has((0, qbo_import_util_1.nameKey)(p.payee))) {
+                    subs = await this.subNamesOf(scope, p.payee);
+                }
+                else {
+                    if (!(await this.bookHasName(scope, p.payee)))
+                        continue;
+                    if (await picked(p.payee))
+                        continue;
+                    await this.tax.setNameAgencies(scope, p.payee, ids, alone);
+                    picks++;
+                    continue;
+                }
+                for (const id of subs) {
+                    const sub = await this.prisma.subName.findUnique({
+                        where: { id },
+                        select: { name: true },
+                    });
+                    if (!sub || (await picked(sub.name)))
+                        continue;
+                    await this.subNames.setSettings(scope, id, { agencyIds: ids, alone });
+                    picks++;
+                }
+            }
+            catch (err) {
+                errors.push(`${p.payee}${p.category ? ` (${p.category})` : ''} tax: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        return { rules, picks };
     }
     async bookHasName(scope, name) {
         const row = await this.prisma.bankTransaction.findFirst({
@@ -401,7 +568,9 @@ exports.QboImportService = QboImportService = QboImportService_1 = __decorate([
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         customer_accounts_service_1.CustomerAccountsService,
         name_memory_service_1.NameMemoryService,
-        custom_columns_service_1.CustomColumnsService])
+        custom_columns_service_1.CustomColumnsService,
+        tax_service_1.TaxService,
+        sub_names_service_1.SubNamesService])
 ], QboImportService);
 function cleanPlan(raw) {
     const p = (raw ?? {});
@@ -482,7 +651,71 @@ function cleanPlan(raw) {
             (c.kind !== 'FIELD' || !!c.ref))
             .map((c) => (c.kind !== 'FIELD' ? { ...c, ref: null } : c))
             .slice(0, 50_000),
+        splitRules: arr(p.splitRules)
+            .map((r) => ({
+            name: str(r.name, 100),
+            rates: arr(r.rates)
+                .map((x) => ({
+                kind: x.kind === 'SALES' || x.kind === 'PURCHASE' ? x.kind : null,
+                rate: Math.round(Number(x.rate) * 1000) / 1000,
+            }))
+                .filter((x) => !!x.kind &&
+                Number.isFinite(x.rate) &&
+                x.rate > 0 &&
+                x.rate <= 100)
+                .filter((x, i, all) => all.findIndex((y) => y.kind === x.kind) === i),
+        }))
+            .filter((r) => r.name && r.rates.length)
+            .slice(0, 100),
+        splitGroups: arr(p.splitGroups)
+            .map((g) => ({
+            name: str(g.name, 100),
+            rules: Array.isArray(g.rules)
+                ? g.rules.map((r) => str(r, 100)).filter(Boolean)
+                : [],
+        }))
+            .filter((g) => g.name && g.rules.length > 1)
+            .slice(0, 50),
+        namePicks: arr(p.namePicks)
+            .map((n) => ({
+            payee: str(n.payee, 100),
+            category: str(n.category, 120) || null,
+            group: str(n.group, 100) || null,
+            rule: str(n.rule, 100) || null,
+            alone: n.alone === true,
+        }))
+            .filter((n) => n.payee && (n.group || n.rule))
+            .slice(0, 20_000),
+        profiles: arr(p.profiles)
+            .map((x) => ({
+            payee: str(x.payee, 100),
+            qboId: str(x.qboId, 32),
+            qboType: x.qboType === 'Vendor' ||
+                x.qboType === 'Customer' ||
+                x.qboType === 'Employee'
+                ? x.qboType
+                : null,
+            fields: (0, tax_service_1.parseNameFields)(x.fields).slice(0, 30),
+        }))
+            .filter((x) => !!x.payee && !!x.qboId && !!x.qboType)
+            .slice(0, 20_000),
     };
+}
+function usableFields(fields) {
+    return fields.map((f) => f.kind === 'PHONE' && !(0, phone_number_util_1.toE164)(f.value)
+        ? { kind: 'TEXT', label: f.label || 'Phone', value: f.value }
+        : f);
+}
+function fillMissing(own, theirs) {
+    const out = [...own];
+    const slot = (f) => `${f.kind}:${f.label.trim().toLowerCase()}`;
+    const value = (f) => f.value.trim().toLowerCase();
+    for (const f of theirs) {
+        if (out.some((o) => slot(o) === slot(f) || value(o) === value(f)))
+            continue;
+        out.push(f);
+    }
+    return out.slice(0, 30);
 }
 const qboKind = custom_columns_service_1.qboColumnKind;
 const kindLabel = (kind) => ({

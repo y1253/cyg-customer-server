@@ -135,6 +135,7 @@ let BookkeepingController = class BookkeepingController {
     }
     async setNameFields(scope, dto) {
         await this.tax.setNameFields(scope, dto.name, dto.fields);
+        this.qbo.pushProfileSoon(scope, { name: dto.name });
         return this.tax.names(scope);
     }
     async createNameGroup(scope, dto) {
@@ -217,8 +218,9 @@ let BookkeepingController = class BookkeepingController {
     setSubNameCategory(scope, id, dto) {
         return this.subNames.setCategory(scope, id, dto.category);
     }
-    setSubNameSettings(scope, id, dto) {
-        return this.subNames.setSettings(scope, id, dto);
+    async setSubNameSettings(scope, id, dto) {
+        await this.subNames.setSettings(scope, id, dto);
+        this.qbo.pushProfileSoon(scope, { subNameId: id });
     }
     setSubNameParent(scope, id, dto) {
         return this.subNames.setParent(scope, id, dto.name);
