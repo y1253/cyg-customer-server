@@ -12,6 +12,7 @@ import {
   Put,
   UseGuards,
 } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service';
 import { QuickBooksSyncService } from '../quickbooks-sync/quickbooks-sync.service';
 import { CustomerAccountsService } from './customer-accounts.service';
 import {
@@ -84,6 +85,7 @@ export class StaffRulesController {
     private readonly tax: TaxService,
     private readonly subNames: SubNamesService,
     private readonly columns: CustomColumnsService,
+    private readonly prisma: PrismaService,
   ) {}
 
   private async full(staff: StaffBook): Promise<StaffNamesFull> {
@@ -282,7 +284,8 @@ export class StaffRulesController {
 
   /**
    * step11 part 2: a name / sub-name dragged onto another in the Rules tab — the customer's
-   * own merge (`SubNamesService.merge`), then QuickBooks follows (`mergeNamesAndQuickBooks`).
+   * own merge (`SubNamesService.merge`), then the push (`mergeNamesAndQuickBooks` — step11
+   * part 7: QuickBooks itself is never merged).
    */
   @Post('names/merge')
   @HttpCode(200)
@@ -291,7 +294,13 @@ export class StaffRulesController {
     @Staff() staff: StaffBook,
     @Body() dto: MergeNamesDto,
   ): Promise<StaffNameView[]> {
-    await mergeNamesAndQuickBooks(this.subNames, this.qbo, staff.scope, dto);
+    await mergeNamesAndQuickBooks(
+      this.prisma,
+      this.subNames,
+      this.qbo,
+      staff.scope,
+      dto,
+    );
     this.log(
       staff,
       `merged ${dto.from ?? `sub-name #${dto.fromSubNameId}`} into ${dto.into ?? `sub-name #${dto.intoSubNameId}`}`,

@@ -15,6 +15,7 @@ var StaffRulesController_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.StaffRulesController = void 0;
 const common_1 = require("@nestjs/common");
+const prisma_service_1 = require("../prisma/prisma.service");
 const quickbooks_sync_service_1 = require("../quickbooks-sync/quickbooks-sync.service");
 const customer_accounts_service_1 = require("./customer-accounts.service");
 const custom_columns_service_1 = require("./custom-columns.service");
@@ -37,8 +38,9 @@ let StaffRulesController = StaffRulesController_1 = class StaffRulesController {
     tax;
     subNames;
     columns;
+    prisma;
     logger = new common_1.Logger(StaffRulesController_1.name);
-    constructor(rules, accounts, nameMemory, productMemory, qbo, tax, subNames, columns) {
+    constructor(rules, accounts, nameMemory, productMemory, qbo, tax, subNames, columns, prisma) {
         this.rules = rules;
         this.accounts = accounts;
         this.nameMemory = nameMemory;
@@ -47,6 +49,7 @@ let StaffRulesController = StaffRulesController_1 = class StaffRulesController {
         this.tax = tax;
         this.subNames = subNames;
         this.columns = columns;
+        this.prisma = prisma;
     }
     async full(staff) {
         const [names, subNames, tax, columns] = await Promise.all([
@@ -126,7 +129,7 @@ let StaffRulesController = StaffRulesController_1 = class StaffRulesController {
         return (0, merge_names_1.staffNames)(this.tax, this.subNames, staff.scope);
     }
     async mergeNames(_companyId, staff, dto) {
-        await (0, merge_names_1.mergeNamesAndQuickBooks)(this.subNames, this.qbo, staff.scope, dto);
+        await (0, merge_names_1.mergeNamesAndQuickBooks)(this.prisma, this.subNames, this.qbo, staff.scope, dto);
         this.log(staff, `merged ${dto.from ?? `sub-name #${dto.fromSubNameId}`} into ${dto.into ?? `sub-name #${dto.intoSubNameId}`}`);
         return (0, merge_names_1.staffNames)(this.tax, this.subNames, staff.scope);
     }
@@ -361,6 +364,7 @@ exports.StaffRulesController = StaffRulesController = StaffRulesController_1 = _
         quickbooks_sync_service_1.QuickBooksSyncService,
         tax_service_1.TaxService,
         sub_names_service_1.SubNamesService,
-        custom_columns_service_1.CustomColumnsService])
+        custom_columns_service_1.CustomColumnsService,
+        prisma_service_1.PrismaService])
 ], StaffRulesController);
 //# sourceMappingURL=staff-rules.controller.js.map

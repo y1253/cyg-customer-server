@@ -2,17 +2,15 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.mergeNamesAndQuickBooks = mergeNamesAndQuickBooks;
 exports.staffNames = staffNames;
-async function mergeNamesAndQuickBooks(subNames, qbo, scope, input) {
-    const from = input.from ?? null;
-    const pushedAs = from ? await qbo.pushedPayee(scope, from) : null;
-    const into = from && input.into == null && input.intoSubNameId != null
-        ? await subNames.parentOfSubName(scope, input.intoSubNameId)
-        : (input.into ?? null);
+const qbo_refs_1 = require("../quickbooks-sync/qbo-refs");
+async function mergeNamesAndQuickBooks(prisma, subNames, qbo, scope, input) {
+    const moved = await (0, qbo_refs_1.pushedRowsOf)(prisma, scope.bookId, {
+        name: input.from ?? null,
+        subNameId: input.fromSubNameId ?? null,
+    });
     await subNames.merge(scope, input);
-    if (from)
-        qbo.mergePayee(scope, pushedAs, into);
-    else
-        qbo.syncSoon(scope.bookId);
+    await (0, qbo_refs_1.rekeyQboPayees)(prisma, moved);
+    qbo.syncSoon(scope.bookId);
 }
 async function staffNames(tax, subNames, scope) {
     const [view, subs] = await Promise.all([

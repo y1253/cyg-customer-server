@@ -22,9 +22,9 @@ const qbo_group_lock_1 = require("../bookkeeping/qbo-group-lock");
 const qbo_mapping_util_1 = require("./qbo-mapping.util");
 const qbo_bank_match_util_1 = require("./qbo-bank-match.util");
 const qbo_push_state_1 = require("./qbo-push-state");
+const qbo_refs_util_1 = require("./qbo-refs.util");
 const qbo_system_client_1 = require("./qbo-system.client");
 const MAX_PER_RUN = 150;
-const MERGE_PAGE = 200;
 const DEBOUNCE_MS = 2_000;
 const MATCH_DAYS = 90;
 const MATCH_PAGE = 1000;
@@ -46,6 +46,7 @@ const ROW_SELECT = {
     qboId: true,
     qboType: true,
     qboHash: true,
+    qboRefs: true,
     statement: {
         select: {
             plaidAccount: {
@@ -226,78 +227,6 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         }
         return null;
     }
-    mergePayee(scope, from, into) {
-        if (!scope.companyId)
-            return;
-        const companyId = scope.companyId;
-        if (!from ||
-            !into ||
-            from.trim().toLowerCase() === into.trim().toLowerCase()) {
-            this.syncSoon(scope.bookId);
-            return;
-        }
-        void this.mergeNow(scope.bookId, companyId, from, into)
-            .catch((err) => this.logger.warn(`book #${scope.bookId}: QuickBooks merge "${from}" → "${into}" failed: ${String(err)}`))
-            .finally(() => this.syncSoon(scope.bookId));
-    }
-    async mergeNow(bookId, companyId, from, into) {
-        if ((await (0, qbo_push_state_1.qboPushState)(this.prisma, companyId)) !== 'ON')
-            return;
-        for (const mixed of [false, true]) {
-            const oldName = (0, qbo_mapping_util_1.qboPayeeName)(from, mixed);
-            const found = await this.findEntity(companyId, oldName);
-            if (!found)
-                continue;
-            const target = (await this.findEntity(companyId, (0, qbo_mapping_util_1.qboPayeeName)(into, mixed))) ??
-                (await this.findEntity(companyId, (0, qbo_mapping_util_1.qboPayeeName)(into, !mixed)));
-            if (!target) {
-                const newName = (0, qbo_mapping_util_1.qboPayeeName)(into, mixed);
-                await this.client.update(companyId, found.type, found.id, {
-                    DisplayName: newName,
-                });
-                this.logger.log(`book #${bookId}: merge renamed QuickBooks ${found.type} ${found.id} "${oldName}" → "${newName}"`);
-                continue;
-            }
-            if (target.id === found.id && target.type === found.type)
-                continue;
-            const moved = await this.repointAll(companyId, found, target);
-            try {
-                await this.client.update(companyId, found.type, found.id, {
-                    Active: false,
-                });
-            }
-            catch (err) {
-                this.logger.warn(`book #${bookId}: could not make QuickBooks ${found.type} ${found.id} inactive: ${String(err)}`);
-            }
-            this.logger.log(`book #${bookId}: merged QuickBooks ${found.type} ${found.id} "${oldName}" into ${target.type} ${target.id} (${moved} transaction(s) moved)`);
-        }
-    }
-    async repointAll(companyId, from, to) {
-        let moved = 0;
-        for (const type of ['Purchase', 'Deposit']) {
-            for (let start = 1;; start += MERGE_PAGE) {
-                const res = await this.client.query(companyId, `select * from ${type} STARTPOSITION ${start} MAXRESULTS ${MERGE_PAGE}`);
-                const list = res[type] ?? [];
-                for (const txn of list) {
-                    const body = (0, qbo_mapping_util_1.repointEntity)(type, txn, from.id, to);
-                    const id = typeof txn.Id === 'string' ? txn.Id : null;
-                    if (!body || !id)
-                        continue;
-                    try {
-                        await this.client.update(companyId, type, id, body);
-                        moved++;
-                    }
-                    catch (err) {
-                        this.stopOn(err);
-                        this.logger.warn(`company #${companyId}: could not move QuickBooks ${type} ${id} to ${to.type} ${to.id}: ${String(err)}`);
-                    }
-                }
-                if (list.length < MERGE_PAGE)
-                    break;
-            }
-        }
-        return moved;
-    }
     async runBook(bookId) {
         const book = await this.prisma.book.findUnique({
             where: { id: bookId },
@@ -425,30 +354,12 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         if (!ids.size)
             return { names: new Map(), own: new Set() };
         const found = await this.prisma.subName.findMany({
-            where: { id: { in: [...ids] } },
-            select: { id: true, name: true, nameId: true },
+            where: { bookId, id: { in: [...ids] } },
+            select: { id: true, name: true, splitKey: true },
         });
-        const siblings = await this.prisma.subName.findMany({
-            where: {
-                bookId,
-                nameId: { in: [...new Set(found.map((s) => s.nameId))] },
-            },
-            select: { id: true, nameId: true, splitKey: true },
-        });
-        const counts = await this.prisma.bankTransaction.groupBy({
-            by: ['subNameId'],
-            where: {
-                bookId,
-                subNameId: { in: siblings.map((s) => s.id) },
-                splitRuleId: null,
-                statement: { deletedAt: null },
-            },
-            _count: { _all: true },
-        });
-        const rowsOf = new Map(counts.map((c) => [c.subNameId, c._count._all]));
         return {
             names: new Map(found.map((s) => [s.id, s.name])),
-            own: (0, qbo_mapping_util_1.ownPayeeSubNames)(siblings.map((s) => ({ ...s, rows: rowsOf.get(s.id) ?? 0 }))),
+            own: (0, qbo_mapping_util_1.ownPayeeSubNames)(found),
         };
     }
     async syncLinkedGroups(scope) {
@@ -657,7 +568,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
     async push(companyId, scope, row, family, hash, cache) {
         const type = (0, qbo_mapping_util_1.qboTypeOf)(family);
         try {
-            const refs = await this.refsFor(companyId, scope, row, family, cache);
+            const { refs, stored } = await this.refsFor(companyId, scope, row, family, cache);
             let id = row.qboId;
             if (id && row.qboType !== type) {
                 await this.removeQuietly(companyId, row.qboType, id);
@@ -728,6 +639,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                     qboHash: hash,
                     qboSyncedAt: new Date(),
                     qboError: off,
+                    qboRefs: stored,
                 },
             });
         }
@@ -806,12 +718,26 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
     }
     async refsFor(companyId, scope, row, family, cache) {
         const moneyOut = family.cents < 0;
+        const before = (0, qbo_refs_util_1.parseQboRefs)(row.qboRefs);
+        const stored = { payee: null, accounts: {} };
         const accountIds = new Map();
+        let live = null;
         for (const line of [...family.lines, ...(family.untaxedLines ?? [])]) {
             const name = (0, qbo_mapping_util_1.qboCategoryName)(line.category, moneyOut);
-            if (!name || accountIds.has(name))
+            if (!name || line.category in stored.accounts)
                 continue;
-            accountIds.set(name, await this.accountId(companyId, name, (0, chart_of_accounts_1.typeFor)(line.category, cache.types), cache, moneyOut));
+            let id = null;
+            if (before.accounts[line.category]) {
+                cache.qboAccounts ??= await this.qboAccounts(companyId);
+                live ??= new Set(cache.qboAccounts.map((a) => a.id));
+                id = (0, qbo_refs_util_1.reusableAccount)(before, line.category, live);
+            }
+            id ??=
+                accountIds.get(name) ??
+                    (await this.accountId(companyId, name, (0, chart_of_accounts_1.typeFor)(line.category, cache.types), cache, moneyOut));
+            stored.accounts[line.category] = id;
+            if (!accountIds.has(name))
+                accountIds.set(name, id);
         }
         const classIds = new Map();
         for (const line of family.lines) {
@@ -847,16 +773,28 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                     });
             }
         }
+        const payeeKey = {
+            name: row.name,
+            subNameId: row.subNameId,
+            mix: !!family.name && new Set(family.lines.map((l) => l.category)).size > 1,
+        };
+        const entity = family.name
+            ? ((0, qbo_refs_util_1.reusablePayee)(before, payeeKey) ??
+                (await this.entityFor(companyId, scope, family.name, moneyOut, cache, family.link ?? null)))
+            : null;
+        if (entity)
+            stored.payee = { ...payeeKey, ...entity };
         return {
-            departmentId,
-            customerIds,
-            taxCodes,
-            bankAccountId: await this.bankAccountId(companyId, scope, row, cache),
-            entity: family.name
-                ? await this.entityFor(companyId, scope, family.name, moneyOut, cache, family.link ?? null)
-                : null,
-            accountIds,
-            classIds,
+            refs: {
+                departmentId,
+                customerIds,
+                taxCodes,
+                bankAccountId: await this.bankAccountId(companyId, scope, row, cache),
+                entity,
+                accountIds,
+                classIds,
+            },
+            stored,
         };
     }
     async accountId(companyId, name, type, cache, moneyOut) {

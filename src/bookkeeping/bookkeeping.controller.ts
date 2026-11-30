@@ -531,8 +531,14 @@ export class BookkeepingController {
     @Book() scope: BookScope,
     @Body() dto: MergeNamesDto,
   ): Promise<NamesView> {
-    // step11 part 2 (2026-11-26): QuickBooks follows the merge (while the push is on).
-    await mergeNamesAndQuickBooks(this.subNames, this.qbo, scope, dto);
+    // step11 part 7: the push follows; QuickBooks keeps the rows' payees (never merged).
+    await mergeNamesAndQuickBooks(
+      this.prisma,
+      this.subNames,
+      this.qbo,
+      scope,
+      dto,
+    );
     return this.tax.names(scope);
   }
 

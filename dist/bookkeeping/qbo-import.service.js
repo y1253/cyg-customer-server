@@ -17,6 +17,7 @@ exports.fillMissing = fillMissing;
 const common_1 = require("@nestjs/common");
 const phone_number_util_1 = require("../customer-auth/phone-number.util");
 const prisma_service_1 = require("../prisma/prisma.service");
+const qbo_refs_1 = require("../quickbooks-sync/qbo-refs");
 const category_key_util_1 = require("./category-key.util");
 const qbo_group_lock_1 = require("./qbo-group-lock");
 const chart_of_accounts_1 = require("./chart-of-accounts");
@@ -579,8 +580,13 @@ let QboImportService = QboImportService_1 = class QboImportService {
                     where: { bookId: scope.bookId, category: twin },
                     select: { id: true },
                 });
-                for (const s of subs)
+                for (const s of subs) {
+                    const moved = await (0, qbo_refs_1.pushedRowsOf)(this.prisma, scope.bookId, {
+                        subNameId: s.id,
+                    });
                     await this.subNames.setCategory(scope, s.id, acc.name);
+                    await (0, qbo_refs_1.rekeyQboPayees)(this.prisma, moved);
+                }
                 done++;
             }
             catch (err) {

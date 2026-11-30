@@ -1,104 +1,6 @@
 import { QboCallError } from './qbo-system.client';
 import { QuickBooksSyncService } from './quickbooks-sync.service';
 
-/** step11 part 2 (2026-11-26): a name merge reaches QuickBooks (`mergePayee`). */
-describe('QuickBooksSyncService.mergePayee', () => {
-  const scope = { customerId: 1, bookId: 2, companyId: 3 };
-
-  function setup(opts: {
-    on?: boolean;
-    entities: Record<string, { Id: string; type: string }>;
-    purchases?: Array<Record<string, unknown>>;
-  }) {
-    const prisma = {
-      quickBooksAccount: {
-        findUnique: jest
-          .fn()
-          .mockResolvedValue(
-            opts.on === false
-              ? { updateQuickbooks: null, lastError: null }
-              : { updateQuickbooks: new Date(), lastError: null },
-          ),
-      },
-    };
-    const update = jest.fn().mockResolvedValue({});
-    const query = jest.fn((_company: number, q: string) => {
-      const m = /from (\w+) where DisplayName = '(.*)' MAXRESULTS 1/.exec(q);
-      if (m) {
-        const hit = opts.entities[m[2]];
-        return Promise.resolve(
-          hit && hit.type === m[1] ? { [m[1]]: [{ Id: hit.Id }] } : {},
-        );
-      }
-      if (q.startsWith('select * from Purchase'))
-        return Promise.resolve({ Purchase: opts.purchases ?? [] });
-      return Promise.resolve({});
-    });
-    const service = new QuickBooksSyncService(
-      prisma as never,
-      { query, update } as never,
-      {} as never,
-    );
-    const syncSoon = jest
-      .spyOn(service, 'syncSoon')
-      .mockImplementation(() => undefined);
-    return { service, update, syncSoon };
-  }
-
-  const settle = () => new Promise((r) => setTimeout(r, 0));
-
-  it('renames the old payee when QuickBooks has no target', async () => {
-    const { service, update, syncSoon } = setup({
-      entities: { Wallmart: { Id: '5', type: 'Vendor' } },
-    });
-    service.mergePayee(scope, 'Wallmart', 'Walmart');
-    await settle();
-    await settle();
-    expect(update).toHaveBeenCalledWith(3, 'Vendor', '5', {
-      DisplayName: 'Walmart',
-    });
-    expect(syncSoon).toHaveBeenCalledWith(2);
-  });
-
-  it('moves the old payee’s transactions onto the target and makes it inactive', async () => {
-    const { service, update } = setup({
-      entities: {
-        Wallmart: { Id: '5', type: 'Vendor' },
-        Walmart: { Id: '9', type: 'Vendor' },
-      },
-      purchases: [
-        { Id: '100', SyncToken: '1', EntityRef: { value: '5' } },
-        { Id: '101', SyncToken: '1', EntityRef: { value: '8' } },
-      ],
-    });
-    service.mergePayee(scope, 'Wallmart', 'Walmart');
-    for (let i = 0; i < 6; i++) await settle();
-    expect(update).toHaveBeenCalledWith(3, 'Purchase', '100', {
-      SyncToken: '1',
-      EntityRef: { value: '9', type: 'Vendor' },
-    });
-    expect(update).not.toHaveBeenCalledWith(
-      3,
-      'Purchase',
-      '101',
-      expect.anything(),
-    );
-    expect(update).toHaveBeenCalledWith(3, 'Vendor', '5', { Active: false });
-  });
-
-  it('does nothing in QuickBooks while the push is off', async () => {
-    const { service, update, syncSoon } = setup({
-      on: false,
-      entities: { Wallmart: { Id: '5', type: 'Vendor' } },
-    });
-    service.mergePayee(scope, 'Wallmart', 'Walmart');
-    await settle();
-    await settle();
-    expect(update).not.toHaveBeenCalled();
-    expect(syncSoon).toHaveBeenCalledWith(2);
-  });
-});
-
 /** step11 part 3 (2026-11-26): custom fields / classes refused, and the existing bank account. */
 describe('QuickBooksSyncService — step11 part 3', () => {
   const scope = { customerId: 1, bookId: 2, companyId: 3 };
@@ -338,6 +240,124 @@ describe('QuickBooksSyncService — the payee link', () => {
     expect(subUpdate).toHaveBeenCalledWith({
       where: { id: 9, bookId: 2 },
       data: { qboId: '501', qboType: 'Vendor', group: 'SUPPLIER' },
+    });
+  });
+});
+
+/** step11 part 7 (2026-11-30): a pushed row keeps its QuickBooks payee and accounts. */
+describe('QuickBooksSyncService — kept payee and accounts', () => {
+  const scope = { customerId: 1, bookId: 2, companyId: 3 };
+  type RefsFor = (...a: unknown[]) => Promise<{
+    refs: { entity: unknown; accountIds: Map<string, string> };
+    stored: unknown;
+  }>;
+
+  function setup() {
+    const query = jest.fn((_c: number, q: string) =>
+      Promise.resolve(
+        q.startsWith('select * from Account')
+          ? {
+              Account: [
+                { Id: '67', Name: 'Office Expense', AccountType: 'Expense' },
+                { Id: '43', Name: 'Office expenses', AccountType: 'Expense' },
+              ],
+            }
+          : {},
+      ),
+    );
+    const create = jest.fn().mockResolvedValue({ Account: { Id: '90' } });
+    const service = new QuickBooksSyncService(
+      {} as never,
+      { query, create } as never,
+      {} as never,
+    );
+    const s = service as never as Record<string, unknown>;
+    s.bankAccountId = jest.fn().mockResolvedValue('12');
+    const entityFor = jest
+      .fn()
+      .mockResolvedValue({ id: '285', type: 'Vendor' });
+    s.entityFor = entityFor;
+    const refsFor = (s.refsFor as RefsFor).bind(service);
+    const cache = () => ({
+      accounts: new Map(),
+      entities: new Map(),
+      types: {},
+      classes: new Map(),
+      locations: new Map(),
+      customers: new Map(),
+    });
+    return { refsFor, entityFor, create, cache };
+  }
+
+  const family = (category: string) => ({
+    cents: -2298,
+    name: 'abc office equipment - Office Expense',
+    lines: [{ category, cents: 2298, description: null }],
+  });
+  const row = (subNameId: number, qboRefs: unknown) => ({
+    id: 1,
+    name: 'abc office equipment',
+    subNameId,
+    qboRefs,
+  });
+  const kept = {
+    payee: {
+      name: 'abc office equipment',
+      subNameId: 336,
+      mix: false,
+      id: '200000513',
+      type: 'Vendor',
+    },
+    accounts: { 'Office expenses': '67' },
+  };
+
+  it('keeps the vendor and account a merge re-keyed', async () => {
+    const { refsFor, entityFor, cache } = setup();
+    const { refs, stored } = await refsFor(
+      3,
+      scope,
+      row(336, kept),
+      family('Office expenses'),
+      cache(),
+    );
+    expect(refs.entity).toEqual({ id: '200000513', type: 'Vendor' });
+    expect(entityFor).not.toHaveBeenCalled();
+    // our "Office expenses" still posts to QuickBooks' "Office Expense" (67), not 43
+    expect(refs.accountIds.get('Office expenses')).toBe('67');
+    expect(stored).toEqual(kept);
+  });
+
+  it('resolves anew by the exact name when the category or sub-name changed', async () => {
+    const { refsFor, entityFor, cache } = setup();
+    const { refs, stored } = await refsFor(
+      3,
+      scope,
+      row(335, kept),
+      family('Office Expense'),
+      cache(),
+    );
+    expect(entityFor).toHaveBeenCalled();
+    expect(refs.entity).toEqual({ id: '285', type: 'Vendor' });
+    expect(refs.accountIds.get('Office Expense')).toBe('67');
+    expect(stored).toMatchObject({
+      payee: { subNameId: 335, id: '285' },
+      accounts: { 'Office Expense': '67' },
+    });
+  });
+
+  it('never posts a look-alike to its twin — a new account is made', async () => {
+    const { refsFor, create, cache } = setup();
+    const { refs } = await refsFor(
+      3,
+      scope,
+      row(336, null),
+      family('Offices Expense'),
+      cache(),
+    );
+    expect(refs.accountIds.get('Offices Expense')).toBe('90');
+    expect(create).toHaveBeenCalledWith(3, 'Account', {
+      Name: 'Offices Expense',
+      AccountType: 'Expense',
     });
   });
 });

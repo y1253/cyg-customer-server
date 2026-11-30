@@ -11,6 +11,7 @@ import {
   type MergeSide,
 } from './account-merge.util';
 import { PrismaService } from '../prisma/prisma.service';
+import { rekeyQboAccounts } from '../quickbooks-sync/qbo-refs';
 import { isFxCurrency } from './fx.util';
 import { UNCLARIFIED_NAME } from './reports.util';
 import { bookLabel, scopeWhere, type BookScope } from './scope';
@@ -119,6 +120,10 @@ export class CustomerAccountsService {
       }),
       ...rename,
     ]);
+    // step11 part 7: QuickBooks is never merged — pushed rows keep their accounts.
+    await rekeyQboAccounts(this.prisma, scope.bookId, from, newName);
+    if (newName !== into)
+      await rekeyQboAccounts(this.prisma, scope.bookId, into, newName);
     this.logger.log(
       `book ${bookLabel(scope)}: merged account "${from}" into "${into}"` +
         `${newName !== into ? ` as "${newName}"` : ''} (${used} rows)`,
@@ -161,6 +166,8 @@ export class CustomerAccountsService {
     if (!writes.length)
       throw new BadRequestException(`"${from}" is not one of your accounts.`);
     await this.prisma.$transaction(writes);
+    // step11 part 7: a rename keeps the pushed rows' QuickBooks account.
+    await rekeyQboAccounts(this.prisma, scope.bookId, from, to);
     this.logger.log(
       `book ${bookLabel(scope)}: renamed account "${from}" to "${to}"`,
     );

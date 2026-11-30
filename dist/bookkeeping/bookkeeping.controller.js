@@ -234,7 +234,7 @@ let BookkeepingController = class BookkeepingController {
         return this.subNames.remove(scope, id);
     }
     async mergeNames(scope, dto) {
-        await (0, merge_names_1.mergeNamesAndQuickBooks)(this.subNames, this.qbo, scope, dto);
+        await (0, merge_names_1.mergeNamesAndQuickBooks)(this.prisma, this.subNames, this.qbo, scope, dto);
         return this.tax.names(scope);
     }
     async resetNameRule(scope, dto) {

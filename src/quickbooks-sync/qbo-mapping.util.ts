@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { categoryKey } from '../bookkeeping/category-key.util';
 import type { AccountType } from '../bookkeeping/chart-of-accounts';
 
 /**
@@ -259,31 +258,15 @@ export function qboPayeeOf(
 }
 
 /**
- * step11 part 6 (2026-11-29): which sub-names are their OWN QuickBooks payee — only while
- * their parent has two or more ordinary ones (`splitKey` '') holding rows of their own (not
- * only a split rule's cuts). A name with one sub-name, or empty ones a split import made,
- * is pushed under the name itself (user: "one category + one vendor").
+ * step11 part 7 (2026-11-30): which sub-names are their OWN QuickBooks payee — every ordinary
+ * one (`splitKey` ''), even the only one of its name (user: "abc office expense is one, abc
+ * office expenses 2"). A one-time split's sub-name ("<name> - <category> - <rule>") is only a
+ * label: its rows go under the name. (Part 6 needed two sub-names with rows — superseded.)
  */
 export function ownPayeeSubNames(
-  subs: ReadonlyArray<{
-    id: number;
-    nameId: number;
-    splitKey: string;
-    /** Its rows that are not a split rule's cut. */
-    rows: number;
-  }>,
+  subs: ReadonlyArray<{ id: number; splitKey: string }>,
 ): Set<number> {
-  const byParent = new Map<number, number[]>();
-  for (const s of subs) {
-    if (s.splitKey || s.rows <= 0) continue;
-    const list = byParent.get(s.nameId) ?? [];
-    list.push(s.id);
-    byParent.set(s.nameId, list);
-  }
-  const own = new Set<number>();
-  for (const ids of byParent.values())
-    if (ids.length >= 2) for (const id of ids) own.add(id);
-  return own;
+  return new Set(subs.filter((s) => !s.splitKey).map((s) => s.id));
 }
 
 /** step11 part 6: a QuickBooks account as read (active ones only). */
@@ -295,12 +278,6 @@ export interface QboAccountRow {
   type: string;
 }
 
-const EXACT_ONLY_TYPES = new Set([
-  'Bank',
-  'Credit Card',
-  'Accounts Receivable',
-  'Accounts Payable',
-]);
 const EXPENSE_TYPES = new Set([
   'Expense',
   'Other Expense',
@@ -310,10 +287,11 @@ const INCOME_TYPES = new Set(['Income', 'Other Income']);
 
 /**
  * step11 part 6 (2026-11-29): the QuickBooks account a category posts to, out of the file's
- * accounts — its exact Name (any case), else its full "Parent:Child" name, else the same
- * account spelled another way (`categoryKey`: "Office Expense" = "Office expenses"). Bank,
- * card, receivable and payable accounts count only on an exact name. Several fits: one of
- * the money's side (expense out, income in) first, then the oldest (lowest Id). null = make it.
+ * accounts — its exact Name (any case), else its full "Parent:Child" name. step11 part 7
+ * (2026-11-30): never an account spelled another way — "Office Expense" and "Office expenses"
+ * are two accounts in QuickBooks, whatever our books merged (user's rule). Several fits: one
+ * of the money's side (expense out, income in) first, then the oldest (lowest Id). null =
+ * make it.
  */
 export function pickQboAccount(
   wanted: string,
@@ -323,14 +301,9 @@ export function pickQboAccount(
   const lower = wanted.trim().toLowerCase();
   const spaced = (v: string) =>
     v.replace(/:/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-  const key = categoryKey(wanted);
   const tiers: Array<(a: QboAccountRow) => boolean> = [
     (a) => a.name.trim().toLowerCase() === lower,
     (a) => a.fqn.trim().toLowerCase() === lower || spaced(a.fqn) === lower,
-    (a) =>
-      !!key &&
-      !EXACT_ONLY_TYPES.has(a.type) &&
-      (categoryKey(a.name) === key || categoryKey(a.fqn) === key),
   ];
   const side = moneyOut ? EXPENSE_TYPES : INCOME_TYPES;
   const rank = (a: QboAccountRow) => (side.has(a.type) ? 0 : 1);
@@ -434,65 +407,6 @@ export function qboProfileSame(
     }
   }
   return true;
-}
-
-/** A QuickBooks payee (Vendor / Customer / Employee) as a reference. */
-export interface QboPayeeRef {
-  id: string;
-  type: string;
-}
-
-type RefLike = { value?: unknown } | undefined;
-const refId = (ref: unknown): string | null => {
-  const v = (ref as RefLike)?.value;
-  return typeof v === 'string' || typeof v === 'number' ? String(v) : null;
-};
-
-/**
- * step11 part 2 (2026-11-26): a QuickBooks Purchase / Deposit, as read, moved from payee
- * `fromId` to `to` (a name merge). Returns the sparse-update body, or null when the
- * transaction does not name that payee. A Deposit names its payee per LINE, and a sparse
- * update replaces the whole `Line` array, so every line is sent back (only the matching
- * ones changed).
- */
-export function repointEntity(
-  type: QboTxnType,
-  txn: Record<string, unknown>,
-  fromId: string,
-  to: QboPayeeRef,
-): Record<string, unknown> | null {
-  const syncToken =
-    typeof txn.SyncToken === 'string' ? { SyncToken: txn.SyncToken } : {};
-  const ref = { value: to.id, type: to.type };
-  // step11 part 6: QuickBooks refuses a sparse Purchase update without PaymentType +
-  // AccountRef, a Deposit's without DepositToAccountRef (the 2026-11-27 history-fix refusal).
-  const required = (keys: string[]) =>
-    Object.fromEntries(
-      keys.filter((k) => txn[k] !== undefined).map((k) => [k, txn[k]]),
-    );
-  if (type === 'Purchase') {
-    if (refId(txn.EntityRef) !== fromId) return null;
-    return {
-      ...syncToken,
-      ...required(['PaymentType', 'AccountRef']),
-      EntityRef: ref,
-    };
-  }
-  const lines = Array.isArray(txn.Line)
-    ? (txn.Line as Array<Record<string, unknown>>)
-    : [];
-  let changed = false;
-  const Line = lines.map((line) => {
-    const detail = line.DepositLineDetail as
-      | Record<string, unknown>
-      | undefined;
-    if (!detail || refId(detail.Entity) !== fromId) return line;
-    changed = true;
-    return { ...line, DepositLineDetail: { ...detail, Entity: ref } };
-  });
-  return changed
-    ? { ...syncToken, ...required(['DepositToAccountRef']), Line }
-    : null;
 }
 
 /** A string literal in a QuickBooks query (`'Owner\'s Loan'`). */

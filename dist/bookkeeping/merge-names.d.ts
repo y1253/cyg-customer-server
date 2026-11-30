@@ -1,3 +1,4 @@
+import type { PrismaService } from '../prisma/prisma.service';
 import type { QuickBooksSyncService } from '../quickbooks-sync/quickbooks-sync.service';
 import type { BookScope } from './scope';
 import type { SubNamesService } from './sub-names.service';
@@ -8,7 +9,7 @@ export interface MergeNamesInput {
     into?: string;
     intoSubNameId?: number;
 }
-export declare function mergeNamesAndQuickBooks(subNames: SubNamesService, qbo: QuickBooksSyncService, scope: BookScope, input: MergeNamesInput): Promise<void>;
+export declare function mergeNamesAndQuickBooks(prisma: PrismaService, subNames: SubNamesService, qbo: QuickBooksSyncService, scope: BookScope, input: MergeNamesInput): Promise<void>;
 export interface StaffNameView {
     name: string;
     category: string;

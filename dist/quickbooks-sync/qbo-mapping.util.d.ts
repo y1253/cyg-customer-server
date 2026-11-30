@@ -67,9 +67,7 @@ export declare function qboPayeeName(name: string, mixed: boolean): string;
 export declare function qboPayeeOf(name: string | null, subName: string | null, lines: readonly Pick<QboLine, 'category'>[]): string | null;
 export declare function ownPayeeSubNames(subs: ReadonlyArray<{
     id: number;
-    nameId: number;
     splitKey: string;
-    rows: number;
 }>): Set<number>;
 export interface QboAccountRow {
     id: string;
@@ -87,11 +85,6 @@ export interface QboProfileField {
 }
 export declare function qboProfileBody(type: 'Vendor' | 'Customer' | 'Employee', fields: readonly QboProfileField[]): Record<string, unknown>;
 export declare function qboProfileSame(entity: Record<string, unknown>, body: Record<string, unknown>): boolean;
-export interface QboPayeeRef {
-    id: string;
-    type: string;
-}
-export declare function repointEntity(type: QboTxnType, txn: Record<string, unknown>, fromId: string, to: QboPayeeRef): Record<string, unknown> | null;
 export declare function qboQuote(value: string): string;
 export declare function familyHash(family: QboFamily): string;
 export interface QboRefs {

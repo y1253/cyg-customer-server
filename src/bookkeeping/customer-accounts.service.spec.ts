@@ -65,6 +65,8 @@ function fakePrisma(state: {
       findFirst: jest.fn(({ where: w }: { where: Where }) =>
         has(state.rows, rowName(w)) ? { id: 1 } : null,
       ),
+      // step11 part 7: no pushed rows to re-key here
+      findMany: jest.fn(() => []),
       updateMany: write('bankTransaction.updateMany'),
     },
     customerAccount: {

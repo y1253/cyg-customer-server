@@ -1,3 +1,5 @@
+import type { PrismaService } from '../prisma/prisma.service';
+import { pushedRowsOf, rekeyQboPayees } from '../quickbooks-sync/qbo-refs';
 import type { QuickBooksSyncService } from '../quickbooks-sync/quickbooks-sync.service';
 import type { BookScope } from './scope';
 import type { SubNamesService } from './sub-names.service';
@@ -11,27 +13,26 @@ export interface MergeNamesInput {
 }
 
 /**
- * step11 part 2 (2026-11-26): a name / sub-name merge (Names tab drag — the customer's own,
- * or staff's from the internal Rules tab), then QuickBooks follows. A whole name merged away
- * takes its QuickBooks payee with it (`QuickBooksSyncService.mergePayee`: renamed, or merged
- * into the target's payee); a sub-name's rows were pushed under their parent's payee, so a
- * push is enough. The payee name is read BEFORE the merge (the rows are renamed by it).
+ * A name / sub-name merge (Names tab drag — the customer's own, or staff's from the internal
+ * Rules tab), then the push. step11 part 7 (2026-11-30): QuickBooks is NEVER merged (user's
+ * rule — part 2's full payee merge is gone): the rows moved keep the payee they were pushed
+ * under (`rekeyQboPayees` re-keys `BankTransaction.qboRefs` to their new name / sub-name);
+ * rows never pushed go under their new payee.
  */
 export async function mergeNamesAndQuickBooks(
+  prisma: PrismaService,
   subNames: SubNamesService,
   qbo: QuickBooksSyncService,
   scope: BookScope,
   input: MergeNamesInput,
 ): Promise<void> {
-  const from = input.from ?? null;
-  const pushedAs = from ? await qbo.pushedPayee(scope, from) : null;
-  const into =
-    from && input.into == null && input.intoSubNameId != null
-      ? await subNames.parentOfSubName(scope, input.intoSubNameId)
-      : (input.into ?? null);
+  const moved = await pushedRowsOf(prisma, scope.bookId, {
+    name: input.from ?? null,
+    subNameId: input.fromSubNameId ?? null,
+  });
   await subNames.merge(scope, input);
-  if (from) qbo.mergePayee(scope, pushedAs, into);
-  else qbo.syncSoon(scope.bookId);
+  await rekeyQboPayees(prisma, moved);
+  qbo.syncSoon(scope.bookId);
 }
 
 /** One name of the internal Rules tab's drag list (no descriptions — staff do not need them). */

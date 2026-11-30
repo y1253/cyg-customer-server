@@ -16,7 +16,6 @@ import {
   qboQuote,
   qboText,
   qboTypeOf,
-  repointEntity,
   type QboFamily,
 } from './qbo-mapping.util';
 
@@ -159,67 +158,6 @@ describe('qboPayeeName', () => {
     const long = qboPayeeName('x'.repeat(120), true);
     expect(long).toHaveLength(100);
     expect(long.endsWith('-mix')).toBe(true);
-  });
-});
-
-describe('repointEntity (step11 part 2: a name merge moves the payee)', () => {
-  const to = { id: '9', type: 'Vendor' };
-
-  it('moves a Purchase of the old payee, keeping its SyncToken', () => {
-    expect(
-      repointEntity(
-        'Purchase',
-        { Id: '1', SyncToken: '3', EntityRef: { value: '5', name: 'Old' } },
-        '5',
-        to,
-      ),
-    ).toEqual({ SyncToken: '3', EntityRef: { value: '9', type: 'Vendor' } });
-  });
-
-  it('leaves another payee’s Purchase alone', () => {
-    expect(
-      repointEntity('Purchase', { EntityRef: { value: '6' } }, '5', to),
-    ).toBeNull();
-    expect(repointEntity('Purchase', {}, '5', to)).toBeNull();
-  });
-
-  it('a Deposit sends every line back, only the old payee’s changed', () => {
-    const other = {
-      Amount: 2,
-      DepositLineDetail: { Entity: { value: '7', type: 'Customer' } },
-    };
-    const body = repointEntity(
-      'Deposit',
-      {
-        SyncToken: '0',
-        Line: [
-          {
-            Amount: 1,
-            DepositLineDetail: {
-              AccountRef: { value: '40' },
-              Entity: { value: '5', type: 'Customer' },
-            },
-          },
-          other,
-        ],
-      },
-      '5',
-      to,
-    );
-    expect(body).toEqual({
-      SyncToken: '0',
-      Line: [
-        {
-          Amount: 1,
-          DepositLineDetail: {
-            AccountRef: { value: '40' },
-            Entity: { value: '9', type: 'Vendor' },
-          },
-        },
-        other,
-      ],
-    });
-    expect(repointEntity('Deposit', { Line: [other] }, '5', to)).toBeNull();
   });
 });
 
@@ -550,32 +488,28 @@ describe('step11 part 6 — one account, one vendor, tax codes, memo', () => {
     { id: '12', name: 'Chequing', fqn: 'Chequing', type: 'Bank' },
   ];
 
-  it('picks the exact name, then the full name, then the same account spelled another way', () => {
+  it('picks the exact name, then the full name — never one spelled another way', () => {
     expect(pickQboAccount('office expense', accounts, true)?.id).toBe('67');
+    expect(pickQboAccount('Office Expenses ', accounts, true)?.id).toBe('43');
     expect(pickQboAccount('Vehicle:Fuel', accounts, true)?.id).toBe('80');
     expect(pickQboAccount('Vehicle Fuel', accounts, true)?.id).toBe('80');
-    // only the plural form exists → the oldest of the twins
+    // step11 part 7: a look-alike is its own account (made), never merged into the twin
     expect(
-      pickQboAccount('Office Expenses ', accounts.slice(2), true),
+      pickQboAccount('Office expense', accounts.slice(1), true),
     ).toBeNull();
-    expect(pickQboAccount('Office expense', accounts.slice(1), true)?.id).toBe(
-      '43',
-    );
-    expect(pickQboAccount('Offices Expense', accounts, true)?.id).toBe('43');
+    expect(pickQboAccount('Offices Expense', accounts, true)).toBeNull();
     expect(pickQboAccount('Chequings', accounts, true)).toBeNull();
     expect(pickQboAccount('Rent', accounts, true)).toBeNull();
   });
 
-  it('makes a sub-name its own payee only beside another sub-name with rows', () => {
+  it('makes every ordinary sub-name its own payee, even the only one', () => {
     expect([
       ...ownPayeeSubNames([
-        { id: 1, nameId: 5, splitKey: '', rows: 3 },
-        { id: 2, nameId: 5, splitKey: '', rows: 0 },
-        { id: 3, nameId: 6, splitKey: '', rows: 2 },
-        { id: 4, nameId: 6, splitKey: '', rows: 1 },
-        { id: 5, nameId: 6, splitKey: 'g1', rows: 4 },
+        { id: 1, splitKey: '' },
+        { id: 3, splitKey: '' },
+        { id: 5, splitKey: 'g1' },
       ]),
-    ]).toEqual([3, 4]);
+    ]).toEqual([1, 3]);
   });
 
   it('folds a tax rule cut back into the taxed line it came from', () => {
@@ -648,27 +582,6 @@ describe('step11 part 6 — one account, one vendor, tax codes, memo', () => {
     expect(body.PrivateNote).toBe('Toner for the office · bank feed tx1');
     expect(familyHash(family({ memo: 'x' }))).not.toBe(familyHash(family()));
     expect(familyHash(family({ memo: null }))).toBe(familyHash(family()));
-  });
-
-  it('keeps the header QuickBooks needs when a merge moves a Purchase', () => {
-    expect(
-      repointEntity(
-        'Purchase',
-        {
-          SyncToken: '3',
-          PaymentType: 'Cash',
-          AccountRef: { value: '35' },
-          EntityRef: { value: '5' },
-        },
-        '5',
-        { id: '9', type: 'Vendor' },
-      ),
-    ).toEqual({
-      SyncToken: '3',
-      PaymentType: 'Cash',
-      AccountRef: { value: '35' },
-      EntityRef: { value: '9', type: 'Vendor' },
-    });
   });
 
   it('reads the group from the payee type, and the type from the group', () => {

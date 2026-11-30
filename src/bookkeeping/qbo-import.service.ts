@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { toE164 } from '../customer-auth/phone-number.util';
 import { PrismaService } from '../prisma/prisma.service';
+import { pushedRowsOf, rekeyQboPayees } from '../quickbooks-sync/qbo-refs';
 import { chartTwinOf } from './category-key.util';
 import { groupForQboType } from './qbo-group-lock';
 import { normalizeAccount, UNCATEGORIZED } from './chart-of-accounts';
@@ -753,8 +754,14 @@ export class QboImportService {
           where: { bookId: scope.bookId, category: twin },
           select: { id: true },
         });
-        for (const s of subs)
+        for (const s of subs) {
+          // step11 part 7: a sub-name joining its twin keeps its QuickBooks payee.
+          const moved = await pushedRowsOf(this.prisma, scope.bookId, {
+            subNameId: s.id,
+          });
           await this.subNames.setCategory(scope, s.id, acc.name);
+          await rekeyQboPayees(this.prisma, moved);
+        }
         done++;
       } catch (err) {
         errors.push(

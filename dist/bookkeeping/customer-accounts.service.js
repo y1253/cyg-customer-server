@@ -14,6 +14,7 @@ exports.CustomerAccountsService = exports.ACCOUNT_TYPES = void 0;
 const common_1 = require("@nestjs/common");
 const account_merge_util_1 = require("./account-merge.util");
 const prisma_service_1 = require("../prisma/prisma.service");
+const qbo_refs_1 = require("../quickbooks-sync/qbo-refs");
 const fx_util_1 = require("./fx.util");
 const reports_util_1 = require("./reports.util");
 const scope_1 = require("./scope");
@@ -81,6 +82,9 @@ let CustomerAccountsService = CustomerAccountsService_1 = class CustomerAccounts
             }),
             ...rename,
         ]);
+        await (0, qbo_refs_1.rekeyQboAccounts)(this.prisma, scope.bookId, from, newName);
+        if (newName !== into)
+            await (0, qbo_refs_1.rekeyQboAccounts)(this.prisma, scope.bookId, into, newName);
         this.logger.log(`book ${(0, scope_1.bookLabel)(scope)}: merged account "${from}" into "${into}"` +
             `${newName !== into ? ` as "${newName}"` : ''} (${used} rows)`);
     }
@@ -108,6 +112,7 @@ let CustomerAccountsService = CustomerAccountsService_1 = class CustomerAccounts
         if (!writes.length)
             throw new common_1.BadRequestException(`"${from}" is not one of your accounts.`);
         await this.prisma.$transaction(writes);
+        await (0, qbo_refs_1.rekeyQboAccounts)(this.prisma, scope.bookId, from, to);
         this.logger.log(`book ${(0, scope_1.bookLabel)(scope)}: renamed account "${from}" to "${to}"`);
     }
     async renameWrites(scope, from, to) {

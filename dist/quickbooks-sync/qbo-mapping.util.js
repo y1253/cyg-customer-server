@@ -15,13 +15,11 @@ exports.qboGroupOf = qboGroupOf;
 exports.qboEntityTypeFor = qboEntityTypeFor;
 exports.qboProfileBody = qboProfileBody;
 exports.qboProfileSame = qboProfileSame;
-exports.repointEntity = repointEntity;
 exports.qboQuote = qboQuote;
 exports.familyHash = familyHash;
 exports.inclusiveNetCents = inclusiveNetCents;
 exports.qboBody = qboBody;
 const node_crypto_1 = require("node:crypto");
-const category_key_util_1 = require("../bookkeeping/category-key.util");
 exports.UNCATEGORIZED_EXPENSE = 'Uncategorized Expense';
 exports.UNCATEGORIZED_INCOME = 'Uncategorized Income';
 const cents = (n) => Math.round(n * 100);
@@ -125,27 +123,8 @@ function qboPayeeOf(name, subName, lines) {
     return qboText(subName?.trim() || name) || null;
 }
 function ownPayeeSubNames(subs) {
-    const byParent = new Map();
-    for (const s of subs) {
-        if (s.splitKey || s.rows <= 0)
-            continue;
-        const list = byParent.get(s.nameId) ?? [];
-        list.push(s.id);
-        byParent.set(s.nameId, list);
-    }
-    const own = new Set();
-    for (const ids of byParent.values())
-        if (ids.length >= 2)
-            for (const id of ids)
-                own.add(id);
-    return own;
+    return new Set(subs.filter((s) => !s.splitKey).map((s) => s.id));
 }
-const EXACT_ONLY_TYPES = new Set([
-    'Bank',
-    'Credit Card',
-    'Accounts Receivable',
-    'Accounts Payable',
-]);
 const EXPENSE_TYPES = new Set([
     'Expense',
     'Other Expense',
@@ -155,13 +134,9 @@ const INCOME_TYPES = new Set(['Income', 'Other Income']);
 function pickQboAccount(wanted, accounts, moneyOut) {
     const lower = wanted.trim().toLowerCase();
     const spaced = (v) => v.replace(/:/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-    const key = (0, category_key_util_1.categoryKey)(wanted);
     const tiers = [
         (a) => a.name.trim().toLowerCase() === lower,
         (a) => a.fqn.trim().toLowerCase() === lower || spaced(a.fqn) === lower,
-        (a) => !!key &&
-            !EXACT_ONLY_TYPES.has(a.type) &&
-            ((0, category_key_util_1.categoryKey)(a.name) === key || (0, category_key_util_1.categoryKey)(a.fqn) === key),
     ];
     const side = moneyOut ? EXPENSE_TYPES : INCOME_TYPES;
     const rank = (a) => (side.has(a.type) ? 0 : 1);
@@ -233,38 +208,6 @@ function qboProfileSame(entity, body) {
         }
     }
     return true;
-}
-const refId = (ref) => {
-    const v = ref?.value;
-    return typeof v === 'string' || typeof v === 'number' ? String(v) : null;
-};
-function repointEntity(type, txn, fromId, to) {
-    const syncToken = typeof txn.SyncToken === 'string' ? { SyncToken: txn.SyncToken } : {};
-    const ref = { value: to.id, type: to.type };
-    const required = (keys) => Object.fromEntries(keys.filter((k) => txn[k] !== undefined).map((k) => [k, txn[k]]));
-    if (type === 'Purchase') {
-        if (refId(txn.EntityRef) !== fromId)
-            return null;
-        return {
-            ...syncToken,
-            ...required(['PaymentType', 'AccountRef']),
-            EntityRef: ref,
-        };
-    }
-    const lines = Array.isArray(txn.Line)
-        ? txn.Line
-        : [];
-    let changed = false;
-    const Line = lines.map((line) => {
-        const detail = line.DepositLineDetail;
-        if (!detail || refId(detail.Entity) !== fromId)
-            return line;
-        changed = true;
-        return { ...line, DepositLineDetail: { ...detail, Entity: ref } };
-    });
-    return changed
-        ? { ...syncToken, ...required(['DepositToAccountRef']), Line }
-        : null;
 }
 function qboQuote(value) {
     return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;

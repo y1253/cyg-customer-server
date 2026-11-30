@@ -1,3 +1,4 @@
+import { PrismaService } from '../prisma/prisma.service';
 import { QuickBooksSyncService } from '../quickbooks-sync/quickbooks-sync.service';
 import { CustomerAccountsService } from './customer-accounts.service';
 import { CustomColumnsService, type CustomColumnView, type CustomNameAnswerView } from './custom-columns.service';
@@ -26,8 +27,9 @@ export declare class StaffRulesController {
     private readonly tax;
     private readonly subNames;
     private readonly columns;
+    private readonly prisma;
     private readonly logger;
-    constructor(rules: StaffRulesService, accounts: CustomerAccountsService, nameMemory: NameMemoryService, productMemory: ProductMemoryService, qbo: QuickBooksSyncService, tax: TaxService, subNames: SubNamesService, columns: CustomColumnsService);
+    constructor(rules: StaffRulesService, accounts: CustomerAccountsService, nameMemory: NameMemoryService, productMemory: ProductMemoryService, qbo: QuickBooksSyncService, tax: TaxService, subNames: SubNamesService, columns: CustomColumnsService, prisma: PrismaService);
     private full;
     private changed;
     namesFull(_companyId: number, staff: StaffBook): Promise<StaffNamesFull>;
