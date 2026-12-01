@@ -14,6 +14,7 @@ import { DocumentPipeline } from './pipeline/document-pipeline';
 import { looksLikeChequeBack, looksLikeChequeText } from './pipeline/ocr.util';
 import { scopeOf, scopeWhere, storagePrefix, type BookScope } from './scope';
 import { statementLabel } from './statement-label';
+import { isFeedSource } from './statement-source';
 
 export const STATEMENT_SOURCE = 'STATEMENT';
 
@@ -226,7 +227,7 @@ export class StatementImagesService {
     if (
       !statement ||
       statement.status !== 'DONE' ||
-      statement.source === 'PLAID' ||
+      isFeedSource(statement.source) ||
       !statement.storageKey
     ) {
       return false;

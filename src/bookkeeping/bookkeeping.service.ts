@@ -53,6 +53,7 @@ import { bookLabel, scopeWhere, storagePrefix, type BookScope } from './scope';
 import { remainderOf, splitTotals, splitTree } from './splits.util';
 import { FxService, type FxContext, type FxEntry } from './fx.service';
 import { descriptionKey, exceptionFrom } from './name-memory.util';
+import { isFeedSource, FEED_SOURCES } from './statement-source';
 
 export interface StatementView {
   id: number;
@@ -792,7 +793,7 @@ export class BookkeepingService {
     generated: boolean;
   }> {
     const s = await this.owned(scope, id);
-    if (!s.storageKey && s.source === 'PLAID') {
+    if (!s.storageKey && isFeedSource(s.source)) {
       return {
         storageKey: '',
         filename: `${statementLabel(s).replace(/[\\/:*?"<>|]/g, '-')}.pdf`,
@@ -901,7 +902,7 @@ export class BookkeepingService {
     opts: { append?: boolean } = {},
   ): Promise<StatementView> {
     const s = await this.owned(scope, id);
-    if (s.source === 'PLAID') {
+    if (isFeedSource(s.source)) {
       throw new BadRequestException(
         'A bank-feed month comes straight from the bank — it cannot be read again',
       );
@@ -974,7 +975,7 @@ export class BookkeepingService {
         ...scopeWhere(scope),
         deletedAt: null,
         id: { not: s.id },
-        source: { not: 'PLAID' },
+        source: { notIn: FEED_SOURCES },
         AND: [
           {
             // 2026-11-11: a DONE statement whose rows were never checked (UNVERIFIED) is as
@@ -1019,7 +1020,7 @@ export class BookkeepingService {
     },
   ): Promise<StatementBalancesResult> {
     const s = await this.owned(scope, id);
-    if (s.source === 'PLAID') {
+    if (isFeedSource(s.source)) {
       throw new BadRequestException(
         "A bank-feed month's balances come from the bank itself and cannot be changed. If they look wrong, check the account's start date or reconnect the bank.",
       );
@@ -1259,7 +1260,7 @@ export class BookkeepingService {
 export function rereadable(
   s: Pick<StatementView, 'status' | 'source' | 'problem'>,
 ): boolean {
-  if (s.source === 'PLAID') return false;
+  if (isFeedSource(s.source)) return false;
   if (s.status === 'FAILED' || s.status === 'NEEDS_REVIEW') return true;
   return s.status === 'DONE' && !!s.problem && s.problem.kind !== 'MISSING';
 }

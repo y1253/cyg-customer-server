@@ -8,6 +8,11 @@ export interface QboPayeeRef {
 export interface QboRowRefs {
     payee: QboPayeeRef | null;
     accounts: Record<string, string>;
+    bank?: {
+        id: string;
+        kind: 'BANK' | 'CREDIT_CARD';
+    };
+    locked?: boolean;
 }
 export interface QboPayeeKey {
     name: string | null;

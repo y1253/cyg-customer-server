@@ -246,7 +246,10 @@ function inclusiveNetCents(gross, rates) {
 const money = (c) => Number((c / 100).toFixed(2));
 function qboBody(family, refs, omit = {}) {
     const moneyOut = family.cents < 0;
-    const note = qboText(`${family.memo?.trim() || family.description} · bank feed ${family.externalId}`, 4000);
+    const text = family.memo?.trim() || family.description;
+    const note = qboText(family.externalId.startsWith('qbo:')
+        ? text
+        : `${text} · bank feed ${family.externalId}`, 4000);
     const lines = omit.taxes && family.untaxedLines ? family.untaxedLines : family.lines;
     const taxOf = (l) => !omit.taxes && l.taxCode ? refs.taxCodes?.get(l.taxCode) : undefined;
     const taxed = lines.some((l) => taxOf(l));

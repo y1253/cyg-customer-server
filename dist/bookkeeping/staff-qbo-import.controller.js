@@ -16,6 +16,7 @@ exports.StaffQboImportController = void 0;
 const common_1 = require("@nestjs/common");
 const class_validator_1 = require("class-validator");
 const qbo_import_service_1 = require("./qbo-import.service");
+const qbo_pull_service_1 = require("./qbo-pull.service");
 const staff_book_guard_1 = require("./staff-book.guard");
 class AnalyzeImportDto {
     since;
@@ -36,16 +37,33 @@ __decorate([
     (0, class_validator_1.Allow)(),
     __metadata("design:type", Object)
 ], ApplyImportDto.prototype, "plan", void 0);
+class PullDto {
+    since;
+    txns;
+}
+__decorate([
+    (0, class_validator_1.Allow)(),
+    __metadata("design:type", Object)
+], PullDto.prototype, "since", void 0);
+__decorate([
+    (0, class_validator_1.Allow)(),
+    __metadata("design:type", Object)
+], PullDto.prototype, "txns", void 0);
 let StaffQboImportController = class StaffQboImportController {
     imports;
-    constructor(imports) {
+    pulls;
+    constructor(imports, pulls) {
         this.imports = imports;
+        this.pulls = pulls;
     }
     analyze(_companyId, staff, dto) {
         return this.imports.analyze(staff.scope, dto);
     }
     apply(_companyId, staff, dto) {
         return this.imports.apply(staff.scope, dto.plan);
+    }
+    pull(_companyId, staff, dto) {
+        return this.pulls.pull(staff.scope, dto);
     }
 };
 exports.StaffQboImportController = StaffQboImportController;
@@ -67,9 +85,19 @@ __decorate([
     __metadata("design:paramtypes", [Number, Object, ApplyImportDto]),
     __metadata("design:returntype", Promise)
 ], StaffQboImportController.prototype, "apply", null);
+__decorate([
+    (0, common_1.Post)('pull'),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, staff_book_guard_1.Staff)()),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Object, PullDto]),
+    __metadata("design:returntype", Promise)
+], StaffQboImportController.prototype, "pull", null);
 exports.StaffQboImportController = StaffQboImportController = __decorate([
     (0, common_1.Controller)('staff/books/:companyId/qbo-import'),
     (0, common_1.UseGuards)(staff_book_guard_1.StaffBookGuard),
-    __metadata("design:paramtypes", [qbo_import_service_1.QboImportService])
+    __metadata("design:paramtypes", [qbo_import_service_1.QboImportService,
+        qbo_pull_service_1.QboPullService])
 ], StaffQboImportController);
 //# sourceMappingURL=staff-qbo-import.controller.js.map

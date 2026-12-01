@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import type { StartDerived, StartReason } from './opening-balance.util';
 import { describeCheck, type Check } from './reconcile.util';
 import { balanceDirection, chronological } from './statement-order.util';
+import { isFeedSource } from './statement-source';
 
 /**
  * step2 (2026-11-11, user's request): every problem a read statement can have is ONE of
@@ -199,7 +200,7 @@ function chainProblem(s: ProblemInput): StatementProblem | null {
  * from the bank's own balances).
  */
 function noOpeningProblem(s: ProblemInput): StatementProblem | null {
-  if (s.source === 'PLAID' || s.startDerived !== 'ZERO') return null;
+  if (isFeedSource(s.source) || s.startDerived !== 'ZERO') return null;
   if (s.openingBalance !== null || s.closingBalance !== null) return null;
   return {
     kind: 'NO_OPENING',
@@ -216,7 +217,7 @@ function noBalancesProblem(s: ProblemInput): StatementProblem | null {
   // A bank-feed month has no printed balances to read — it is built from them. Only
   // UNVERIFIED: a statement proved by its printed totals or running balance IS checked, even
   // without a closing-balance line (TD prints none — 16 false alarms in book 2, 2026-11-11).
-  if (s.source !== 'PLAID' && s.verification === 'UNVERIFIED') {
+  if (!isFeedSource(s.source) && s.verification === 'UNVERIFIED') {
     const which =
       s.openingBalance === null && s.closingBalance === null
         ? 'opening or closing balance'
@@ -238,7 +239,7 @@ function noBalancesProblem(s: ProblemInput): StatementProblem | null {
  * OWED, so its purchases (negative rows) raise it: opening − net. Pure.
  */
 function endingProblem(s: ProblemInput): StatementProblem | null {
-  if (s.source === 'PLAID' || s.net === undefined) return null;
+  if (isFeedSource(s.source) || s.net === undefined) return null;
   if (s.openingBalance === null || s.closingBalance === null) return null;
   const card = s.accountKind === 'CREDIT_CARD';
   const c = (n: number) => Math.round(n * 100);
@@ -271,7 +272,7 @@ function endingProblem(s: ProblemInput): StatementProblem | null {
  * were not a running balance (its `runningBalance` check skipped).
  */
 function runningProblem(s: ProblemInput): StatementProblem | null {
-  if (s.source === 'PLAID') return null;
+  if (isFeedSource(s.source)) return null;
   if (s.printedEnding === undefined || s.printedEnding === null) return null;
   const running = storedChecks(s.verificationDetail).find(
     (c) => c.name === 'runningBalance' && c.page == null,

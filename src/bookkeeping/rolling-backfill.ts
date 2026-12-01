@@ -9,6 +9,7 @@ import {
 } from './rolling-backfill.util';
 import { mismatchPairs } from './statement-continuity';
 import { scopeWhere, type BookScope } from './scope';
+import { FEED_SOURCES } from './statement-source';
 
 /**
  * 2026-11-25 (user's request): the ONE-TIME rolling backfill, run by hand on the host (the
@@ -43,7 +44,7 @@ async function books(db: Db, bookId?: number): Promise<BookScope[]> {
     where: {
       deletedAt: null,
       status: StatementStatus.DONE,
-      source: { not: 'PLAID' },
+      source: { notIn: FEED_SOURCES },
       ...(bookId ? { bookId } : {}),
     },
     distinct: ['bookId'],
@@ -90,7 +91,7 @@ async function fixBook(
       ...scopeWhere(scope),
       deletedAt: null,
       status: StatementStatus.DONE,
-      source: { not: 'PLAID' },
+      source: { notIn: FEED_SOURCES },
     },
     orderBy: { id: 'asc' },
   });
@@ -237,7 +238,7 @@ async function rereadBook(
       id: { in: ids },
       deletedAt: null,
       status: StatementStatus.DONE,
-      source: { not: 'PLAID' },
+      source: { notIn: FEED_SOURCES },
     },
     select: { id: true },
     orderBy: { id: 'asc' },

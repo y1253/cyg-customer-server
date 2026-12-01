@@ -51,6 +51,7 @@ const document_pipeline_1 = require("./pipeline/document-pipeline");
 const ocr_service_1 = require("./pipeline/ocr.service");
 const split_rules_service_1 = require("./split-rules.service");
 const qbo_import_service_1 = require("./qbo-import.service");
+const qbo_pull_service_1 = require("./qbo-pull.service");
 const staff_qbo_import_controller_1 = require("./staff-qbo-import.controller");
 let BookkeepingModule = class BookkeepingModule {
 };
@@ -99,6 +100,7 @@ exports.BookkeepingModule = BookkeepingModule = __decorate([
             qbo_system_client_1.QboSystemClient,
             quickbooks_sync_service_1.QuickBooksSyncService,
             qbo_import_service_1.QboImportService,
+            qbo_pull_service_1.QboPullService,
             staff_book_guard_1.StaffBookGuard,
             staff_rules_service_1.StaffRulesService,
             statement_errors_service_1.StatementErrorsService,

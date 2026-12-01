@@ -68,6 +68,8 @@ interface LinkedName {
   name: string;
   qboId: string | null;
   qboType: string | null;
+  /** step11 part 8: our name when it was linked (null = before part 8). */
+  linkedAs: string | null;
   fields: QboProfileField[];
   /** step11 part 6: its group (a sub-name's own, else its parent's) — what a new payee is made as. */
   group: string | null;
@@ -89,6 +91,12 @@ interface RunSubNames {
 /** Thrown to stop a book's run: QuickBooks is off or needs a reconnect (409 / 404). */
 class StopRun extends Error {}
 
+/**
+ * step11 part 8: `qboHash` of a row "Sync from QuickBooks" just wrote from QuickBooks — the push
+ * ADOPTS its hash (nothing written), so only a later edit here goes back to QuickBooks.
+ */
+export const QBO_PULLED_HASH = 'pulled';
+
 const ROW_SELECT = {
   id: true,
   externalId: true,
@@ -106,6 +114,7 @@ const ROW_SELECT = {
   qboRefs: true,
   statement: {
     select: {
+      source: true,
       plaidAccount: {
         select: { id: true, kind: true, accountName: true, qboAccountId: true },
       },
@@ -422,10 +431,23 @@ export class QuickBooksSyncService {
           bookId,
           splitOfId: null,
           externalId: { not: null },
-          statement: { source: 'PLAID', status: 'DONE', deletedAt: null },
           OR: [
-            { qboId: { not: null } },
-            { createdAt: { gte: qbo.updateQuickbooks } },
+            {
+              statement: { source: 'PLAID', status: 'DONE', deletedAt: null },
+              OR: [
+                { qboId: { not: null } },
+                { createdAt: { gte: qbo.updateQuickbooks } },
+              ],
+            },
+            // step11 part 8: rows brought in from QuickBooks — only ever UPDATED there.
+            {
+              statement: {
+                source: 'QUICKBOOKS',
+                status: 'DONE',
+                deletedAt: null,
+              },
+              qboId: { not: null },
+            },
           ],
         },
         select: ROW_SELECT,
@@ -462,10 +484,19 @@ export class QuickBooksSyncService {
           this.again.add(bookId);
           break;
         }
+        if (parseQboRefs(row.qboRefs).locked) continue;
         const family = this.familyOf(row, subNames, linked, tax);
         if (!family) continue;
         const hash = familyHash(family);
         if (row.qboId && row.qboHash === hash) continue;
+        if (row.qboId && row.qboHash === QBO_PULLED_HASH) {
+          // step11 part 8: just written FROM QuickBooks — nothing to send back.
+          await this.prisma.bankTransaction.update({
+            where: { id: row.id },
+            data: { qboHash: hash },
+          });
+          continue;
+        }
         cache ??= await newCache();
         writes++;
         await this.push(companyId, scope, row, family, hash, cache);
@@ -490,6 +521,8 @@ export class QuickBooksSyncService {
       where: {
         bookId,
         qboId: { not: null },
+        // step11 part 8: a QuickBooks transaction we only mirror is never deleted from here.
+        statement: { source: { not: 'QUICKBOOKS' } },
         OR: [
           { statement: { deletedAt: { not: null } } },
           { statement: { status: { not: 'DONE' } } },
@@ -703,7 +736,16 @@ export class QuickBooksSyncService {
     linked: LinkedAnswers = noLinkedAnswers(),
     tax: TaxContext = { ruleIds: new Set(), codes: null },
   ): QboFamily | null {
-    const account = row.statement.plaidAccount;
+    // step11 part 8: a row brought in from QuickBooks has no Plaid account — its QuickBooks one.
+    const bank = parseQboRefs(row.qboRefs).bank;
+    const account = row.statement.plaidAccount
+      ? {
+          id: row.statement.plaidAccount.id,
+          kind: row.statement.plaidAccount.kind,
+        }
+      : bank
+        ? { id: 0, kind: bank.kind }
+        : null;
     const date = row.postingDate ?? row.pendingDate;
     const amount = Number(row.amount);
     if (!account || !date || !row.externalId || !amount) return null;
@@ -1199,7 +1241,12 @@ export class QuickBooksSyncService {
     row: Row,
     cache: RunCache,
   ): Promise<string> {
-    const account = row.statement.plaidAccount!;
+    const account = row.statement.plaidAccount;
+    if (!account) {
+      const bank = parseQboRefs(row.qboRefs).bank;
+      if (!bank) throw new Error('No QuickBooks bank account for this row');
+      return bank.id;
+    }
     if (account.qboAccountId) return account.qboAccountId;
     const name = qboText(account.accountName) || `Bank account ${account.id}`;
     const id =
@@ -1386,8 +1433,14 @@ export class QuickBooksSyncService {
       const found = await this.entityById(companyId, ours.qboType, ours.qboId);
       if (found) {
         entity = { id: ours.qboId, type: ours.qboType };
-        if (found.DisplayName !== name) {
+        // step11 part 8: renamed there only once OUR name changed since it was linked — a
+        // name linked under another label (a sub-name of a QuickBooks payee) keeps theirs.
+        if (
+          found.DisplayName !== name &&
+          (ours.linkedAs === null || ours.linkedAs !== name)
+        ) {
           await this.renameEntity(companyId, entity, name);
+          if (link) await this.saveLink(scope, link, entity, name);
         }
       }
     }
@@ -1411,7 +1464,7 @@ export class QuickBooksSyncService {
       );
     }
     if (link && (ours?.qboId !== entity.id || ours?.qboType !== entity.type)) {
-      await this.saveLink(scope, link, entity);
+      await this.saveLink(scope, link, entity, name);
     }
     cache.entities.set(name, entity);
     return entity;
@@ -1431,6 +1484,7 @@ export class QuickBooksSyncService {
           name: true,
           qboId: true,
           qboType: true,
+          qboLinkedAs: true,
           fields: true,
           group: true,
           nameId: true,
@@ -1447,18 +1501,26 @@ export class QuickBooksSyncService {
         name: sub.name,
         qboId: sub.qboId,
         qboType: sub.qboType,
+        linkedAs: sub.qboLinkedAs,
         fields: parseNameFields(sub.fields),
         group: sub.group ?? parent?.group ?? null,
       };
     }
     const row = await this.prisma.ledgerName.findFirst({
       where: { ...scopeWhere(scope), name: link.name },
-      select: { qboId: true, qboType: true, fields: true, group: true },
+      select: {
+        qboId: true,
+        qboType: true,
+        qboLinkedAs: true,
+        fields: true,
+        group: true,
+      },
     });
     return {
       name: link.name,
       qboId: row?.qboId ?? null,
       qboType: row?.qboType ?? null,
+      linkedAs: row?.qboLinkedAs ?? null,
       fields: parseNameFields(row?.fields),
       group: row?.group ?? null,
     };
@@ -1468,12 +1530,14 @@ export class QuickBooksSyncService {
     scope: BookScope,
     link: QboPayeeLink,
     entity: { id: string; type: EntityType },
+    linkedAs: string,
   ): Promise<void> {
     // step11 part 6: the group is QuickBooks' from now on (a Vendor = a Supplier).
     const group = await groupForQboType(this.prisma, scope, entity.type);
     const data = {
       qboId: entity.id,
       qboType: entity.type,
+      qboLinkedAs: linkedAs,
       ...(group ? { group } : {}),
     };
     if ('subNameId' in link) {
@@ -1582,10 +1646,15 @@ export class QuickBooksSyncService {
       if (!entity) return;
       current = await this.entityById(companyId, entity.type, entity.id);
       if (!current) return;
-      await this.saveLink(scope, link, entity);
-    }
-    if ('subNameId' in link && current.DisplayName !== name) {
+      await this.saveLink(scope, link, entity, name);
+    } else if (
+      'subNameId' in link &&
+      current.DisplayName !== name &&
+      (ours.linkedAs === null || ours.linkedAs !== name)
+    ) {
+      // step11 part 8: only a sub-name renamed here since it was linked renames its payee.
       await this.renameEntity(companyId, entity!, name);
+      await this.saveLink(scope, link, entity!, name);
     }
     await this.sendProfile(companyId, entity!, ours, current);
   }

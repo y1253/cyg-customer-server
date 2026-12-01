@@ -43,6 +43,7 @@ const scope_1 = require("./scope");
 const splits_util_1 = require("./splits.util");
 const fx_service_1 = require("./fx.service");
 const name_memory_util_1 = require("./name-memory.util");
+const statement_source_1 = require("./statement-source");
 const day = (d) => d ? d.toISOString().slice(0, 10) : null;
 function withFx(views, ctx, statements) {
     const entries = [];
@@ -464,7 +465,7 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
     }
     async fileInfo(scope, id) {
         const s = await this.owned(scope, id);
-        if (!s.storageKey && s.source === 'PLAID') {
+        if (!s.storageKey && (0, statement_source_1.isFeedSource)(s.source)) {
             return {
                 storageKey: '',
                 filename: `${(0, statement_label_1.statementLabel)(s).replace(/[\\/:*?"<>|]/g, '-')}.pdf`,
@@ -541,7 +542,7 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
     }
     async retry(scope, id, note, opts = {}) {
         const s = await this.owned(scope, id);
-        if (s.source === 'PLAID') {
+        if ((0, statement_source_1.isFeedSource)(s.source)) {
             throw new common_1.BadRequestException('A bank-feed month comes straight from the bank — it cannot be read again');
         }
         if (s.status !== client_1.StatementStatus.FAILED &&
@@ -595,7 +596,7 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
                 ...(0, scope_1.scopeWhere)(scope),
                 deletedAt: null,
                 id: { not: s.id },
-                source: { not: 'PLAID' },
+                source: { notIn: statement_source_1.FEED_SOURCES },
                 AND: [
                     {
                         OR: [
@@ -622,7 +623,7 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
     }
     async setBalances(scope, id, input) {
         const s = await this.owned(scope, id);
-        if (s.source === 'PLAID') {
+        if ((0, statement_source_1.isFeedSource)(s.source)) {
             throw new common_1.BadRequestException("A bank-feed month's balances come from the bank itself and cannot be changed. If they look wrong, check the account's start date or reconnect the bank.");
         }
         if (s.status !== client_1.StatementStatus.DONE) {
@@ -814,7 +815,7 @@ exports.BookkeepingService = BookkeepingService = BookkeepingService_1 = __decor
         subscription_service_1.SubscriptionService])
 ], BookkeepingService);
 function rereadable(s) {
-    if (s.source === 'PLAID')
+    if ((0, statement_source_1.isFeedSource)(s.source))
         return false;
     if (s.status === 'FAILED' || s.status === 'NEEDS_REVIEW')
         return true;

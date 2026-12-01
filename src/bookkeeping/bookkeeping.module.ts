@@ -46,6 +46,7 @@ import { OcrService } from './pipeline/ocr.service';
 import { SplitRulesService } from './split-rules.service';
 
 import { QboImportService } from './qbo-import.service';
+import { QboPullService } from './qbo-pull.service';
 import { StaffQboImportController } from './staff-qbo-import.controller';
 @Module({
   imports: [CustomerAuthModule],
@@ -90,6 +91,7 @@ import { StaffQboImportController } from './staff-qbo-import.controller';
     QboSystemClient,
     QuickBooksSyncService,
     QboImportService,
+    QboPullService,
     StaffBookGuard,
     StaffRulesService,
     StatementErrorsService,

@@ -9,6 +9,7 @@ const opening_balance_query_1 = require("./opening-balance.query");
 const opening_balance_util_1 = require("./opening-balance.util");
 const statement_problem_util_1 = require("./statement-problem.util");
 const scope_1 = require("./scope");
+const statement_source_1 = require("./statement-source");
 function mismatchPairs(statements, accounts) {
     const ids = new Set();
     for (const r of (0, opening_balance_util_1.openingChain)(statements)) {
@@ -37,7 +38,7 @@ async function queueChainRereads(prisma, scope, accountNames) {
                 deletedAt: null,
                 status: client_1.StatementStatus.DONE,
                 chainRereadAt: null,
-                source: { not: 'PLAID' },
+                source: { notIn: statement_source_1.FEED_SOURCES },
             },
             data: { status: client_1.StatementStatus.PENDING, chainRereadAt: new Date() },
         });

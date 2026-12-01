@@ -21,6 +21,7 @@ const scope_1 = require("./scope");
 const statement_problem_util_1 = require("./statement-problem.util");
 const statement_errors_util_1 = require("./statement-errors.util");
 const statement_order_util_1 = require("./statement-order.util");
+const statement_source_1 = require("./statement-source");
 const day = (d) => (d ? d.toISOString().slice(0, 10) : null);
 let StatementErrorsService = StatementErrorsService_1 = class StatementErrorsService {
     prisma;
@@ -40,7 +41,7 @@ let StatementErrorsService = StatementErrorsService_1 = class StatementErrorsSer
             const statements = await this.prisma.bankStatement.findMany({
                 where: {
                     deletedAt: null,
-                    source: { not: 'PLAID' },
+                    source: { notIn: statement_source_1.FEED_SOURCES },
                     status: { in: [client_1.StatementStatus.DONE, client_1.StatementStatus.NEEDS_REVIEW] },
                 },
                 select: { id: true, customerId: true, bookId: true, companyId: true },
@@ -224,7 +225,7 @@ let StatementErrorsService = StatementErrorsService_1 = class StatementErrorsSer
             .flat()
             .map((s) => [s.statementId, s]));
         const nets = new Map([...opening, ...(opening.bridges ?? [])].map((o) => [o.id, o.net]));
-        const checked = rows.filter((r) => r.status === client_1.StatementStatus.DONE && r.source !== 'PLAID');
+        const checked = rows.filter((r) => r.status === client_1.StatementStatus.DONE && !(0, statement_source_1.isFeedSource)(r.source));
         const balances = checked.length
             ? await this.prisma.bankTransaction.findMany({
                 where: {

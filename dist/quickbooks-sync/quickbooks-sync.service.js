@@ -10,7 +10,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 };
 var QuickBooksSyncService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.QuickBooksSyncService = void 0;
+exports.QuickBooksSyncService = exports.QBO_PULLED_HASH = void 0;
 const common_1 = require("@nestjs/common");
 const schedule_1 = require("@nestjs/schedule");
 const chart_of_accounts_1 = require("../bookkeeping/chart-of-accounts");
@@ -32,6 +32,7 @@ const ENTITY_TYPES = ['Vendor', 'Customer', 'Employee'];
 const isEntityType = (t) => !!t && ENTITY_TYPES.includes(t);
 class StopRun extends Error {
 }
+exports.QBO_PULLED_HASH = 'pulled';
 const ROW_SELECT = {
     id: true,
     externalId: true,
@@ -49,6 +50,7 @@ const ROW_SELECT = {
     qboRefs: true,
     statement: {
         select: {
+            source: true,
             plaidAccount: {
                 select: { id: true, kind: true, accountName: true, qboAccountId: true },
             },
@@ -250,10 +252,22 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                     bookId,
                     splitOfId: null,
                     externalId: { not: null },
-                    statement: { source: 'PLAID', status: 'DONE', deletedAt: null },
                     OR: [
-                        { qboId: { not: null } },
-                        { createdAt: { gte: qbo.updateQuickbooks } },
+                        {
+                            statement: { source: 'PLAID', status: 'DONE', deletedAt: null },
+                            OR: [
+                                { qboId: { not: null } },
+                                { createdAt: { gte: qbo.updateQuickbooks } },
+                            ],
+                        },
+                        {
+                            statement: {
+                                source: 'QUICKBOOKS',
+                                status: 'DONE',
+                                deletedAt: null,
+                            },
+                            qboId: { not: null },
+                        },
                     ],
                 },
                 select: ROW_SELECT,
@@ -285,12 +299,21 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                     this.again.add(bookId);
                     break;
                 }
+                if ((0, qbo_refs_util_1.parseQboRefs)(row.qboRefs).locked)
+                    continue;
                 const family = this.familyOf(row, subNames, linked, tax);
                 if (!family)
                     continue;
                 const hash = (0, qbo_mapping_util_1.familyHash)(family);
                 if (row.qboId && row.qboHash === hash)
                     continue;
+                if (row.qboId && row.qboHash === exports.QBO_PULLED_HASH) {
+                    await this.prisma.bankTransaction.update({
+                        where: { id: row.id },
+                        data: { qboHash: hash },
+                    });
+                    continue;
+                }
                 cache ??= await newCache();
                 writes++;
                 await this.push(companyId, scope, row, family, hash, cache);
@@ -310,6 +333,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             where: {
                 bookId,
                 qboId: { not: null },
+                statement: { source: { not: 'QUICKBOOKS' } },
                 OR: [
                     { statement: { deletedAt: { not: null } } },
                     { statement: { status: { not: 'DONE' } } },
@@ -495,7 +519,15 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         return out;
     }
     familyOf(row, subNames = { names: new Map(), own: new Set() }, linked = noLinkedAnswers(), tax = { ruleIds: new Set(), codes: null }) {
-        const account = row.statement.plaidAccount;
+        const bank = (0, qbo_refs_util_1.parseQboRefs)(row.qboRefs).bank;
+        const account = row.statement.plaidAccount
+            ? {
+                id: row.statement.plaidAccount.id,
+                kind: row.statement.plaidAccount.kind,
+            }
+            : bank
+                ? { id: 0, kind: bank.kind }
+                : null;
         const date = row.postingDate ?? row.pendingDate;
         const amount = Number(row.amount);
         if (!account || !date || !row.externalId || !amount)
@@ -848,6 +880,12 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
     }
     async bankAccountId(companyId, scope, row, cache) {
         const account = row.statement.plaidAccount;
+        if (!account) {
+            const bank = (0, qbo_refs_util_1.parseQboRefs)(row.qboRefs).bank;
+            if (!bank)
+                throw new Error('No QuickBooks bank account for this row');
+            return bank.id;
+        }
         if (account.qboAccountId)
             return account.qboAccountId;
         const name = (0, qbo_mapping_util_1.qboText)(account.accountName) || `Bank account ${account.id}`;
@@ -986,8 +1024,11 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             const found = await this.entityById(companyId, ours.qboType, ours.qboId);
             if (found) {
                 entity = { id: ours.qboId, type: ours.qboType };
-                if (found.DisplayName !== name) {
+                if (found.DisplayName !== name &&
+                    (ours.linkedAs === null || ours.linkedAs !== name)) {
                     await this.renameEntity(companyId, entity, name);
+                    if (link)
+                        await this.saveLink(scope, link, entity, name);
                 }
             }
         }
@@ -1006,7 +1047,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             await this.sendProfile(companyId, entity, ours, null).catch((err) => this.logger.warn(`company #${companyId}: profile of "${name}" not sent: ${String(err)}`));
         }
         if (link && (ours?.qboId !== entity.id || ours?.qboType !== entity.type)) {
-            await this.saveLink(scope, link, entity);
+            await this.saveLink(scope, link, entity, name);
         }
         cache.entities.set(name, entity);
         return entity;
@@ -1019,6 +1060,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                     name: true,
                     qboId: true,
                     qboType: true,
+                    qboLinkedAs: true,
                     fields: true,
                     group: true,
                     nameId: true,
@@ -1036,27 +1078,36 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                 name: sub.name,
                 qboId: sub.qboId,
                 qboType: sub.qboType,
+                linkedAs: sub.qboLinkedAs,
                 fields: (0, tax_service_1.parseNameFields)(sub.fields),
                 group: sub.group ?? parent?.group ?? null,
             };
         }
         const row = await this.prisma.ledgerName.findFirst({
             where: { ...(0, scope_1.scopeWhere)(scope), name: link.name },
-            select: { qboId: true, qboType: true, fields: true, group: true },
+            select: {
+                qboId: true,
+                qboType: true,
+                qboLinkedAs: true,
+                fields: true,
+                group: true,
+            },
         });
         return {
             name: link.name,
             qboId: row?.qboId ?? null,
             qboType: row?.qboType ?? null,
+            linkedAs: row?.qboLinkedAs ?? null,
             fields: (0, tax_service_1.parseNameFields)(row?.fields),
             group: row?.group ?? null,
         };
     }
-    async saveLink(scope, link, entity) {
+    async saveLink(scope, link, entity, linkedAs) {
         const group = await (0, qbo_group_lock_1.groupForQboType)(this.prisma, scope, entity.type);
         const data = {
             qboId: entity.id,
             qboType: entity.type,
+            qboLinkedAs: linkedAs,
             ...(group ? { group } : {}),
         };
         if ('subNameId' in link) {
@@ -1125,10 +1176,13 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             current = await this.entityById(companyId, entity.type, entity.id);
             if (!current)
                 return;
-            await this.saveLink(scope, link, entity);
+            await this.saveLink(scope, link, entity, name);
         }
-        if ('subNameId' in link && current.DisplayName !== name) {
+        else if ('subNameId' in link &&
+            current.DisplayName !== name &&
+            (ours.linkedAs === null || ours.linkedAs !== name)) {
             await this.renameEntity(companyId, entity, name);
+            await this.saveLink(scope, link, entity, name);
         }
         await this.sendProfile(companyId, entity, ours, current);
     }

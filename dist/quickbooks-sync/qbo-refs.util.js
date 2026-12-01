@@ -31,6 +31,14 @@ function parseQboRefs(value) {
             if (typeof id === 'string' && id)
                 out.accounts[category] = id;
     }
+    const bank = v.bank;
+    if (bank && typeof bank === 'object' && typeof bank.id === 'string')
+        out.bank = {
+            id: bank.id,
+            kind: bank.kind === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'BANK',
+        };
+    if (v.locked === true)
+        out.locked = true;
     return out;
 }
 const sameName = (a, b) => (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();

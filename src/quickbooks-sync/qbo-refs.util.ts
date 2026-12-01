@@ -21,6 +21,16 @@ export interface QboRowRefs {
   payee: QboPayeeRef | null;
   /** Our category → the QuickBooks account id it was sent to. */
   accounts: Record<string, string>;
+  /**
+   * step11 part 8: a row brought in FROM QuickBooks (no Plaid account) — the QuickBooks bank /
+   * card account it is in.
+   */
+  bank?: { id: string; kind: 'BANK' | 'CREDIT_CARD' };
+  /**
+   * step11 part 8: QuickBooks holds lines we cannot rebuild (items) — the push never writes it,
+   * so an edit here does not wipe them there.
+   */
+  locked?: boolean;
 }
 
 /** Our side of a payee: the row's name and sub-name, and whether it went as "-mix". */
@@ -58,6 +68,13 @@ export function parseQboRefs(value: unknown): QboRowRefs {
     for (const [category, id] of Object.entries(a as Record<string, unknown>))
       if (typeof id === 'string' && id) out.accounts[category] = id;
   }
+  const bank = v.bank as Record<string, unknown> | null | undefined;
+  if (bank && typeof bank === 'object' && typeof bank.id === 'string')
+    out.bank = {
+      id: bank.id,
+      kind: bank.kind === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'BANK',
+    };
+  if (v.locked === true) out.locked = true;
   return out;
 }
 

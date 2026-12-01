@@ -8,6 +8,7 @@ import {
 } from './opening-balance.util';
 import { money } from './statement-problem.util';
 import { scopeWhere, type BookScope } from './scope';
+import { FEED_SOURCES } from './statement-source';
 
 /**
  * step2 (2026-11-11, user's request): when a statement opens at a different balance than
@@ -58,7 +59,7 @@ export async function queueChainRereads(
         deletedAt: null,
         status: StatementStatus.DONE,
         chainRereadAt: null,
-        source: { not: 'PLAID' },
+        source: { notIn: FEED_SOURCES },
       },
       data: { status: StatementStatus.PENDING, chainRereadAt: new Date() },
     });

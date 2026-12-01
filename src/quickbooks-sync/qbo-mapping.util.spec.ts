@@ -584,6 +584,21 @@ describe('step11 part 6 — one account, one vendor, tax codes, memo', () => {
     expect(familyHash(family({ memo: null }))).toBe(familyHash(family()));
   });
 
+  it('step11 part 8: a transaction brought in from QuickBooks keeps its note as it was', () => {
+    const body = qboBody(
+      family({
+        externalId: 'qbo:Purchase:41571',
+        description: 'AGENCE DE MOBIL _F',
+      }),
+      {
+        bankAccountId: '35',
+        entity: null,
+        accountIds: new Map([['Office Expense', '50']]),
+      },
+    );
+    expect(body.PrivateNote).toBe('AGENCE DE MOBIL _F');
+  });
+
   it('reads the group from the payee type, and the type from the group', () => {
     expect(qboGroupOf('Vendor', 'g4')).toBe('SUPPLIER');
     expect(qboGroupOf('Customer', 'g4')).toBe('CUSTOMER');

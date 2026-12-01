@@ -4,6 +4,7 @@ import { TaxService } from '../bookkeeping/tax.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { type QboPayeeLink } from './qbo-mapping.util';
 import { QboSystemClient } from './qbo-system.client';
+export declare const QBO_PULLED_HASH = "pulled";
 export declare class QuickBooksSyncService {
     private readonly prisma;
     private readonly client;

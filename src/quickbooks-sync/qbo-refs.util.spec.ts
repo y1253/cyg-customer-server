@@ -85,4 +85,25 @@ describe('qboRefs', () => {
       rekeyPayee(parseQboRefs({}), { name: 'x', subNameId: null }),
     ).toBeNull();
   });
+
+  it('step11 part 8: keeps the QuickBooks bank of a row brought in from it, and the lock', () => {
+    const refs = parseQboRefs({
+      accounts: {},
+      bank: { id: '12', kind: 'CREDIT_CARD' },
+      locked: true,
+    });
+    expect(refs.bank).toEqual({ id: '12', kind: 'CREDIT_CARD' });
+    expect(refs.locked).toBe(true);
+    expect(parseQboRefs({ bank: { kind: 'BANK' } }).bank).toBeUndefined();
+    // a merge re-key keeps them
+    expect(
+      rekeyPayee(
+        parseQboRefs({
+          payee: { name: 'a', subNameId: 1, id: '5', type: 'Vendor' },
+          bank: { id: '12', kind: 'BANK' },
+        }),
+        { name: 'a', subNameId: 2 },
+      )?.bank,
+    ).toEqual({ id: '12', kind: 'BANK' });
+  });
 });

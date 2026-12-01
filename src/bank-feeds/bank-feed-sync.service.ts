@@ -58,6 +58,7 @@ import {
 import { changeFeed } from '../assistant/change-feed';
 import { explainPlaidError, plaidErrorDetail } from './plaid-error.util';
 import { QuickBooksSyncService } from '../quickbooks-sync/quickbooks-sync.service';
+import { FEED_SOURCES } from '../bookkeeping/statement-source';
 
 /** Plaid error codes that mean the customer must sign in to their bank again (update mode). */
 const LOGIN_CODES = new Set([
@@ -864,7 +865,7 @@ export class BankFeedSyncService {
       where: {
         ...scopeWhere(scope),
         deletedAt: null,
-        source: { not: 'PLAID' },
+        source: { notIn: FEED_SOURCES },
         accountName: account.accountName,
         status: { in: [StatementStatus.DONE, StatementStatus.NEEDS_REVIEW] },
         periodStart: { not: null },

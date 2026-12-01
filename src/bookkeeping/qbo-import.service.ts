@@ -772,7 +772,8 @@ export class QboImportService {
     return done;
   }
 
-  private async categories(
+  /** QuickBooks' accounts → our categories (made when missing). step11 part 8: also the pull's. */
+  async categories(
     scope: BookScope,
     list: ImportPlan['categories'],
     errors: string[],

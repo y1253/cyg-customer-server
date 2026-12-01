@@ -22,6 +22,7 @@ import {
   type StatementErrorView,
 } from './statement-errors.util';
 import { chronological } from './statement-order.util';
+import { isFeedSource, FEED_SOURCES } from './statement-source';
 
 export type { StatementErrorView } from './statement-errors.util';
 
@@ -70,7 +71,7 @@ export class StatementErrorsService implements OnApplicationBootstrap {
       const statements = await this.prisma.bankStatement.findMany({
         where: {
           deletedAt: null,
-          source: { not: 'PLAID' },
+          source: { notIn: FEED_SOURCES },
           status: { in: [StatementStatus.DONE, StatementStatus.NEEDS_REVIEW] },
         },
         select: { id: true, customerId: true, bookId: true, companyId: true },
@@ -282,7 +283,7 @@ export class StatementErrorsService implements OnApplicationBootstrap {
       [...opening, ...(opening.bridges ?? [])].map((o) => [o.id, o.net]),
     );
     const checked = rows.filter(
-      (r) => r.status === StatementStatus.DONE && r.source !== 'PLAID',
+      (r) => r.status === StatementStatus.DONE && !isFeedSource(r.source),
     );
     const balances = checked.length
       ? await this.prisma.bankTransaction.findMany({

@@ -493,8 +493,12 @@ export function qboBody(
   omit: QboBodyOmit = {},
 ): Record<string, unknown> {
   const moneyOut = family.cents < 0;
+  // step11 part 8: a transaction brought in from QuickBooks keeps its note as it was.
+  const text = family.memo?.trim() || family.description;
   const note = qboText(
-    `${family.memo?.trim() || family.description} · bank feed ${family.externalId}`,
+    family.externalId.startsWith('qbo:')
+      ? text
+      : `${text} · bank feed ${family.externalId}`,
     4000,
   );
   // step11 part 6: lines with a tax code QuickBooks has → tax-inclusive, QuickBooks works it out.

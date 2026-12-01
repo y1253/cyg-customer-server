@@ -110,7 +110,7 @@ describe('queueChainRereads', () => {
     expect(where).toMatchObject({
       status: 'DONE',
       chainRereadAt: null,
-      source: { not: 'PLAID' },
+      source: { notIn: ['PLAID', 'QUICKBOOKS'] },
       deletedAt: null,
       bookId: 3,
     });

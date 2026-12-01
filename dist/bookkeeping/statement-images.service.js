@@ -28,6 +28,7 @@ const document_pipeline_1 = require("./pipeline/document-pipeline");
 const ocr_util_1 = require("./pipeline/ocr.util");
 const scope_1 = require("./scope");
 const statement_label_1 = require("./statement-label");
+const statement_source_1 = require("./statement-source");
 exports.STATEMENT_SOURCE = 'STATEMENT';
 let StatementImagesService = StatementImagesService_1 = class StatementImagesService {
     prisma;
@@ -166,7 +167,7 @@ let StatementImagesService = StatementImagesService_1 = class StatementImagesSer
         });
         if (!statement ||
             statement.status !== 'DONE' ||
-            statement.source === 'PLAID' ||
+            (0, statement_source_1.isFeedSource)(statement.source) ||
             !statement.storageKey) {
             return false;
         }

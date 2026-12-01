@@ -8,6 +8,7 @@ exports.needsReviewText = needsReviewText;
 exports.money = money;
 const reconcile_util_1 = require("./reconcile.util");
 const statement_order_util_1 = require("./statement-order.util");
+const statement_source_1 = require("./statement-source");
 exports.PROBLEM_ORDER = [
     'BALANCE',
     'ENDING',
@@ -102,7 +103,7 @@ function chainProblem(s) {
     return null;
 }
 function noOpeningProblem(s) {
-    if (s.source === 'PLAID' || s.startDerived !== 'ZERO')
+    if ((0, statement_source_1.isFeedSource)(s.source) || s.startDerived !== 'ZERO')
         return null;
     if (s.openingBalance !== null || s.closingBalance !== null)
         return null;
@@ -116,7 +117,7 @@ function noOpeningProblem(s) {
 function noBalancesProblem(s) {
     if (noOpeningProblem(s))
         return null;
-    if (s.source !== 'PLAID' && s.verification === 'UNVERIFIED') {
+    if (!(0, statement_source_1.isFeedSource)(s.source) && s.verification === 'UNVERIFIED') {
         const which = s.openingBalance === null && s.closingBalance === null
             ? 'opening or closing balance'
             : s.openingBalance === null
@@ -131,7 +132,7 @@ function noBalancesProblem(s) {
     return null;
 }
 function endingProblem(s) {
-    if (s.source === 'PLAID' || s.net === undefined)
+    if ((0, statement_source_1.isFeedSource)(s.source) || s.net === undefined)
         return null;
     if (s.openingBalance === null || s.closingBalance === null)
         return null;
@@ -158,7 +159,7 @@ function endingProblem(s) {
     };
 }
 function runningProblem(s) {
-    if (s.source === 'PLAID')
+    if ((0, statement_source_1.isFeedSource)(s.source))
         return null;
     if (s.printedEnding === undefined || s.printedEnding === null)
         return null;

@@ -104,7 +104,10 @@ export declare class QboImportService {
     private bookHasName;
     private subNamesOf;
     adoptQboSpellings(scope: BookScope, names: readonly string[], errors: string[]): Promise<number>;
-    private categories;
+    categories(scope: BookScope, list: ImportPlan['categories'], errors: string[]): Promise<{
+        map: Map<string, string>;
+        created: string[];
+    }>;
 }
 export declare function cleanPlan(raw: unknown): ImportPlan;
 export declare function usableFields(fields: readonly NameField[]): NameField[];

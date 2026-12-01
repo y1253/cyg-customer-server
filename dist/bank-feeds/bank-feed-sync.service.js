@@ -40,6 +40,7 @@ const transaction_alert_util_1 = require("./transaction-alert.util");
 const change_feed_1 = require("../assistant/change-feed");
 const plaid_error_util_1 = require("./plaid-error.util");
 const quickbooks_sync_service_1 = require("../quickbooks-sync/quickbooks-sync.service");
+const statement_source_1 = require("../bookkeeping/statement-source");
 const LOGIN_CODES = new Set([
     'ITEM_LOGIN_REQUIRED',
     'PENDING_EXPIRATION',
@@ -647,7 +648,7 @@ let BankFeedSyncService = BankFeedSyncService_1 = class BankFeedSyncService {
             where: {
                 ...(0, scope_1.scopeWhere)(scope),
                 deletedAt: null,
-                source: { not: 'PLAID' },
+                source: { notIn: statement_source_1.FEED_SOURCES },
                 accountName: account.accountName,
                 status: { in: [client_1.StatementStatus.DONE, client_1.StatementStatus.NEEDS_REVIEW] },
                 periodStart: { not: null },

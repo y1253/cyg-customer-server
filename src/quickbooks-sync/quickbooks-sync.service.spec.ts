@@ -209,7 +209,39 @@ describe('QuickBooksSyncService — the payee link', () => {
       DisplayName: 'Walmart - Office',
     });
     expect(create).not.toHaveBeenCalled();
-    expect(subUpdate).not.toHaveBeenCalled();
+    // step11 part 8: the rename is remembered, so it is not renamed again.
+    expect(subUpdate).toHaveBeenCalledWith({
+      where: { id: 9, bookId: 2 },
+      data: {
+        qboId: '40',
+        qboType: 'Vendor',
+        qboLinkedAs: 'Walmart - Office',
+        group: 'SUPPLIER',
+      },
+    });
+  });
+
+  it('step11 part 8: never renames a payee linked under another label of ours', async () => {
+    const { entityFor, update } = setup(
+      {
+        name: 'Agence de mobilite - Auto Expenses',
+        qboId: '47',
+        qboType: 'Vendor',
+        qboLinkedAs: 'Agence de mobilite - Auto Expenses',
+        fields: null,
+      },
+      [{ Id: '47', DisplayName: 'Agence de mobilite durable montreal' }],
+    );
+    const entity = await entityFor(
+      3,
+      scope,
+      'Agence de mobilite - Auto Expenses',
+      true,
+      cache(),
+      { subNameId: 9 },
+    );
+    expect(entity).toEqual({ id: '47', type: 'Vendor' });
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('makes a new vendor with the profile and saves the link', async () => {
@@ -239,7 +271,12 @@ describe('QuickBooksSyncService — the payee link', () => {
     });
     expect(subUpdate).toHaveBeenCalledWith({
       where: { id: 9, bookId: 2 },
-      data: { qboId: '501', qboType: 'Vendor', group: 'SUPPLIER' },
+      data: {
+        qboId: '501',
+        qboType: 'Vendor',
+        qboLinkedAs: 'Walmart - Office',
+        group: 'SUPPLIER',
+      },
     });
   });
 });

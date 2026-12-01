@@ -8,13 +8,14 @@ const opening_balance_util_1 = require("./opening-balance.util");
 const rolling_backfill_util_1 = require("./rolling-backfill.util");
 const statement_continuity_1 = require("./statement-continuity");
 const scope_1 = require("./scope");
+const statement_source_1 = require("./statement-source");
 const asService = (db) => db;
 async function books(db, bookId) {
     const rows = await db.bankStatement.findMany({
         where: {
             deletedAt: null,
             status: client_1.StatementStatus.DONE,
-            source: { not: 'PLAID' },
+            source: { notIn: statement_source_1.FEED_SOURCES },
             ...(bookId ? { bookId } : {}),
         },
         distinct: ['bookId'],
@@ -47,7 +48,7 @@ async function fixBook(db, scope, apply) {
             ...(0, scope_1.scopeWhere)(scope),
             deletedAt: null,
             status: client_1.StatementStatus.DONE,
-            source: { not: 'PLAID' },
+            source: { notIn: statement_source_1.FEED_SOURCES },
         },
         orderBy: { id: 'asc' },
     });
@@ -177,7 +178,7 @@ async function rereadBook(db, scope, apply) {
             id: { in: ids },
             deletedAt: null,
             status: client_1.StatementStatus.DONE,
-            source: { not: 'PLAID' },
+            source: { notIn: statement_source_1.FEED_SOURCES },
         },
         select: { id: true },
         orderBy: { id: 'asc' },
