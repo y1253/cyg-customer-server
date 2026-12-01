@@ -80,6 +80,16 @@ export class NamesQueryService {
     offset: number,
     limit: number,
   ): Promise<NamesPage> {
+    return (await this.pageWithView(scope, query, offset, limit)).page;
+  }
+
+  /** The page and the whole view it was cut from (the internal Rules tab needs both). */
+  async pageWithView(
+    scope: BookScope,
+    query: { filter: string; q?: string },
+    offset: number,
+    limit: number,
+  ): Promise<{ page: NamesPage; view: NamesView }> {
     const { q, view, subs, hits } = await this.load(scope, query.q);
     const list = filterNames(view, subs, { filter: query.filter, q, hits });
     const { items, nextOffset } = pageOfNames(list, offset, limit);
@@ -90,7 +100,7 @@ export class NamesQueryService {
       const h = hits.get(n.name.toLowerCase());
       if (h) matches[n.name.toLowerCase()] = [...h];
     }
-    return {
+    const page: NamesPage = {
       names: items,
       nextOffset,
       total: list.length,
@@ -101,6 +111,7 @@ export class NamesQueryService {
       matches,
       ...(offset === 0 && { head: this.head(view, subs, q, hits) }),
     };
+    return { page, view };
   }
 
   private head(

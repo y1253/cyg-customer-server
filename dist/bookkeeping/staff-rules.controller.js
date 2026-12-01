@@ -26,6 +26,7 @@ const product_memory_service_1 = require("./product-memory.service");
 const merge_names_1 = require("./merge-names");
 const scope_1 = require("./scope");
 const staff_book_guard_1 = require("./staff-book.guard");
+const names_page_dto_1 = require("./dto/names-page.dto");
 const staff_rules_service_1 = require("./staff-rules.service");
 const sub_names_service_1 = require("./sub-names.service");
 const tax_service_1 = require("./tax.service");
@@ -124,6 +125,15 @@ let StaffRulesController = StaffRulesController_1 = class StaffRulesController {
     async setNameAnswer(_companyId, id, staff, dto) {
         await this.columns.setNameAnswer(staff.scope, id, { name: dto.name, subNameId: dto.subNameId }, { value: dto.value ?? null, dropDownId: dto.dropDownId ?? null });
         return this.changed(staff, `set column #${id}'s default for ${dto.name ?? `sub-name #${dto.subNameId}`}`);
+    }
+    namesPage(_companyId, staff, dto) {
+        const { q, offset, limit } = (0, names_page_dto_1.namesPageOf)(dto);
+        return this.rules.namesPage(staff.scope, q, offset, limit);
+    }
+    itemsPage(_companyId, staff, dto) {
+        const { q, offset } = (0, names_page_dto_1.namesPageOf)(dto);
+        const limit = Math.min(Math.max(Number(dto.limit ?? 100), 1), 200);
+        return this.rules.itemsPage(staff.scope, q, offset, limit);
     }
     namesList(_companyId, staff) {
         return (0, merge_names_1.staffNames)(this.tax, this.subNames, staff.scope);
@@ -282,6 +292,24 @@ __decorate([
     __metadata("design:paramtypes", [Number, Number, Object, custom_column_dto_1.CustomNameAnswerDto]),
     __metadata("design:returntype", Promise)
 ], StaffRulesController.prototype, "setNameAnswer", null);
+__decorate([
+    (0, common_1.Get)('names-page'),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, staff_book_guard_1.Staff)()),
+    __param(2, (0, common_1.Query)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Object, names_page_dto_1.NamesPageDto]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "namesPage", null);
+__decorate([
+    (0, common_1.Get)('items-page'),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, staff_book_guard_1.Staff)()),
+    __param(2, (0, common_1.Query)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Object, names_page_dto_1.NamesPageDto]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "itemsPage", null);
 __decorate([
     (0, common_1.Get)('names-list'),
     __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),

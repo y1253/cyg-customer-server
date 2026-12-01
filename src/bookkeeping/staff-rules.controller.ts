@@ -10,6 +10,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -44,7 +45,13 @@ import {
 } from './merge-names';
 import { bookLabel } from './scope';
 import { Staff, StaffBookGuard, type StaffBook } from './staff-book.guard';
-import { StaffRulesService, type StaffRulesView } from './staff-rules.service';
+import { NamesPageDto, namesPageOf } from './dto/names-page.dto';
+import {
+  StaffRulesService,
+  type StaffItemsPage,
+  type StaffNamesPage,
+  type StaffRulesView,
+} from './staff-rules.service';
 import { SubNamesService, type SubNameView } from './sub-names.service';
 import {
   TaxService,
@@ -271,6 +278,32 @@ export class StaffRulesController {
       staff,
       `set column #${id}'s default for ${dto.name ?? `sub-name #${dto.subNameId}`}`,
     );
+  }
+
+  /**
+   * 2026-12-01: the Rules tab's Names list one page at a time (40), searched here — the
+   * customer site's own `names/page`, every group.
+   */
+  @Get('names-page')
+  namesPage(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Staff() staff: StaffBook,
+    @Query() dto: NamesPageDto,
+  ): Promise<StaffNamesPage> {
+    const { q, offset, limit } = namesPageOf(dto);
+    return this.rules.namesPage(staff.scope, q, offset, limit);
+  }
+
+  /** 2026-12-01: the Rules tab's Receipt items one page at a time (100), searched here. */
+  @Get('items-page')
+  itemsPage(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Staff() staff: StaffBook,
+    @Query() dto: NamesPageDto,
+  ): Promise<StaffItemsPage> {
+    const { q, offset } = namesPageOf(dto);
+    const limit = Math.min(Math.max(Number(dto.limit ?? 100), 1), 200);
+    return this.rules.itemsPage(staff.scope, q, offset, limit);
   }
 
   /** step11 part 2 (2026-11-26): every name with its sub-names — the Rules tab's drag list. */

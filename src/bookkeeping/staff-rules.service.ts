@@ -4,7 +4,14 @@ import {
   CustomerAccountsService,
   type AccountView,
 } from './customer-accounts.service';
+import {
+  CustomColumnsService,
+  type CustomColumnView,
+  type CustomNameAnswerView,
+} from './custom-columns.service';
 import { NameMemoryService } from './name-memory.service';
+import { NamesQueryService, type NamesPage } from './names-query.service';
+import { pageOfNames } from './names-query.util';
 import { ProductMemoryService } from './product-memory.service';
 import type { ProductView } from './product-memory.util';
 import {
@@ -14,6 +21,12 @@ import {
   nameKey,
 } from './name-memory.util';
 import { scopeWhere, type BookScope } from './scope';
+import {
+  filterProducts,
+  orphanItemRules,
+  orphanNameRuleIds,
+} from './staff-rules-pages.util';
+import { TaxService, type TaxSettingsView } from './tax.service';
 
 /** One of the customer's name / description rules, as staff see it. */
 export interface StaffNameRuleView {
@@ -50,10 +63,40 @@ export interface StaffRulesView {
   descriptions: StaffNameRuleView[];
   names: StaffNameRuleView[];
   items: StaffItemRuleView[];
-  /** 2026-11-27: every item on the customer's receipts (the Rules tab drags them to merge). */
-  products: ProductView[];
+  /**
+   * 2026-11-27: every item on the customer's receipts. 2026-12-01: no longer sent — the Rules
+   * tab pages them (`itemsPage`).
+   */
+  products?: ProductView[];
   /** What a category may be set to: the chart plus the customer's own. */
   categories: AccountView[];
+}
+
+/**
+ * 2026-12-01: one page of the internal Rules tab's Names list (`NamesQueryService`, the
+ * customer site's own paging). Page 0 also carries what the name editor needs around it.
+ */
+export interface StaffNamesPage extends NamesPage {
+  staffHead?: {
+    tax: TaxSettingsView;
+    columns: CustomColumnView[];
+    nameAnswers: CustomNameAnswerView[];
+    /** Every name of the book, whatever the search. */
+    count: number;
+    /** NAME rules for names the book does not have (no transactions yet). */
+    orphanRuleIds: number[];
+  };
+}
+
+/** 2026-12-01: one page of the Rules tab's Receipt items list. */
+export interface StaffItemsPage {
+  products: ProductView[];
+  nextOffset: number | null;
+  /** Items the search keeps. */
+  total: number;
+  /** Page 0: every item of the book, and the rules of items with no receipt lines. */
+  count?: number;
+  orphanItemRules?: StaffItemRuleView[];
 }
 
 /**
@@ -69,7 +112,73 @@ export class StaffRulesService {
     private readonly accounts: CustomerAccountsService,
     private readonly nameMemory: NameMemoryService,
     private readonly productMemory: ProductMemoryService,
+    private readonly namesQuery: NamesQueryService,
+    private readonly tax: TaxService,
+    private readonly columns: CustomColumnsService,
   ) {}
+
+  async namesPage(
+    scope: BookScope,
+    q: string,
+    offset: number,
+    limit: number,
+  ): Promise<StaffNamesPage> {
+    const { page, view } = await this.namesQuery.pageWithView(
+      scope,
+      { filter: 'ALL', q },
+      offset,
+      limit,
+    );
+    if (offset !== 0) return page;
+    const [tax, columns, rules] = await Promise.all([
+      this.tax.settings(scope),
+      this.columns.view(scope),
+      this.prisma.customerNameRule.findMany({
+        where: { ...scopeWhere(scope), matchType: 'NAME' },
+        select: { id: true, matchKey: true, name: true },
+      }),
+    ]);
+    return {
+      ...page,
+      staffHead: {
+        tax,
+        columns: columns.columns,
+        nameAnswers: columns.nameAnswers,
+        count: view.names.length,
+        orphanRuleIds: orphanNameRuleIds(rules, view.names),
+      },
+    };
+  }
+
+  async itemsPage(
+    scope: BookScope,
+    q: string,
+    offset: number,
+    limit: number,
+  ): Promise<StaffItemsPage> {
+    const all = await this.productMemory.products(scope);
+    const list = filterProducts(all, q);
+    const { items, nextOffset } = pageOfNames(list, offset, limit);
+    if (offset !== 0)
+      return { products: items, nextOffset, total: list.length };
+    const rules = await this.prisma.customerItemRule.findMany({
+      where: scopeWhere(scope),
+      orderBy: { updatedAt: 'desc' },
+    });
+    return {
+      products: items,
+      nextOffset,
+      total: list.length,
+      count: all.length,
+      orphanItemRules: orphanItemRules(rules, all, q).map((i) => ({
+        id: i.id,
+        itemKey: i.itemKey,
+        category: i.category,
+        name: i.name,
+        updatedAt: i.updatedAt.toISOString(),
+      })),
+    };
+  }
 
   async view(scope: BookScope): Promise<StaffRulesView> {
     const [rules, items, rows, categories] = await Promise.all([
@@ -149,7 +258,6 @@ export class StaffRulesService {
         name: i.name,
         updatedAt: i.updatedAt.toISOString(),
       })),
-      products: await this.productMemory.products(scope),
       categories,
     };
   }

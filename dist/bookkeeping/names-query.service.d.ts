@@ -28,6 +28,13 @@ export declare class NamesQueryService {
         filter: string;
         q?: string;
     }, offset: number, limit: number): Promise<NamesPage>;
+    pageWithView(scope: BookScope, query: {
+        filter: string;
+        q?: string;
+    }, offset: number, limit: number): Promise<{
+        page: NamesPage;
+        view: NamesView;
+    }>;
     private head;
     unrecognized(scope: BookScope, rawQ?: string): Promise<UnrecognizedView[]>;
 }

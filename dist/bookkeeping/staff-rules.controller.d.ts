@@ -8,7 +8,8 @@ import { NameMemoryService } from './name-memory.service';
 import { ProductMemoryService } from './product-memory.service';
 import { type StaffNameView } from './merge-names';
 import { type StaffBook } from './staff-book.guard';
-import { StaffRulesService, type StaffRulesView } from './staff-rules.service';
+import { NamesPageDto } from './dto/names-page.dto';
+import { StaffRulesService, type StaffItemsPage, type StaffNamesPage, type StaffRulesView } from './staff-rules.service';
 import { SubNamesService, type SubNameView } from './sub-names.service';
 import { TaxService, type NamesView, type TaxSettingsView } from './tax.service';
 export interface StaffNamesFull {
@@ -43,6 +44,8 @@ export declare class StaffRulesController {
     setSubNameCategory(_companyId: number, id: number, staff: StaffBook, dto: SetSubNameCategoryDto): Promise<StaffNamesFull>;
     removeSubName(_companyId: number, id: number, staff: StaffBook): Promise<StaffNamesFull>;
     setNameAnswer(_companyId: number, id: number, staff: StaffBook, dto: CustomNameAnswerDto): Promise<StaffNamesFull>;
+    namesPage(_companyId: number, staff: StaffBook, dto: NamesPageDto): Promise<StaffNamesPage>;
+    itemsPage(_companyId: number, staff: StaffBook, dto: NamesPageDto): Promise<StaffItemsPage>;
     namesList(_companyId: number, staff: StaffBook): Promise<StaffNameView[]>;
     mergeNames(_companyId: number, staff: StaffBook, dto: MergeNamesDto): Promise<StaffNameView[]>;
     view(_companyId: number, staff: StaffBook): Promise<StaffRulesView>;

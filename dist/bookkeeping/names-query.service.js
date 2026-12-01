@@ -38,6 +38,9 @@ let NamesQueryService = class NamesQueryService {
         return { q, view, subs: (0, names_query_util_1.subsByParent)(subs), hits };
     }
     async page(scope, query, offset, limit) {
+        return (await this.pageWithView(scope, query, offset, limit)).page;
+    }
+    async pageWithView(scope, query, offset, limit) {
         const { q, view, subs, hits } = await this.load(scope, query.q);
         const list = (0, names_query_util_1.filterNames)(view, subs, { filter: query.filter, q, hits });
         const { items, nextOffset } = (0, names_query_util_1.pageOfNames)(list, offset, limit);
@@ -49,7 +52,7 @@ let NamesQueryService = class NamesQueryService {
             if (h)
                 matches[n.name.toLowerCase()] = [...h];
         }
-        return {
+        const page = {
             names: items,
             nextOffset,
             total: list.length,
@@ -60,6 +63,7 @@ let NamesQueryService = class NamesQueryService {
             matches,
             ...(offset === 0 && { head: this.head(view, subs, q, hits) }),
         };
+        return { page, view };
     }
     head(view, subs, q, hits) {
         const unclarified = view.names.find((n) => n.unclarified) ?? null;
