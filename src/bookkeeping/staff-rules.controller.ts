@@ -21,9 +21,17 @@ import {
   type CustomColumnView,
   type CustomNameAnswerView,
 } from './custom-columns.service';
-import { CustomNameAnswerDto } from './dto/custom-column.dto';
 import {
+  AddColumnOptionDto,
+  CustomNameAnswerDto,
+} from './dto/custom-column.dto';
+import {
+  CreateAccountDto,
+  CreateAgencyDto,
   NameGroupDto,
+  SplitGroupDto,
+  UpdateAgencyDto,
+  UpdateSplitGroupDto,
   SetNameAgenciesDto,
   SetNameFieldsDto,
   SetNameGroupDto,
@@ -424,6 +432,115 @@ export class StaffRulesController {
     await this.productMemory.resetRule(staff.scope, dto.itemKey);
     this.log(staff, `removed item rule "${dto.itemKey}"`);
     return this.rules.view(staff.scope);
+  }
+
+  // ── step8 (2026-12-02): new categories / class options, split rules and groups ──
+
+  /**
+   * A category of the customer's own (Income / Expense / Asset / Liability / Equity), made in
+   * QuickBooks too while the push is on. Answers the account, whether QuickBooks has it now.
+   */
+  @Post('accounts')
+  @HttpCode(200)
+  async createAccount(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Staff() staff: StaffBook,
+    @Body() dto: CreateAccountDto,
+  ): Promise<{ name: string; type: string; inQuickBooks: boolean }> {
+    const account = await this.accounts.create(staff.scope, dto);
+    const inQuickBooks = await this.qbo.ensureAccount(
+      staff.scope,
+      account.name,
+      account.type,
+    );
+    this.log(staff, `made the ${account.type} category "${account.name}"`);
+    return { name: account.name, type: account.type, inQuickBooks };
+  }
+
+  /** One more option of a dropdown column — a class is made in QuickBooks too. */
+  @Post('custom-columns/:columnId/options')
+  @HttpCode(200)
+  async addColumnOption(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Param('columnId', ParseIntPipe) columnId: number,
+    @Staff() staff: StaffBook,
+    @Body() dto: AddColumnOptionDto,
+  ): Promise<{ id: number; label: string; inQuickBooks: boolean }> {
+    const option = await this.columns.addOption(staff.scope, columnId, dto.label);
+    const inQuickBooks =
+      option.qboKind === 'CLASS'
+        ? await this.qbo.ensureClass(staff.scope, option.label)
+        : false;
+    this.log(staff, `added option "${option.label}" to column #${columnId}`);
+    return { id: option.id, label: option.label, inQuickBooks };
+  }
+
+  /** A split rule (the customer site's "New split rule"). Answers its id with the view. */
+  @Post('agencies')
+  @HttpCode(200)
+  async createAgency(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Staff() staff: StaffBook,
+    @Body() dto: CreateAgencyDto,
+  ): Promise<StaffNamesFull & { createdId: number }> {
+    const made = await this.tax.createAgency(staff.scope, dto);
+    const full = await this.changed(staff, `made the split rule "${made.name}"`);
+    return { ...full, createdId: made.id };
+  }
+
+  @Patch('agencies/:id')
+  async updateAgency(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Staff() staff: StaffBook,
+    @Body() dto: UpdateAgencyDto,
+  ): Promise<StaffNamesFull> {
+    await this.tax.updateAgency(staff.scope, id, dto);
+    return this.changed(staff, `changed split rule #${id}`);
+  }
+
+  @Delete('agencies/:id')
+  async removeAgency(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Staff() staff: StaffBook,
+  ): Promise<StaffNamesFull> {
+    await this.tax.removeAgency(staff.scope, id);
+    return this.changed(staff, `removed split rule #${id}`);
+  }
+
+  /** A split group (rules that cut the same amount together). Answers its id with the view. */
+  @Post('split-groups')
+  @HttpCode(200)
+  async createSplitGroup(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Staff() staff: StaffBook,
+    @Body() dto: SplitGroupDto,
+  ): Promise<StaffNamesFull & { createdId: number }> {
+    const made = await this.tax.createGroup(staff.scope, dto);
+    const full = await this.changed(staff, `made the split group "${made.name}"`);
+    return { ...full, createdId: made.id };
+  }
+
+  @Patch('split-groups/:id')
+  async updateSplitGroup(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Staff() staff: StaffBook,
+    @Body() dto: UpdateSplitGroupDto,
+  ): Promise<StaffNamesFull> {
+    await this.tax.updateGroup(staff.scope, id, dto);
+    return this.changed(staff, `changed split group #${id}`);
+  }
+
+  @Delete('split-groups/:id')
+  async removeSplitGroup(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Staff() staff: StaffBook,
+  ): Promise<StaffNamesFull> {
+    await this.tax.removeGroup(staff.scope, id);
+    return this.changed(staff, `removed split group #${id}`);
   }
 
   private log(staff: StaffBook, what: string): void {

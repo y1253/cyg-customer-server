@@ -24,3 +24,6 @@ export declare class CustomNameAnswerDto extends CustomAnswerDto {
 export declare class CustomColumnOrderDto {
     ids: number[];
 }
+export declare class AddColumnOptionDto {
+    label: string;
+}

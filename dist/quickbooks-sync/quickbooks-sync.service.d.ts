@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { type BookScope } from '../bookkeeping/scope';
 import { TaxService } from '../bookkeeping/tax.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { type QboPayeeLink } from './qbo-mapping.util';
+import { qboAccountType, type QboPayeeLink } from './qbo-mapping.util';
 import { QboSystemClient } from './qbo-system.client';
 export declare const QBO_PULLED_HASH = "pulled";
 export declare class QuickBooksSyncService {
@@ -27,6 +27,11 @@ export declare class QuickBooksSyncService {
     private runBook;
     private removeOrphans;
     private subNamesOf;
+    ensureAccount(scope: BookScope, name: string, type: Parameters<typeof qboAccountType>[1]): Promise<boolean>;
+    ensureClass(scope: BookScope, name: string): Promise<boolean>;
+    private ensureNow;
+    relinkNames(scope: BookScope): Promise<number>;
+    private qboPayees;
     private syncLinkedGroups;
     private taxCodes;
     private linkedAnswers;

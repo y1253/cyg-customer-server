@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { PrismaService } from '../prisma/prisma.service';
-import { qboPushState } from '../quickbooks-sync/qbo-push-state';
+import { qboConnected } from '../quickbooks-sync/qbo-push-state';
 import { qboGroupOf } from '../quickbooks-sync/qbo-mapping.util';
 import { scopeWhere, type BookScope } from './scope';
 
@@ -38,7 +38,7 @@ export async function groupForQboType(
 
 /**
  * The QuickBooks type that fixes a name's / sub-name's group, or null = editable. Fixed while
- * the company's push is on (a needed reconnect too) and the name — or for a sub-name, itself,
+ * the company has QuickBooks connected (step8: push on or off) and the name — or for a sub-name, itself,
  * else its parent — is linked to a QuickBooks payee.
  */
 export async function qboGroupLock(
@@ -46,7 +46,7 @@ export async function qboGroupLock(
   scope: BookScope,
   target: { name: string } | { subNameId: number },
 ): Promise<string | null> {
-  if ((await qboPushState(prisma, scope.companyId)) === 'OFF') return null;
+  if (!(await qboConnected(prisma, scope.companyId))) return null;
   if ('subNameId' in target) {
     const sub = await prisma.subName.findFirst({
       where: { id: target.subNameId, bookId: scope.bookId },

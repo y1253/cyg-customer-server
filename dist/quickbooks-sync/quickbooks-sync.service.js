@@ -22,6 +22,7 @@ const qbo_group_lock_1 = require("../bookkeeping/qbo-group-lock");
 const qbo_mapping_util_1 = require("./qbo-mapping.util");
 const qbo_bank_match_util_1 = require("./qbo-bank-match.util");
 const qbo_push_state_1 = require("./qbo-push-state");
+const qbo_relink_util_1 = require("./qbo-relink.util");
 const qbo_refs_util_1 = require("./qbo-refs.util");
 const qbo_system_client_1 = require("./qbo-system.client");
 const MAX_PER_RUN = 150;
@@ -386,10 +387,134 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             own: (0, qbo_mapping_util_1.ownPayeeSubNames)(found),
         };
     }
+    async ensureAccount(scope, name, type) {
+        return this.ensureNow(scope, `category "${name}"`, async (cache) => {
+            await this.accountId(scope.companyId, (0, qbo_mapping_util_1.qboCategoryName)(name, type !== 'INCOME'), type, cache, type !== 'INCOME');
+        });
+    }
+    async ensureClass(scope, name) {
+        return this.ensureNow(scope, `class "${name}"`, async (cache) => {
+            if (!(await this.classId(scope.companyId, name, cache)))
+                throw new Error('QuickBooks did not take it');
+        });
+    }
+    async ensureNow(scope, what, run) {
+        if (!scope.companyId)
+            return false;
+        if ((await (0, qbo_push_state_1.qboPushState)(this.prisma, scope.companyId)) !== 'ON')
+            return false;
+        try {
+            await run({
+                accounts: new Map(),
+                entities: new Map(),
+                types: await this.tax.typeContext(scope),
+                classes: new Map(),
+                locations: new Map(),
+                customers: new Map(),
+            });
+            this.logger.log(`book #${scope.bookId}: ${what} is in QuickBooks`);
+            return true;
+        }
+        catch (err) {
+            this.logger.warn(`book #${scope.bookId}: ${what} not made in QuickBooks: ${err instanceof Error ? err.message : String(err)}`);
+            return false;
+        }
+    }
+    async relinkNames(scope) {
+        if (!scope.companyId)
+            return 0;
+        try {
+            const payees = await this.qboPayees(scope.companyId);
+            if (!payees.length)
+                return 0;
+            const [names, subs] = await Promise.all([
+                this.prisma.ledgerName.findMany({
+                    where: { bookId: scope.bookId },
+                    select: { id: true, name: true, qboId: true, qboType: true },
+                }),
+                this.prisma.subName.findMany({
+                    where: { bookId: scope.bookId, splitKey: '' },
+                    select: { id: true, name: true, qboId: true, qboType: true },
+                }),
+            ]);
+            const known = new Set(names.map((n) => (0, qbo_relink_util_1.relinkKey)(n.name)));
+            const rowNames = await this.prisma.bankTransaction.findMany({
+                where: { bookId: scope.bookId, name: { not: null }, splitOfId: null },
+                distinct: ['name'],
+                select: { name: true },
+            });
+            const extra = rowNames
+                .map((r) => r.name)
+                .filter((n) => !known.has((0, qbo_relink_util_1.relinkKey)(n)));
+            const nameChanges = (0, qbo_relink_util_1.relinkPlan)([
+                ...names,
+                ...extra.map((name, i) => ({
+                    id: -1 - i,
+                    name,
+                    qboId: null,
+                    qboType: null,
+                })),
+            ], payees);
+            const subChanges = (0, qbo_relink_util_1.relinkPlan)(subs, payees);
+            for (const c of nameChanges) {
+                const group = await (0, qbo_group_lock_1.groupForQboType)(this.prisma, scope, c.qboType);
+                const data = {
+                    qboId: c.qboId,
+                    qboType: c.qboType,
+                    qboLinkedAs: c.linkedAs,
+                    ...(group ? { group } : {}),
+                };
+                const id = c.id > 0
+                    ? c.id
+                    : await (0, sub_name_parents_1.ledgerNameId)(this.prisma, scope, extra[-1 - c.id]);
+                await this.prisma.ledgerName.update({ where: { id }, data });
+            }
+            for (const c of subChanges) {
+                const group = await (0, qbo_group_lock_1.groupForQboType)(this.prisma, scope, c.qboType);
+                await this.prisma.subName.update({
+                    where: { id: c.id },
+                    data: {
+                        qboId: c.qboId,
+                        qboType: c.qboType,
+                        qboLinkedAs: c.linkedAs,
+                        ...(group ? { group } : {}),
+                    },
+                });
+            }
+            const changed = nameChanges.length + subChanges.length;
+            if (changed)
+                this.logger.log(`book #${scope.bookId}: linked ${nameChanges.length} name(s) and ${subChanges.length} sub-name(s) to their QuickBooks payee`);
+            return changed;
+        }
+        catch (err) {
+            this.logger.warn(`book #${scope.bookId}: QuickBooks names not linked: ${String(err)}`);
+            return 0;
+        }
+    }
+    async qboPayees(companyId) {
+        const out = [];
+        for (const type of ['Vendor', 'Customer', 'Employee']) {
+            for (let page = 0; page < 5; page++) {
+                const res = await this.client.query(companyId, `select * from ${type} STARTPOSITION ${page * MATCH_PAGE + 1} MAXRESULTS ${MATCH_PAGE}`);
+                const list = res[type] ?? [];
+                for (const e of list) {
+                    if (typeof e.Id !== 'string' || e.Active === false)
+                        continue;
+                    if (typeof e.DisplayName !== 'string')
+                        continue;
+                    out.push({ id: e.Id, type, name: e.DisplayName });
+                }
+                if (list.length < MATCH_PAGE)
+                    break;
+            }
+        }
+        return out;
+    }
     async syncLinkedGroups(scope) {
         if (this.groupsSynced.has(scope.bookId))
             return;
         this.groupsSynced.add(scope.bookId);
+        await this.relinkNames(scope);
         try {
             const [names, subs] = await Promise.all([
                 this.prisma.ledgerName.findMany({

@@ -2,8 +2,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { QuickBooksSyncService } from '../quickbooks-sync/quickbooks-sync.service';
 import { CustomerAccountsService } from './customer-accounts.service';
 import { CustomColumnsService, type CustomColumnView, type CustomNameAnswerView } from './custom-columns.service';
-import { CustomNameAnswerDto } from './dto/custom-column.dto';
-import { NameGroupDto, SetNameAgenciesDto, SetNameFieldsDto, SetNameGroupDto, SetSubNameCategoryDto, SubNameSettingsDto, MergeNamesDto, ResetNameRuleDto, ResetProductRuleDto, SaveNameRuleDto, MergeProductsDto, SaveProductRuleDto } from './dto/agency.dto';
+import { AddColumnOptionDto, CustomNameAnswerDto } from './dto/custom-column.dto';
+import { CreateAccountDto, CreateAgencyDto, NameGroupDto, SplitGroupDto, UpdateAgencyDto, UpdateSplitGroupDto, SetNameAgenciesDto, SetNameFieldsDto, SetNameGroupDto, SetSubNameCategoryDto, SubNameSettingsDto, MergeNamesDto, ResetNameRuleDto, ResetProductRuleDto, SaveNameRuleDto, MergeProductsDto, SaveProductRuleDto } from './dto/agency.dto';
 import { NameMemoryService } from './name-memory.service';
 import { ProductMemoryService } from './product-memory.service';
 import { type StaffNameView } from './merge-names';
@@ -54,5 +54,25 @@ export declare class StaffRulesController {
     saveItemRule(_companyId: number, staff: StaffBook, dto: SaveProductRuleDto): Promise<StaffRulesView>;
     mergeItems(_companyId: number, staff: StaffBook, dto: MergeProductsDto): Promise<StaffRulesView>;
     resetItemRule(_companyId: number, staff: StaffBook, dto: ResetProductRuleDto): Promise<StaffRulesView>;
+    createAccount(_companyId: number, staff: StaffBook, dto: CreateAccountDto): Promise<{
+        name: string;
+        type: string;
+        inQuickBooks: boolean;
+    }>;
+    addColumnOption(_companyId: number, columnId: number, staff: StaffBook, dto: AddColumnOptionDto): Promise<{
+        id: number;
+        label: string;
+        inQuickBooks: boolean;
+    }>;
+    createAgency(_companyId: number, staff: StaffBook, dto: CreateAgencyDto): Promise<StaffNamesFull & {
+        createdId: number;
+    }>;
+    updateAgency(_companyId: number, id: number, staff: StaffBook, dto: UpdateAgencyDto): Promise<StaffNamesFull>;
+    removeAgency(_companyId: number, id: number, staff: StaffBook): Promise<StaffNamesFull>;
+    createSplitGroup(_companyId: number, staff: StaffBook, dto: SplitGroupDto): Promise<StaffNamesFull & {
+        createdId: number;
+    }>;
+    updateSplitGroup(_companyId: number, id: number, staff: StaffBook, dto: UpdateSplitGroupDto): Promise<StaffNamesFull>;
+    removeSplitGroup(_companyId: number, id: number, staff: StaffBook): Promise<StaffNamesFull>;
     private log;
 }

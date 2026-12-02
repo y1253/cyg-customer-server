@@ -244,6 +244,8 @@ export class QboPullService {
       });
     }
 
+    // step8: every name follows the QuickBooks payee of exactly its name (group too).
+    await this.qbo.relinkNames(scope);
     await this.names.syncProvenance(scope);
     this.qbo.syncSoon(scope.bookId);
     this.logger.log(

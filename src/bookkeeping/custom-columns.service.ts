@@ -659,6 +659,46 @@ export class CustomColumnsService {
    * it filled.
    */
   /**
+   * step8 (2026-12-02): one more option of a DROPDOWN column (the internal Rules tab's "New
+   * class…"). The same label (any case) answers the one there; nothing is removed. Answers the
+   * option and the column's QuickBooks link, so a class can be made there too.
+   */
+  async addOption(
+    scope: BookScope,
+    columnId: number,
+    rawLabel: string,
+  ): Promise<{ id: number; label: string; qboKind: string | null }> {
+    const label = rawLabel.trim().replace(/\s+/g, ' ').slice(0, 120);
+    if (!label) throw new BadRequestException('Type the new option');
+    const column = await this.prisma.customColumn.findFirst({
+      where: { ...scopeWhere(scope), id: columnId, deletedAt: null },
+      include: { options: { where: { deletedAt: null } } },
+    });
+    if (!column) throw new NotFoundException('Column not found');
+    if (column.type !== 'DROPDOWN')
+      throw new BadRequestException('Only a dropdown column has options');
+    const same = column.options.find(
+      (o) => o.label.toLowerCase() === label.toLowerCase(),
+    );
+    if (same) return { id: same.id, label: same.label, qboKind: column.qboKind };
+    if (column.options.length >= MAX_OPTIONS)
+      throw new BadRequestException(
+        `A column has at most ${MAX_OPTIONS} options`,
+      );
+    const made = await this.prisma.customColumnDropDown.create({
+      data: {
+        customColumnId: column.id,
+        label,
+        sortOrder: column.options.reduce(
+          (n, o) => Math.max(n, o.sortOrder + 1),
+          0,
+        ),
+      },
+    });
+    return { id: made.id, label: made.label, qboKind: column.qboKind };
+  }
+
+  /**
    * step11 part 3 (2026-11-26): the book's column linked to a QuickBooks class (`CLASS`) or
    * custom field (`FIELD` + its DefinitionId) — found by the link, else made (DROPDOWN for a
    * class, TEXT for a field; the name gets " (QuickBooks)" when it is taken). Missing dropdown

@@ -186,6 +186,46 @@ let StaffRulesController = StaffRulesController_1 = class StaffRulesController {
         this.log(staff, `removed item rule "${dto.itemKey}"`);
         return this.rules.view(staff.scope);
     }
+    async createAccount(_companyId, staff, dto) {
+        const account = await this.accounts.create(staff.scope, dto);
+        const inQuickBooks = await this.qbo.ensureAccount(staff.scope, account.name, account.type);
+        this.log(staff, `made the ${account.type} category "${account.name}"`);
+        return { name: account.name, type: account.type, inQuickBooks };
+    }
+    async addColumnOption(_companyId, columnId, staff, dto) {
+        const option = await this.columns.addOption(staff.scope, columnId, dto.label);
+        const inQuickBooks = option.qboKind === 'CLASS'
+            ? await this.qbo.ensureClass(staff.scope, option.label)
+            : false;
+        this.log(staff, `added option "${option.label}" to column #${columnId}`);
+        return { id: option.id, label: option.label, inQuickBooks };
+    }
+    async createAgency(_companyId, staff, dto) {
+        const made = await this.tax.createAgency(staff.scope, dto);
+        const full = await this.changed(staff, `made the split rule "${made.name}"`);
+        return { ...full, createdId: made.id };
+    }
+    async updateAgency(_companyId, id, staff, dto) {
+        await this.tax.updateAgency(staff.scope, id, dto);
+        return this.changed(staff, `changed split rule #${id}`);
+    }
+    async removeAgency(_companyId, id, staff) {
+        await this.tax.removeAgency(staff.scope, id);
+        return this.changed(staff, `removed split rule #${id}`);
+    }
+    async createSplitGroup(_companyId, staff, dto) {
+        const made = await this.tax.createGroup(staff.scope, dto);
+        const full = await this.changed(staff, `made the split group "${made.name}"`);
+        return { ...full, createdId: made.id };
+    }
+    async updateSplitGroup(_companyId, id, staff, dto) {
+        await this.tax.updateGroup(staff.scope, id, dto);
+        return this.changed(staff, `changed split group #${id}`);
+    }
+    async removeSplitGroup(_companyId, id, staff) {
+        await this.tax.removeGroup(staff.scope, id);
+        return this.changed(staff, `removed split group #${id}`);
+    }
     log(staff, what) {
         this.logger.log(`staff user #${staff.staffUserId} ${what} for ${(0, scope_1.bookLabel)(staff.scope)}`);
     }
@@ -382,6 +422,85 @@ __decorate([
     __metadata("design:paramtypes", [Number, Object, agency_dto_1.ResetProductRuleDto]),
     __metadata("design:returntype", Promise)
 ], StaffRulesController.prototype, "resetItemRule", null);
+__decorate([
+    (0, common_1.Post)('accounts'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, staff_book_guard_1.Staff)()),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Object, agency_dto_1.CreateAccountDto]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "createAccount", null);
+__decorate([
+    (0, common_1.Post)('custom-columns/:columnId/options'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Param)('columnId', common_1.ParseIntPipe)),
+    __param(2, (0, staff_book_guard_1.Staff)()),
+    __param(3, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Number, Object, custom_column_dto_1.AddColumnOptionDto]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "addColumnOption", null);
+__decorate([
+    (0, common_1.Post)('agencies'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, staff_book_guard_1.Staff)()),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Object, agency_dto_1.CreateAgencyDto]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "createAgency", null);
+__decorate([
+    (0, common_1.Patch)('agencies/:id'),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, staff_book_guard_1.Staff)()),
+    __param(3, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Number, Object, agency_dto_1.UpdateAgencyDto]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "updateAgency", null);
+__decorate([
+    (0, common_1.Delete)('agencies/:id'),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, staff_book_guard_1.Staff)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Number, Object]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "removeAgency", null);
+__decorate([
+    (0, common_1.Post)('split-groups'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, staff_book_guard_1.Staff)()),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Object, agency_dto_1.SplitGroupDto]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "createSplitGroup", null);
+__decorate([
+    (0, common_1.Patch)('split-groups/:id'),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, staff_book_guard_1.Staff)()),
+    __param(3, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Number, Object, agency_dto_1.UpdateSplitGroupDto]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "updateSplitGroup", null);
+__decorate([
+    (0, common_1.Delete)('split-groups/:id'),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, staff_book_guard_1.Staff)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Number, Object]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "removeSplitGroup", null);
 exports.StaffRulesController = StaffRulesController = StaffRulesController_1 = __decorate([
     (0, common_1.Controller)('staff/books/:companyId/rules'),
     (0, common_1.UseGuards)(staff_book_guard_1.StaffBookGuard),

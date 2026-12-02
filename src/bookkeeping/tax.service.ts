@@ -11,7 +11,7 @@ import {
 } from '@prisma/client';
 import { toE164 } from '../customer-auth/phone-number.util';
 import { PrismaService } from '../prisma/prisma.service';
-import { qboPushState } from '../quickbooks-sync/qbo-push-state';
+import { qboConnected } from '../quickbooks-sync/qbo-push-state';
 import { refuseQboGroupChange } from './qbo-group-lock';
 import {
   ACCOUNT_NAMES,
@@ -819,7 +819,7 @@ export class TaxService {
     const qboTypeOf = new Map(
       placed.filter((l) => l.qboType).map((l) => [nameKey(l.name), l.qboType!]),
     );
-    const pushOn = (await qboPushState(this.prisma, scope.companyId)) !== 'OFF';
+    const connected = await qboConnected(this.prisma, scope.companyId);
     // step9 (2026-11-17): a description rule saved from a split names its sub-name.
     const ruleSubIds = rules.flatMap((r) => (r.subNameId ? [r.subNameId] : []));
     const ruleSubs = ruleSubIds.length
@@ -1006,7 +1006,7 @@ export class TaxService {
           exceptionOf: exceptionOf.get(key) ?? [],
           group: groupOf.get(key) ?? typeOfCategory(category, ctx),
           qboType: qboTypeOf.get(key) ?? null,
-          groupLocked: pushOn && !!qboTypeOf.get(key),
+          groupLocked: connected && !!qboTypeOf.get(key),
           ruleKey: rule?.matchType === 'NAME' ? rule.matchKey : key,
           rule,
         };
@@ -1131,7 +1131,7 @@ export class TaxService {
         exceptionOf: [],
         group: groupOf.get(key) ?? typeOfCategory(UNCATEGORIZED, ctx),
         qboType: qboTypeOf.get(key) ?? null,
-        groupLocked: pushOn && !!qboTypeOf.get(key),
+        groupLocked: connected && !!qboTypeOf.get(key),
         ruleKey: key,
         rule: null,
       });

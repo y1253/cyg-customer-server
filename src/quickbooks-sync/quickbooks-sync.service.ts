@@ -41,6 +41,7 @@ import {
   type QboBankAccount,
 } from './qbo-bank-match.util';
 import { qboPushState } from './qbo-push-state';
+import { relinkKey, relinkPlan, type QboPayee } from './qbo-relink.util';
 import {
   parseQboRefs,
   reusableAccount,
@@ -582,12 +583,175 @@ export class QuickBooksSyncService {
   }
 
   /**
+   * step8 (2026-12-02): a category staff just made is made in QuickBooks too (found there by
+   * name first, never twice), with its type's AccountType. Only while the push is on — off,
+   * the first row pushed under it makes it, as before. Never throws.
+   */
+  async ensureAccount(
+    scope: BookScope,
+    name: string,
+    type: Parameters<typeof qboAccountType>[1],
+  ): Promise<boolean> {
+    return this.ensureNow(scope, `category "${name}"`, async (cache) => {
+      await this.accountId(
+        scope.companyId!,
+        qboCategoryName(name, type !== 'INCOME'),
+        type,
+        cache,
+        type !== 'INCOME',
+      );
+    });
+  }
+
+  /** step8: a class staff just added is made in QuickBooks too (found first). Never throws. */
+  async ensureClass(scope: BookScope, name: string): Promise<boolean> {
+    return this.ensureNow(scope, `class "${name}"`, async (cache) => {
+      if (!(await this.classId(scope.companyId!, name, cache)))
+        throw new Error('QuickBooks did not take it');
+    });
+  }
+
+  private async ensureNow(
+    scope: BookScope,
+    what: string,
+    run: (cache: RunCache) => Promise<void>,
+  ): Promise<boolean> {
+    if (!scope.companyId) return false;
+    if ((await qboPushState(this.prisma, scope.companyId)) !== 'ON')
+      return false;
+    try {
+      await run({
+        accounts: new Map(),
+        entities: new Map(),
+        types: await this.tax.typeContext(scope),
+        classes: new Map(),
+        locations: new Map(),
+        customers: new Map(),
+      });
+      this.logger.log(`book #${scope.bookId}: ${what} is in QuickBooks`);
+      return true;
+    } catch (err) {
+      this.logger.warn(
+        `book #${scope.bookId}: ${what} not made in QuickBooks: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  }
+
+  /**
+   * step8 (2026-12-02): every name / sub-name of the book takes the QuickBooks payee of EXACTLY
+   * its name (`relinkPlan`) — a wrong link (a Vendor made for a QuickBooks Customer) is
+   * corrected — and its group follows that payee's type. Runs once per book and process with
+   * the push, after the import and after "Sync from QuickBooks". Reads only (a connected file
+   * is enough, the push may be off); never throws.
+   */
+  async relinkNames(scope: BookScope): Promise<number> {
+    if (!scope.companyId) return 0;
+    try {
+      const payees = await this.qboPayees(scope.companyId);
+      if (!payees.length) return 0;
+      const [names, subs] = await Promise.all([
+        this.prisma.ledgerName.findMany({
+          where: { bookId: scope.bookId },
+          select: { id: true, name: true, qboId: true, qboType: true },
+        }),
+        this.prisma.subName.findMany({
+          where: { bookId: scope.bookId, splitKey: '' },
+          select: { id: true, name: true, qboId: true, qboType: true },
+        }),
+      ]);
+      // Names that only live on rows (no LedgerName yet) can be linked too.
+      const known = new Set(names.map((n) => relinkKey(n.name)));
+      const rowNames = await this.prisma.bankTransaction.findMany({
+        where: { bookId: scope.bookId, name: { not: null }, splitOfId: null },
+        distinct: ['name'],
+        select: { name: true },
+      });
+      const extra = rowNames
+        .map((r) => r.name!)
+        .filter((n) => !known.has(relinkKey(n)));
+      const nameChanges = relinkPlan(
+        [
+          ...names,
+          ...extra.map((name, i) => ({
+            id: -1 - i,
+            name,
+            qboId: null,
+            qboType: null,
+          })),
+        ],
+        payees,
+      );
+      const subChanges = relinkPlan(subs, payees);
+      for (const c of nameChanges) {
+        const group = await groupForQboType(this.prisma, scope, c.qboType);
+        const data = {
+          qboId: c.qboId,
+          qboType: c.qboType,
+          qboLinkedAs: c.linkedAs,
+          ...(group ? { group } : {}),
+        };
+        const id =
+          c.id > 0
+            ? c.id
+            : await ledgerNameId(this.prisma, scope, extra[-1 - c.id]);
+        await this.prisma.ledgerName.update({ where: { id }, data });
+      }
+      for (const c of subChanges) {
+        const group = await groupForQboType(this.prisma, scope, c.qboType);
+        await this.prisma.subName.update({
+          where: { id: c.id },
+          data: {
+            qboId: c.qboId,
+            qboType: c.qboType,
+            qboLinkedAs: c.linkedAs,
+            ...(group ? { group } : {}),
+          },
+        });
+      }
+      const changed = nameChanges.length + subChanges.length;
+      if (changed)
+        this.logger.log(
+          `book #${scope.bookId}: linked ${nameChanges.length} name(s) and ${subChanges.length} sub-name(s) to their QuickBooks payee`,
+        );
+      return changed;
+    } catch (err) {
+      this.logger.warn(
+        `book #${scope.bookId}: QuickBooks names not linked: ${String(err)}`,
+      );
+      return 0;
+    }
+  }
+
+  /** step8: every live Vendor / Customer / Employee (paged, at most 5 000 of each). */
+  private async qboPayees(companyId: number): Promise<QboPayee[]> {
+    const out: QboPayee[] = [];
+    for (const type of ['Vendor', 'Customer', 'Employee'] as const) {
+      for (let page = 0; page < 5; page++) {
+        const res = await this.client.query<Record<string, unknown>>(
+          companyId,
+          `select * from ${type} STARTPOSITION ${page * MATCH_PAGE + 1} MAXRESULTS ${MATCH_PAGE}`,
+        );
+        const list = (res[type] as Array<Record<string, unknown>>) ?? [];
+        for (const e of list) {
+          if (typeof e.Id !== 'string' || e.Active === false) continue;
+          if (typeof e.DisplayName !== 'string') continue;
+          out.push({ id: e.Id, type, name: e.DisplayName });
+        }
+        if (list.length < MATCH_PAGE) break;
+      }
+    }
+    return out;
+  }
+
+  /**
    * step11 part 6: once per book and process, every linked name / sub-name takes the group
    * its QuickBooks payee type stands for (names linked before groups came from QuickBooks).
    */
   private async syncLinkedGroups(scope: BookScope): Promise<void> {
     if (this.groupsSynced.has(scope.bookId)) return;
     this.groupsSynced.add(scope.bookId);
+    await this.relinkNames(scope);
     try {
       const [names, subs] = await Promise.all([
         this.prisma.ledgerName.findMany({

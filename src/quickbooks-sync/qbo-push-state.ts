@@ -19,3 +19,19 @@ export async function qboPushState(
   if (!row?.updateQuickbooks) return 'OFF';
   return row.lastError ? 'RECONNECT' : 'ON';
 }
+
+/**
+ * step8 (2026-12-02): whether the company has a QuickBooks file connected at all. A linked
+ * name's group follows QuickBooks — and is locked — whenever it is, push on or off (user's rule).
+ */
+export async function qboConnected(
+  prisma: PrismaService,
+  companyId: number | null | undefined,
+): Promise<boolean> {
+  if (!companyId) return false;
+  const row = await prisma.quickBooksAccount.findUnique({
+    where: { companyId },
+    select: { id: true },
+  });
+  return !!row;
+}

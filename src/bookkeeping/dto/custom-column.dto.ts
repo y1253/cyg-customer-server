@@ -99,3 +99,10 @@ export class CustomColumnOrderDto {
   @IsInt({ each: true })
   ids!: number[];
 }
+
+/** step8 (2026-12-02): one new option of a DROPDOWN column (the internal "New class…"). */
+export class AddColumnOptionDto {
+  @IsString()
+  @MaxLength(120)
+  label!: string;
+}

@@ -128,7 +128,7 @@ let SubNamesService = SubNamesService_1 = class SubNamesService {
         const fromRule = new Set(ruled.map((r) => r.subNameId));
         const parentOf = new Map(parents.map((p) => [p.id, p.name]));
         const parentQbo = new Map(parents.map((p) => [p.id, p.qboType]));
-        const pushOn = (await (0, qbo_push_state_1.qboPushState)(this.prisma, scope.companyId)) !== 'OFF';
+        const connected = await (0, qbo_push_state_1.qboConnected)(this.prisma, scope.companyId);
         const rowsOf = new Map(counts.map((c) => [c.subNameId, c._count._all]));
         const picks = await this.prisma.ledgerNameAgency.findMany({
             where: { ...(0, scope_1.scopeWhere)(scope), agency: { deletedAt: null } },
@@ -159,7 +159,7 @@ let SubNamesService = SubNamesService_1 = class SubNamesService {
                         agencyAlone: s.ownAgencies && aloneOf(s.name),
                         fromRule: fromRule.has(s.id),
                         qboType: s.qboType ?? parentQbo.get(s.nameId) ?? null,
-                        groupLocked: pushOn && !!(s.qboType ?? parentQbo.get(s.nameId)),
+                        groupLocked: connected && !!(s.qboType ?? parentQbo.get(s.nameId)),
                     },
                 ]
                 : [];

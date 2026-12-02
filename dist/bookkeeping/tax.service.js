@@ -474,7 +474,7 @@ let TaxService = class TaxService {
             .map((l) => [(0, name_memory_util_1.nameKey)(l.name), l.group]));
         const fieldsOf = new Map(placed.map((l) => [(0, name_memory_util_1.nameKey)(l.name), parseNameFields(l.fields)]));
         const qboTypeOf = new Map(placed.filter((l) => l.qboType).map((l) => [(0, name_memory_util_1.nameKey)(l.name), l.qboType]));
-        const pushOn = (await (0, qbo_push_state_1.qboPushState)(this.prisma, scope.companyId)) !== 'OFF';
+        const connected = await (0, qbo_push_state_1.qboConnected)(this.prisma, scope.companyId);
         const ruleSubIds = rules.flatMap((r) => (r.subNameId ? [r.subNameId] : []));
         const ruleSubs = ruleSubIds.length
             ? await this.prisma.subName.findMany({
@@ -611,7 +611,7 @@ let TaxService = class TaxService {
                 exceptionOf: exceptionOf.get(key) ?? [],
                 group: groupOf.get(key) ?? typeOfCategory(category, ctx),
                 qboType: qboTypeOf.get(key) ?? null,
-                groupLocked: pushOn && !!qboTypeOf.get(key),
+                groupLocked: connected && !!qboTypeOf.get(key),
                 ruleKey: rule?.matchType === 'NAME' ? rule.matchKey : key,
                 rule,
             };
@@ -717,7 +717,7 @@ let TaxService = class TaxService {
                 exceptionOf: [],
                 group: groupOf.get(key) ?? typeOfCategory(chart_of_accounts_1.UNCATEGORIZED, ctx),
                 qboType: qboTypeOf.get(key) ?? null,
-                groupLocked: pushOn && !!qboTypeOf.get(key),
+                groupLocked: connected && !!qboTypeOf.get(key),
                 ruleKey: key,
                 rule: null,
             });

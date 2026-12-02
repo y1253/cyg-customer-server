@@ -66,6 +66,11 @@ export declare class CustomColumnsService {
         transactionId: number;
         value: string;
     }>): Promise<number>;
+    addOption(scope: BookScope, columnId: number, rawLabel: string): Promise<{
+        id: number;
+        label: string;
+        qboKind: string | null;
+    }>;
     ensureQboColumn(scope: BookScope, col: {
         kind: QboColumnKind;
         ref: string | null;

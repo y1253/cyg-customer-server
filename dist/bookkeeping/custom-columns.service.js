@@ -495,6 +495,32 @@ let CustomColumnsService = class CustomColumnsService {
             filled += await this.answer(scope, ids, col.id, col.type === 'DROPDOWN' ? { option: value } : { value });
         return filled;
     }
+    async addOption(scope, columnId, rawLabel) {
+        const label = rawLabel.trim().replace(/\s+/g, ' ').slice(0, 120);
+        if (!label)
+            throw new common_1.BadRequestException('Type the new option');
+        const column = await this.prisma.customColumn.findFirst({
+            where: { ...(0, scope_1.scopeWhere)(scope), id: columnId, deletedAt: null },
+            include: { options: { where: { deletedAt: null } } },
+        });
+        if (!column)
+            throw new common_1.NotFoundException('Column not found');
+        if (column.type !== 'DROPDOWN')
+            throw new common_1.BadRequestException('Only a dropdown column has options');
+        const same = column.options.find((o) => o.label.toLowerCase() === label.toLowerCase());
+        if (same)
+            return { id: same.id, label: same.label, qboKind: column.qboKind };
+        if (column.options.length >= custom_column_util_1.MAX_OPTIONS)
+            throw new common_1.BadRequestException(`A column has at most ${custom_column_util_1.MAX_OPTIONS} options`);
+        const made = await this.prisma.customColumnDropDown.create({
+            data: {
+                customColumnId: column.id,
+                label,
+                sortOrder: column.options.reduce((n, o) => Math.max(n, o.sortOrder + 1), 0),
+            },
+        });
+        return { id: made.id, label: made.label, qboKind: column.qboKind };
+    }
     async ensureQboColumn(scope, col) {
         const ref = col.kind === 'FIELD' ? col.ref : null;
         const labels = [

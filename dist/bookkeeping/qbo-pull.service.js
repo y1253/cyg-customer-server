@@ -170,6 +170,7 @@ let QboPullService = QboPullService_1 = class QboPullService {
                 data: { qboLinkedAs: name },
             });
         }
+        await this.qbo.relinkNames(scope);
         await this.names.syncProvenance(scope);
         this.qbo.syncSoon(scope.bookId);
         this.logger.log(`${(0, scope_1.bookLabel)(scope)}: QuickBooks sync — ${txns.length} transaction(s): ${result.created} made, ` +

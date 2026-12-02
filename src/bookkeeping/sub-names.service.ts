@@ -8,7 +8,7 @@ import {
 import { Prisma, StatementStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomerAccountsService } from './customer-accounts.service';
-import { qboPushState } from '../quickbooks-sync/qbo-push-state';
+import { qboConnected } from '../quickbooks-sync/qbo-push-state';
 import { refuseQboGroupChange } from './qbo-group-lock';
 import type { NameFieldDto } from './dto/agency.dto';
 import { doubleEntry } from './ledger.util';
@@ -219,7 +219,7 @@ export class SubNamesService implements OnApplicationBootstrap {
     const fromRule = new Set(ruled.map((r) => r.subNameId));
     const parentOf = new Map(parents.map((p) => [p.id, p.name]));
     const parentQbo = new Map(parents.map((p) => [p.id, p.qboType]));
-    const pushOn = (await qboPushState(this.prisma, scope.companyId)) !== 'OFF';
+    const connected = await qboConnected(this.prisma, scope.companyId);
     const rowsOf = new Map(counts.map((c) => [c.subNameId, c._count._all]));
     const picks = await this.prisma.ledgerNameAgency.findMany({
       where: { ...scopeWhere(scope), agency: { deletedAt: null } },
@@ -255,7 +255,7 @@ export class SubNamesService implements OnApplicationBootstrap {
               agencyAlone: s.ownAgencies && aloneOf(s.name),
               fromRule: fromRule.has(s.id),
               qboType: s.qboType ?? parentQbo.get(s.nameId) ?? null,
-              groupLocked: pushOn && !!(s.qboType ?? parentQbo.get(s.nameId)),
+              groupLocked: connected && !!(s.qboType ?? parentQbo.get(s.nameId)),
             },
           ]
         : [];

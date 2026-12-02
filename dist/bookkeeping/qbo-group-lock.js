@@ -32,7 +32,7 @@ async function groupForQboType(prisma, scope, type) {
     return `g${made.id}`;
 }
 async function qboGroupLock(prisma, scope, target) {
-    if ((await (0, qbo_push_state_1.qboPushState)(prisma, scope.companyId)) === 'OFF')
+    if (!(await (0, qbo_push_state_1.qboConnected)(prisma, scope.companyId)))
         return null;
     if ('subNameId' in target) {
         const sub = await prisma.subName.findFirst({
