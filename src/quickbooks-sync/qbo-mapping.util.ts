@@ -606,3 +606,16 @@ export function qboBody(
     })),
   };
 }
+
+/**
+ * 2026-12-02: may a linked QuickBooks payee called `current` be renamed to `wanted`? Not when
+ * `wanted` is `current` with something added at its end ("Grunfeld Insurance" → "Grunfeld
+ * Insurance - Owners loan - Insurance", "Fidelity" → "Fidelity-mix - …"): that is our own
+ * sub-name / "-mix" naming, which belongs on a payee of its own — never on the customer's vendor.
+ */
+export function mayRenamePayee(current: string, wanted: string): boolean {
+  const a = current.trim().toLowerCase();
+  const b = wanted.trim().toLowerCase();
+  if (!a || a === b) return true;
+  return !(b.length > a.length && b.startsWith(a));
+}

@@ -3,6 +3,7 @@ import {
   familyLines,
   foldTaxSplits,
   inclusiveNetCents,
+  mayRenamePayee,
   ownPayeeSubNames,
   pickQboAccount,
   qboBody,
@@ -606,5 +607,33 @@ describe('step11 part 6 — one account, one vendor, tax codes, memo', () => {
     expect(qboEntityTypeFor('CUSTOMER', true)).toBe('Customer');
     expect(qboEntityTypeFor('SUPPLIER', false)).toBe('Vendor');
     expect(qboEntityTypeFor('OTHER', false)).toBe('Customer');
+  });
+});
+
+describe('mayRenamePayee', () => {
+  it('never adds our sub-name / -mix naming onto a payee (company 93: Grunfeld, Fidelity)', () => {
+    expect(
+      mayRenamePayee(
+        'Grunfeld Insurance',
+        'Grunfeld Insurance - Owners loan - Insurance',
+      ),
+    ).toBe(false);
+    expect(
+      mayRenamePayee('Fidelity', 'Fidelity-mix - Credit card processing fees'),
+    ).toBe(false);
+    expect(
+      mayRenamePayee(
+        'ultramar - Vehicle & Fuel',
+        'ultramar - Vehicle & Fuel - Vehicle & Fuel',
+      ),
+    ).toBe(false);
+  });
+
+  it('allows a real rename', () => {
+    expect(
+      mayRenamePayee('nayax canada inc - Supplies', 'NAYAX CANADA INC MASTER'),
+    ).toBe(true);
+    expect(mayRenamePayee('Wal-Mart', 'Walmart')).toBe(true);
+    expect(mayRenamePayee('Walmart', 'walmart')).toBe(true);
   });
 });

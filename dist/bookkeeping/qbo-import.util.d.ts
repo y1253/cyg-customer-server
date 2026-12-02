@@ -124,6 +124,7 @@ export declare const OURS = "__OURS__";
 export declare const QBO = "__QBO__";
 export declare const MATCH_DAYS = 3;
 export declare const nameKey: (name: string) => string;
+export declare const isMixPayee: (name: string) => boolean;
 export declare function cleanTxns(input: unknown): QboHistoryTxn[];
 export declare function matchTxns(txns: readonly QboHistoryTxn[], rows: readonly BookRow[]): Map<string, BookRow>;
 export declare function analyze(input: {
@@ -131,6 +132,7 @@ export declare function analyze(input: {
     txns: readonly QboHistoryTxn[];
     rows: readonly BookRow[];
     rules: readonly ExistingRule[];
+    ownPayees?: ReadonlySet<string>;
 }): ImportAnalysis;
 export declare function accountTypeOf(qboType: string | null): 'ASSET' | 'LIABILITY' | 'EQUITY' | 'INCOME' | 'EXPENSE';
 export declare const isUncategorizedQbo: (name: string) => boolean;

@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.isUncategorizedQbo = exports.nameKey = exports.MATCH_DAYS = exports.QBO = exports.OURS = exports.SKIP = exports.SPLIT = void 0;
+exports.isUncategorizedQbo = exports.isMixPayee = exports.nameKey = exports.MATCH_DAYS = exports.QBO = exports.OURS = exports.SKIP = exports.SPLIT = void 0;
 exports.cleanTxns = cleanTxns;
 exports.matchTxns = matchTxns;
 exports.analyze = analyze;
@@ -15,6 +15,8 @@ exports.MATCH_DAYS = 3;
 const UNCATEGORIZED_QBO = /^uncategori[sz]ed( (expense|income|asset))?$/i;
 const nameKey = (name) => name.trim().replace(/\s+/g, ' ').toLowerCase();
 exports.nameKey = nameKey;
+const isMixPayee = (name) => /-mix\s*$/i.test(name);
+exports.isMixPayee = isMixPayee;
 const dayOf = (iso) => Date.parse(`${iso.slice(0, 10)}T00:00:00Z`);
 function cleanTxns(input) {
     if (!Array.isArray(input))
@@ -102,9 +104,10 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 function analyze(input) {
     const { txns, rows, rules } = input;
     const matches = matchTxns(txns, rows);
+    const isOwnPayee = (payee) => !!input.ownPayees?.has((0, exports.nameKey)(payee)) || (0, exports.isMixPayee)(payee);
     const payees = new Map();
     for (const t of txns) {
-        if (!t.payee)
+        if (!t.payee || isOwnPayee(t.payee))
             continue;
         const key = (0, exports.nameKey)(t.payee);
         const acc = payees.get(key) ?? {
@@ -124,7 +127,7 @@ function analyze(input) {
     const descVotes = new Map();
     for (const t of txns) {
         const row = matches.get(t.qboId);
-        if (!row || !t.payee)
+        if (!row || !t.payee || isOwnPayee(t.payee))
             continue;
         const payeeKey = (0, exports.nameKey)(t.payee);
         if (row.name && (0, exports.nameKey)(row.name) !== payeeKey) {

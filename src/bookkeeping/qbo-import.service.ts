@@ -18,6 +18,7 @@ import {
   analyze,
   cleanTxns,
   isUncategorizedQbo,
+  isMixPayee,
   nameKey,
   type BookRow,
   type ExistingRule,
@@ -107,6 +108,29 @@ export interface ImportResult {
   profiles: number;
 }
 
+/**
+ * 2026-12-02: the plan without the payees our push made (a sub-name's own vendor, a "-mix"
+ * one) — a plan made before the analysis skipped them must not rename, make or fill a name for
+ * them either. Aliases naming one are dropped too.
+ */
+export function withoutOwnPayees(
+  plan: ImportPlan,
+  own: ReadonlySet<string>,
+): ImportPlan {
+  const ours = (payee: string): boolean =>
+    own.has(nameKey(payee)) || isMixPayee(payee);
+  return {
+    ...plan,
+    names: plan.names
+      .filter((n) => !ours(n.payee))
+      .map((n) => ({ ...n, aliases: n.aliases.filter((a) => !ours(a)) })),
+    descriptions: plan.descriptions.filter((d) => !ours(d.payee)),
+    defaults: plan.defaults.filter((d) => !ours(d.payee)),
+    namePicks: plan.namePicks.filter((p) => !ours(p.payee)),
+    profiles: plan.profiles.filter((p) => !ours(p.payee)),
+  };
+}
+
 const str = (v: unknown, max = 191): string =>
   typeof v === 'string' ? v.trim().slice(0, max) : '';
 
@@ -137,11 +161,12 @@ export class QboImportService {
         ? input.since.slice(0, 10)
         : null;
     const txns = cleanTxns(input.txns);
-    const [rows, rules] = await Promise.all([
+    const [rows, rules, ownPayees] = await Promise.all([
       this.rowsSince(scope, since),
       this.rules(scope),
+      this.ownPayees(scope),
     ]);
-    const result = analyze({ since, txns, rows, rules });
+    const result = analyze({ since, txns, rows, rules, ownPayees });
     await this.withSplits(result.matches);
     this.logger.log(
       `${bookLabel(scope)}: QuickBooks import analysed ${txns.length} transaction(s), ` +
@@ -220,6 +245,24 @@ export class QboImportService {
     });
   }
 
+  /**
+   * 2026-12-02: the QuickBooks payees our push made for this book's sub-names (each is its own
+   * payee, step11 part 7) — by the sub-name's name and the name it was linked as. They come
+   * back from QuickBooks looking like names of their own; they never are.
+   */
+  private async ownPayees(scope: BookScope): Promise<Set<string>> {
+    const subs = await this.prisma.subName.findMany({
+      where: { bookId: scope.bookId },
+      select: { name: true, qboLinkedAs: true },
+    });
+    const keys = new Set<string>();
+    for (const s of subs) {
+      keys.add(nameKey(s.name));
+      if (s.qboLinkedAs) keys.add(nameKey(s.qboLinkedAs));
+    }
+    return keys;
+  }
+
   private async rules(scope: BookScope): Promise<ExistingRule[]> {
     const rows = await this.prisma.customerNameRule.findMany({
       where: {
@@ -243,7 +286,7 @@ export class QboImportService {
    * the way the customer's own edits are, so their rows are re-filed now.
    */
   async apply(scope: BookScope, raw: unknown): Promise<ImportResult> {
-    const plan = cleanPlan(raw);
+    const plan = withoutOwnPayees(cleanPlan(raw), await this.ownPayees(scope));
     const errors: string[] = [];
     const { map, created } = await this.categories(
       scope,
@@ -498,8 +541,11 @@ export class QboImportService {
   ): Promise<number> {
     let done = 0;
     const wrappers = await wrapperNames(this.prisma, scope);
+    const own = await this.ownPayees(scope);
     for (const p of profiles) {
       try {
+        // A payee our push made for a sub-name (or a "-mix" one) is never a name of its own.
+        if (own.has(nameKey(p.payee)) || isMixPayee(p.payee)) continue;
         if (!(await this.bookHasName(scope, p.payee))) continue;
         const theirs = usableFields(p.fields);
         if (wrappers.has(nameKey(p.payee))) {

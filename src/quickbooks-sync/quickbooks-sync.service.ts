@@ -19,6 +19,7 @@ import {
   qboCategoryName,
   qboPayeeName,
   qboPayeeOf,
+  mayRenamePayee,
   qboProfileBody,
   qboProfileSame,
   qboQuote,
@@ -1186,6 +1187,12 @@ export class QuickBooksSyncService {
         `company #${companyId}: category "${name}" → QuickBooks account ${picked.id} "${picked.fqn}"`,
       );
     let id = picked?.id ?? null;
+    // 2026-12-02: "X (deleted)" is how QuickBooks names an INACTIVE account on old transactions;
+    // the sync brought it in as a category, and the push then made a new account of that name.
+    if (!id && /\(deleted\)\s*$/i.test(name))
+      throw new Error(
+        `"${name}" is an inactive QuickBooks account — make it active there, or move these rows to another category`,
+      );
     if (!id) {
       const created = qboAccountType(name, type);
       id = await this.created(companyId, 'Account', {
@@ -1439,8 +1446,10 @@ export class QuickBooksSyncService {
           found.DisplayName !== name &&
           (ours.linkedAs === null || ours.linkedAs !== name)
         ) {
-          await this.renameEntity(companyId, entity, name);
-          if (link) await this.saveLink(scope, link, entity, name);
+          if (
+            await this.renameEntity(companyId, entity, found.DisplayName, name)
+          )
+            if (link) await this.saveLink(scope, link, entity, name);
         }
       }
     }
@@ -1569,12 +1578,19 @@ export class QuickBooksSyncService {
     return found && found.Active !== false ? found : null;
   }
 
-  /** Renames a linked payee; a name QuickBooks already has elsewhere is logged, not forced. */
+  /**
+   * Renames a linked payee; a name QuickBooks already has elsewhere is logged, not forced.
+   * 2026-12-02: never to its own name plus a suffix ("Fidelity" → "Fidelity-mix - …") — that is
+   * our own sub-name / "-mix" naming leaking onto the customer's real vendor (`mayRenamePayee`).
+   * Answers whether it was renamed.
+   */
   private async renameEntity(
     companyId: number,
     entity: { id: string; type: EntityType },
+    from: unknown,
     name: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    if (typeof from === 'string' && !mayRenamePayee(from, name)) return false;
     try {
       await this.client.update(companyId, entity.type, entity.id, {
         DisplayName: name,
@@ -1582,11 +1598,13 @@ export class QuickBooksSyncService {
       this.logger.log(
         `company #${companyId}: renamed QuickBooks ${entity.type} ${entity.id} to "${name}"`,
       );
+      return true;
     } catch (err) {
       this.stopOn(err);
       this.logger.warn(
         `company #${companyId}: QuickBooks ${entity.type} ${entity.id} not renamed to "${name}": ${String(err)}`,
       );
+      return false;
     }
   }
 
@@ -1653,8 +1671,10 @@ export class QuickBooksSyncService {
       (ours.linkedAs === null || ours.linkedAs !== name)
     ) {
       // step11 part 8: only a sub-name renamed here since it was linked renames its payee.
-      await this.renameEntity(companyId, entity!, name);
-      await this.saveLink(scope, link, entity!, name);
+      if (
+        await this.renameEntity(companyId, entity!, current.DisplayName, name)
+      )
+        await this.saveLink(scope, link, entity!, name);
     }
     await this.sendProfile(companyId, entity!, ours, current);
   }

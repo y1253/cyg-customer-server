@@ -19,6 +19,7 @@ exports.qboQuote = qboQuote;
 exports.familyHash = familyHash;
 exports.inclusiveNetCents = inclusiveNetCents;
 exports.qboBody = qboBody;
+exports.mayRenamePayee = mayRenamePayee;
 const node_crypto_1 = require("node:crypto");
 exports.UNCATEGORIZED_EXPENSE = 'Uncategorized Expense';
 exports.UNCATEGORIZED_INCOME = 'Uncategorized Income';
@@ -349,5 +350,12 @@ function qboBody(family, refs, omit = {}) {
             },
         })),
     };
+}
+function mayRenamePayee(current, wanted) {
+    const a = current.trim().toLowerCase();
+    const b = wanted.trim().toLowerCase();
+    if (!a || a === b)
+        return true;
+    return !(b.length > a.length && b.startsWith(a));
 }
 //# sourceMappingURL=qbo-mapping.util.js.map

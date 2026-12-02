@@ -111,3 +111,4 @@ export interface QboBodyOmit {
 }
 export declare function inclusiveNetCents(gross: number, rates: readonly number[]): number;
 export declare function qboBody(family: QboFamily, refs: QboRefs, omit?: QboBodyOmit): Record<string, unknown>;
+export declare function mayRenamePayee(current: string, wanted: string): boolean;

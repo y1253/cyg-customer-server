@@ -839,6 +839,8 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             picked.name.trim().toLowerCase() !== name.trim().toLowerCase())
             this.logger.log(`company #${companyId}: category "${name}" → QuickBooks account ${picked.id} "${picked.fqn}"`);
         let id = picked?.id ?? null;
+        if (!id && /\(deleted\)\s*$/i.test(name))
+            throw new Error(`"${name}" is an inactive QuickBooks account — make it active there, or move these rows to another category`);
         if (!id) {
             const created = (0, qbo_mapping_util_1.qboAccountType)(name, type);
             id = await this.created(companyId, 'Account', {
@@ -1026,9 +1028,9 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                 entity = { id: ours.qboId, type: ours.qboType };
                 if (found.DisplayName !== name &&
                     (ours.linkedAs === null || ours.linkedAs !== name)) {
-                    await this.renameEntity(companyId, entity, name);
-                    if (link)
-                        await this.saveLink(scope, link, entity, name);
+                    if (await this.renameEntity(companyId, entity, found.DisplayName, name))
+                        if (link)
+                            await this.saveLink(scope, link, entity, name);
                 }
             }
         }
@@ -1127,16 +1129,20 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         const found = res[type]?.[0];
         return found && found.Active !== false ? found : null;
     }
-    async renameEntity(companyId, entity, name) {
+    async renameEntity(companyId, entity, from, name) {
+        if (typeof from === 'string' && !(0, qbo_mapping_util_1.mayRenamePayee)(from, name))
+            return false;
         try {
             await this.client.update(companyId, entity.type, entity.id, {
                 DisplayName: name,
             });
             this.logger.log(`company #${companyId}: renamed QuickBooks ${entity.type} ${entity.id} to "${name}"`);
+            return true;
         }
         catch (err) {
             this.stopOn(err);
             this.logger.warn(`company #${companyId}: QuickBooks ${entity.type} ${entity.id} not renamed to "${name}": ${String(err)}`);
+            return false;
         }
     }
     async sendProfile(companyId, entity, ours, current) {
@@ -1181,8 +1187,8 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         else if ('subNameId' in link &&
             current.DisplayName !== name &&
             (ours.linkedAs === null || ours.linkedAs !== name)) {
-            await this.renameEntity(companyId, entity, name);
-            await this.saveLink(scope, link, entity, name);
+            if (await this.renameEntity(companyId, entity, current.DisplayName, name))
+                await this.saveLink(scope, link, entity, name);
         }
         await this.sendProfile(companyId, entity, ours, current);
     }

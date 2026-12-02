@@ -82,6 +82,7 @@ export interface ImportResult {
     namePicks: number;
     profiles: number;
 }
+export declare function withoutOwnPayees(plan: ImportPlan, own: ReadonlySet<string>): ImportPlan;
 export declare class QboImportService {
     private readonly prisma;
     private readonly accounts;
@@ -97,6 +98,7 @@ export declare class QboImportService {
     }): Promise<ImportAnalysis>;
     private withSplits;
     private rowsSince;
+    private ownPayees;
     private rules;
     apply(scope: BookScope, raw: unknown): Promise<ImportResult>;
     private applyProfiles;

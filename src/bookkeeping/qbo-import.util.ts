@@ -159,6 +159,9 @@ const UNCATEGORIZED_QBO = /^uncategori[sz]ed( (expense|income|asset))?$/i;
 export const nameKey = (name: string): string =>
   name.trim().replace(/\s+/g, ' ').toLowerCase();
 
+/** A "<x>-mix" payee — made by our push for a transaction divided into several categories. */
+export const isMixPayee = (name: string): boolean => /-mix\s*$/i.test(name);
+
 const dayOf = (iso: string): number =>
   Date.parse(`${iso.slice(0, 10)}T00:00:00Z`);
 
@@ -279,9 +282,18 @@ export function analyze(input: {
   txns: readonly QboHistoryTxn[];
   rows: readonly BookRow[];
   rules: readonly ExistingRule[];
+  /**
+   * 2026-12-02: payees our own push made — a sub-name's own vendor ("abc office equipment -
+   * Office Expense"), by name key. Any "<x>-mix" payee counts too. QuickBooks only knows them
+   * from us, so they are never a name, an alias (a rename of our name) or a description's
+   * payee: on company 93 a row pushed under its sub-name's vendor renamed the whole name.
+   */
+  ownPayees?: ReadonlySet<string>;
 }): ImportAnalysis {
   const { txns, rows, rules } = input;
   const matches = matchTxns(txns, rows);
+  const isOwnPayee = (payee: string): boolean =>
+    !!input.ownPayees?.has(nameKey(payee)) || isMixPayee(payee);
 
   // ── Payees: their categories, their spellings ──────────────────────────────
   interface PayeeAcc {
@@ -291,7 +303,7 @@ export function analyze(input: {
   }
   const payees = new Map<string, PayeeAcc>();
   for (const t of txns) {
-    if (!t.payee) continue;
+    if (!t.payee || isOwnPayee(t.payee)) continue;
     const key = nameKey(t.payee);
     const acc = payees.get(key) ?? {
       spellings: new Map(),
@@ -320,7 +332,7 @@ export function analyze(input: {
   >();
   for (const t of txns) {
     const row = matches.get(t.qboId);
-    if (!row || !t.payee) continue;
+    if (!row || !t.payee || isOwnPayee(t.payee)) continue;
     const payeeKey = nameKey(t.payee);
     if (row.name && nameKey(row.name) !== payeeKey) {
       const k = nameKey(row.name);

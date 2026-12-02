@@ -108,6 +108,29 @@ describe('analyze', () => {
     ]);
   });
 
+  it('never takes a payee our push made for a sub-name as a rename (company 93, ABC)', () => {
+    const a = analyze({
+      since: null,
+      txns: [
+        txn({
+          qboId: 'a',
+          payee: 'abc office equipment - Office Expense test',
+        }),
+        txn({ qboId: 'b', date: '2026-03-20', payee: 'Walmart-mix' }),
+      ],
+      rows: [
+        row({ id: 1, name: 'abc office equipment' }),
+        row({ id: 2, date: '2026-03-20', name: 'Walmart' }),
+      ],
+      rules: [],
+      ownPayees: new Set(['abc office equipment - office expense test']),
+    });
+    expect(a.names).toEqual([]);
+    expect(a.descriptions).toEqual([]);
+    expect(a.questions).toEqual([]);
+    expect(a.stats.matched).toBe(2);
+  });
+
   it('renames our name to the payee QuickBooks used (an alias)', () => {
     const a = analyze({
       since: null,

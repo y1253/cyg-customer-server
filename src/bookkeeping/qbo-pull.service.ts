@@ -288,6 +288,7 @@ export class QboPullService {
           splitKey: true,
           qboId: true,
           qboType: true,
+          qboLinkedAs: true,
         },
       }),
     ]);
@@ -301,6 +302,14 @@ export class QboPullService {
       if (s.qboId && s.qboType && !linkedSub.has(qboKey(s.qboType, s.qboId)))
         linkedSub.set(qboKey(s.qboType, s.qboId), s);
     const nameByKey = new Map(names.map((n) => [n.name.toLowerCase(), n.name]));
+    // 2026-12-02: a payee spelled like one of our sub-names is that sub-name's own payee (our
+    // push made it, step11 part 7) — it goes back to that sub-name and is never a name, a group
+    // member or a merge. On company 93 it renamed "abc office equipment" after its sub-name.
+    const ownSub = new Map<string, (typeof subs)[number]>();
+    for (const s of subs)
+      for (const n of [s.name, s.qboLinkedAs])
+        if (n && !ownSub.has(n.trim().toLowerCase()))
+          ownSub.set(n.trim().toLowerCase(), s);
 
     const set = (key: string, cat: string, t: Target) => {
       const m = targets.get(key) ?? new Map<string, Target>();
@@ -334,7 +343,19 @@ export class QboPullService {
     const all = [...payeeCategories(txns).values()];
     // "<payee>-mix" (a divided transaction, made by our push) goes to its payee's name.
     const plain = all.filter((p) => {
-      const base = mixBase(p.payee.name);
+      const sub =
+        linkedSub.get(payeeKey(p.payee)) ??
+        ownSub.get(p.payee.name.trim().toLowerCase());
+      if (sub && ownSub.get(p.payee.name.trim().toLowerCase()) === sub) {
+        const parent = nameById.get(sub.nameId);
+        if (parent) {
+          set(payeeKey(p.payee), '', { name: parent, subNameId: sub.id });
+          return false;
+        }
+      }
+      let base = mixBase(p.payee.name);
+      // "x-mix-mix" (a "-mix" payee mixed again) is still x.
+      for (let b = base && mixBase(base); b; b = mixBase(b)) base = b;
       if (!base) return true;
       set(payeeKey(p.payee), '', {
         name: nameByKey.get(base.toLowerCase()) ?? base,
@@ -351,10 +372,14 @@ export class QboPullService {
       const anchored = members
         .map((m) => linkedSub.get(payeeKey(m.payee)))
         .find(Boolean);
-      const existingOf = (p: PullPayee) =>
-        linkedName.get(payeeKey(p)) ??
-        nameByKey.get(p.name.toLowerCase()) ??
-        null;
+      const existingOf = (p: PullPayee) => {
+        const n =
+          linkedName.get(payeeKey(p)) ??
+          nameByKey.get(p.name.toLowerCase()) ??
+          null;
+        // A name spelled like one of our sub-names is a leftover of that sub-name's payee.
+        return n && !ownSub.has(n.trim().toLowerCase()) ? n : null;
+      };
 
       if (members.length === 1 && !anchored) {
         const { payee, categories } = members[0];

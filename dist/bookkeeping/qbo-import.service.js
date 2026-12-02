@@ -11,6 +11,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var QboImportService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.QboImportService = void 0;
+exports.withoutOwnPayees = withoutOwnPayees;
 exports.cleanPlan = cleanPlan;
 exports.usableFields = usableFields;
 exports.fillMissing = fillMissing;
@@ -30,6 +31,19 @@ const scope_1 = require("./scope");
 const sub_name_parents_1 = require("./sub-name-parents");
 const sub_names_service_1 = require("./sub-names.service");
 const tax_service_1 = require("./tax.service");
+function withoutOwnPayees(plan, own) {
+    const ours = (payee) => own.has((0, qbo_import_util_1.nameKey)(payee)) || (0, qbo_import_util_1.isMixPayee)(payee);
+    return {
+        ...plan,
+        names: plan.names
+            .filter((n) => !ours(n.payee))
+            .map((n) => ({ ...n, aliases: n.aliases.filter((a) => !ours(a)) })),
+        descriptions: plan.descriptions.filter((d) => !ours(d.payee)),
+        defaults: plan.defaults.filter((d) => !ours(d.payee)),
+        namePicks: plan.namePicks.filter((p) => !ours(p.payee)),
+        profiles: plan.profiles.filter((p) => !ours(p.payee)),
+    };
+}
 const str = (v, max = 191) => typeof v === 'string' ? v.trim().slice(0, max) : '';
 let QboImportService = QboImportService_1 = class QboImportService {
     prisma;
@@ -52,11 +66,12 @@ let QboImportService = QboImportService_1 = class QboImportService {
             ? input.since.slice(0, 10)
             : null;
         const txns = (0, qbo_import_util_1.cleanTxns)(input.txns);
-        const [rows, rules] = await Promise.all([
+        const [rows, rules, ownPayees] = await Promise.all([
             this.rowsSince(scope, since),
             this.rules(scope),
+            this.ownPayees(scope),
         ]);
-        const result = (0, qbo_import_util_1.analyze)({ since, txns, rows, rules });
+        const result = (0, qbo_import_util_1.analyze)({ since, txns, rows, rules, ownPayees });
         await this.withSplits(result.matches);
         this.logger.log(`${(0, scope_1.bookLabel)(scope)}: QuickBooks import analysed ${txns.length} transaction(s), ` +
             `${result.stats.matched} matched, ${result.names.length} payee(s), ` +
@@ -126,6 +141,19 @@ let QboImportService = QboImportService_1 = class QboImportService {
             };
         });
     }
+    async ownPayees(scope) {
+        const subs = await this.prisma.subName.findMany({
+            where: { bookId: scope.bookId },
+            select: { name: true, qboLinkedAs: true },
+        });
+        const keys = new Set();
+        for (const s of subs) {
+            keys.add((0, qbo_import_util_1.nameKey)(s.name));
+            if (s.qboLinkedAs)
+                keys.add((0, qbo_import_util_1.nameKey)(s.qboLinkedAs));
+        }
+        return keys;
+    }
     async rules(scope) {
         const rows = await this.prisma.customerNameRule.findMany({
             where: {
@@ -142,7 +170,7 @@ let QboImportService = QboImportService_1 = class QboImportService {
         }));
     }
     async apply(scope, raw) {
-        const plan = cleanPlan(raw);
+        const plan = withoutOwnPayees(cleanPlan(raw), await this.ownPayees(scope));
         const errors = [];
         const { map, created } = await this.categories(scope, plan.categories, errors);
         await this.adoptQboSpellings(scope, [...new Set(map.values())], errors);
@@ -358,8 +386,11 @@ let QboImportService = QboImportService_1 = class QboImportService {
     async applyProfiles(scope, profiles, errors) {
         let done = 0;
         const wrappers = await (0, sub_name_parents_1.wrapperNames)(this.prisma, scope);
+        const own = await this.ownPayees(scope);
         for (const p of profiles) {
             try {
+                if (own.has((0, qbo_import_util_1.nameKey)(p.payee)) || (0, qbo_import_util_1.isMixPayee)(p.payee))
+                    continue;
                 if (!(await this.bookHasName(scope, p.payee)))
                     continue;
                 const theirs = usableFields(p.fields);

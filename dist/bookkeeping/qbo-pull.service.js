@@ -197,6 +197,7 @@ let QboPullService = QboPullService_1 = class QboPullService {
                     splitKey: true,
                     qboId: true,
                     qboType: true,
+                    qboLinkedAs: true,
                 },
             }),
         ]);
@@ -210,6 +211,11 @@ let QboPullService = QboPullService_1 = class QboPullService {
             if (s.qboId && s.qboType && !linkedSub.has(qboKey(s.qboType, s.qboId)))
                 linkedSub.set(qboKey(s.qboType, s.qboId), s);
         const nameByKey = new Map(names.map((n) => [n.name.toLowerCase(), n.name]));
+        const ownSub = new Map();
+        for (const s of subs)
+            for (const n of [s.name, s.qboLinkedAs])
+                if (n && !ownSub.has(n.trim().toLowerCase()))
+                    ownSub.set(n.trim().toLowerCase(), s);
         const set = (key, cat, t) => {
             const m = targets.get(key) ?? new Map();
             if (!m.has(cat))
@@ -237,7 +243,18 @@ let QboPullService = QboPullService_1 = class QboPullService {
         };
         const all = [...(0, qbo_pull_util_1.payeeCategories)(txns).values()];
         const plain = all.filter((p) => {
-            const base = (0, qbo_pull_util_1.mixBase)(p.payee.name);
+            const sub = linkedSub.get((0, qbo_pull_util_1.payeeKey)(p.payee)) ??
+                ownSub.get(p.payee.name.trim().toLowerCase());
+            if (sub && ownSub.get(p.payee.name.trim().toLowerCase()) === sub) {
+                const parent = nameById.get(sub.nameId);
+                if (parent) {
+                    set((0, qbo_pull_util_1.payeeKey)(p.payee), '', { name: parent, subNameId: sub.id });
+                    return false;
+                }
+            }
+            let base = (0, qbo_pull_util_1.mixBase)(p.payee.name);
+            for (let b = base && (0, qbo_pull_util_1.mixBase)(base); b; b = (0, qbo_pull_util_1.mixBase)(b))
+                base = b;
             if (!base)
                 return true;
             set((0, qbo_pull_util_1.payeeKey)(p.payee), '', {
@@ -253,9 +270,12 @@ let QboPullService = QboPullService_1 = class QboPullService {
             const anchored = members
                 .map((m) => linkedSub.get((0, qbo_pull_util_1.payeeKey)(m.payee)))
                 .find(Boolean);
-            const existingOf = (p) => linkedName.get((0, qbo_pull_util_1.payeeKey)(p)) ??
-                nameByKey.get(p.name.toLowerCase()) ??
-                null;
+            const existingOf = (p) => {
+                const n = linkedName.get((0, qbo_pull_util_1.payeeKey)(p)) ??
+                    nameByKey.get(p.name.toLowerCase()) ??
+                    null;
+                return n && !ownSub.has(n.trim().toLowerCase()) ? n : null;
+            };
             if (members.length === 1 && !anchored) {
                 const { payee, categories } = members[0];
                 const name = existingOf(payee) ?? payee.name;
