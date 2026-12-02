@@ -6,6 +6,7 @@ export interface ExtractedTransaction {
     amount: number;
     balanceAfter: number | null;
     offsetAccount: string;
+    outsideBalance?: boolean;
     page?: number;
     provenance?: Provenance;
 }

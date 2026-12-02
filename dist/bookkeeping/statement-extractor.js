@@ -38,6 +38,7 @@ const pdf_images_1 = require("./pdf-images");
 const pdf_text_1 = require("./pipeline/pdf-text");
 const tool_results_1 = require("./pipeline/tool-results");
 const cheque_caption_util_1 = require("./cheque-caption.util");
+const off_balance_util_1 = require("./off-balance.util");
 const statement_order_util_1 = require("./statement-order.util");
 const reconcile_util_1 = require("./reconcile.util");
 const sign_repair_1 = require("./sign-repair");
@@ -105,6 +106,7 @@ exports.EXTRACTION_SCHEMA = {
                     'amount',
                     'balanceAfter',
                     'offsetAccount',
+                    'outsideBalance',
                 ],
                 properties: {
                     pendingDate: nullableString,
@@ -114,6 +116,7 @@ exports.EXTRACTION_SCHEMA = {
                     amount: { type: 'number' },
                     balanceAfter: nullableNumber,
                     offsetAccount: { type: 'string', enum: [...chart_of_accounts_1.ACCOUNT_NAMES] },
+                    outsideBalance: { type: 'boolean' },
                 },
             },
         },
@@ -142,6 +145,7 @@ exports.SYSTEM_PROMPT = [
         chart_of_accounts_1.UNCATEGORIZED +
         '".',
     '',
+    '- outsideBalance: true ONLY for a line that is printed but does NOT change the balance this statement prints. On a loan / mortgage statement whose balance is the PRINCIPAL, a payment is listed in parts — only the principal part ("Note Balance", "Principal") changes the balance; the interest part, the escrow part, an escrow tax disbursement and dividends / credits paid into escrow are outsideBalance: true. List each part as its own row. false on every line of an ordinary bank or credit-card statement.',
     '- balanceAfter: the running balance printed ON THAT ROW, else null. Some statements print a balance only on the last row of each day — fill it on those rows only, null on the others. Never compute one. An OVERDRAWN balance (printed with a trailing "-", "OD", "DR" or in brackets, e.g. "1,468.82-") is NEGATIVE: -1468.82. Never put a total, a subtotal or the new/closing balance in balanceAfter — a credit-card statement usually prints no running balance at all, so null on every row.',
     '',
     "The bank's own figures — COPY them exactly as printed on these pages, never calculate them (null when not printed here). Many statements print none of these; null is normal and fine:",
@@ -157,7 +161,8 @@ exports.SYSTEM_PROMPT = [
     'bankName: the bank name only, e.g. "Chase", "TD Canada Trust", "Desjardins" (null if not on these pages).',
     'accountName: the bank name plus the LAST 4 digits of the account number, e.g. "Chase 4362" — never the first digits, never the whole number (null if not on these pages).',
     'accountNumber: the full account (or card) number exactly as printed, digits only, e.g. "5234496" (null if not on these pages; for a card printed with masked digits, only the digits shown). Take it from the line labelled as the account or card number ("Account Number", "Account #", "Card ending in", the account heading) — NEVER digits from a barcode, a payment coupon, a scan/OCR line or a reference number. The last 4 digits in accountName come from the same number.',
-    'accountKind: "CREDIT_CARD" for a credit-card statement (American Express, Visa, Mastercard — it prints a "New balance" owed, a minimum payment, a credit limit), "BANK" for a chequing/savings account statement, null if these pages do not show which.',
+    'accountKind: "CREDIT_CARD" for a credit-card statement (American Express, Visa, Mastercard — it prints a "New balance" owed, a minimum payment, a credit limit) AND for a loan, mortgage or line-of-credit statement (it prints a balance OWED), "BANK" for a chequing/savings account statement, null if these pages do not show which.',
+    'A loan / mortgage statement: openingBalance = the "Starting" / "Previous Principal Balance", closingBalance = the "Ending Principal Balance"; the principal part of a payment is POSITIVE (it lowers what is owed, like a payment to a card); its "Payments" summary total covers interest and escrow too, so NEVER copy it as totalDeposits / totalWithdrawals (null), unless it is only the principal movement.',
     'currency: the ISO 4217 code of the currency the amounts are in, e.g. "CAD", "USD", "EUR" — from a printed code, an account name like "US$ account", or the currency symbol and the bank country; null if these pages do not show it.',
     'periodStart / periodEnd: the statement period as YYYY-MM-DD (null if not on these pages).',
     'hasItemImages: true if these pages show IMAGES or copies of cheques, deposit slips or "items enclosed" (whole pages of them, or some printed below the transactions); else false.',
@@ -429,6 +434,9 @@ let StatementExtractor = StatementExtractor_1 = class StatementExtractor {
             (result.captionRows
                 ? `, ${result.captionRows} cheque-image caption(s) left out`
                 : '') +
+            (result.offBalanceRows
+                ? `, ${result.offBalanceRows} line(s) outside the printed balance set aside`
+                : '') +
             (result.derivedBalances
                 ? `, ${result.derivedBalances} balance(s) taken from the running balance`
                 : ''));
@@ -559,6 +567,27 @@ function provenPages(v) {
     return new Set([...byPage].filter(([, e]) => e.dep && e.wd && !e.bad).map(([p]) => p));
 }
 function assemble(readings) {
+    const { pages: kept, setAside } = (0, off_balance_util_1.setAsideOffBalance)(readings);
+    if (!setAside.length)
+        return assembleRows(readings);
+    let without = assembleRows(kept);
+    if (without.verification.balanceSign !== -1 &&
+        without.stated.openingBalance !== null &&
+        without.stated.closingBalance !== null) {
+        const owed = assembleRows(kept.map((p) => ({
+            ...p,
+            transactions: p.transactions.map((t) => ({ ...t, amount: -t.amount })),
+        })));
+        if (owed.verification.balanceSign === -1 &&
+            !better(without.verification, owed.verification))
+            without = owed;
+    }
+    const withAll = assembleRows(readings);
+    return better(withAll.verification, without.verification)
+        ? withAll
+        : { ...without, offBalanceRows: setAside.length };
+}
+function assembleRows(readings) {
     const { pages, dropped: captionRows } = (0, cheque_caption_util_1.dropChequeCaptions)(readings);
     const first = (pick) => {
         for (const p of pages) {
@@ -851,6 +880,7 @@ function parseExtraction(reply) {
             amount: typeof t.amount === 'number' ? t.amount : Number(t.amount),
             balanceAfter: num(t.balanceAfter),
             offsetAccount: str(t.offsetAccount) ?? chart_of_accounts_1.UNCATEGORIZED,
+            ...(t.outsideBalance === true ? { outsideBalance: true } : {}),
         })),
     };
 }

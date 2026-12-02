@@ -19,6 +19,7 @@ import {
 } from './pipeline/pdf-text';
 import { pageTextHint } from './pipeline/tool-results';
 import { dropChequeCaptions } from './cheque-caption.util';
+import { setAsideOffBalance } from './off-balance.util';
 import { chronological } from './statement-order.util';
 import {
   cents,
@@ -89,6 +90,11 @@ export interface ExtractedStatement {
   balanceFixes: number;
   /** step8: cheque-image captions read as rows and left out (`dropChequeCaptions`). */
   captionRows?: number;
+  /**
+   * 2026-12-02: rows printed but outside the printed balance (a loan's interest / escrow
+   * parts) set aside and not booked (`setAsideOffBalance`).
+   */
+  offBalanceRows?: number;
   /** Opening / closing balances worked out from the running balance (`balancesFromRunning`). */
   derivedBalances?: number;
   /**
@@ -185,6 +191,7 @@ export const EXTRACTION_SCHEMA = {
           'amount',
           'balanceAfter',
           'offsetAccount',
+          'outsideBalance',
         ],
         properties: {
           pendingDate: nullableString,
@@ -194,6 +201,7 @@ export const EXTRACTION_SCHEMA = {
           amount: { type: 'number' },
           balanceAfter: nullableNumber,
           offsetAccount: { type: 'string', enum: [...ACCOUNT_NAMES] },
+          outsideBalance: { type: 'boolean' },
         },
       },
     },
@@ -229,6 +237,7 @@ export const SYSTEM_PROMPT = [
     UNCATEGORIZED +
     '".',
   '',
+  '- outsideBalance: true ONLY for a line that is printed but does NOT change the balance this statement prints. On a loan / mortgage statement whose balance is the PRINCIPAL, a payment is listed in parts — only the principal part ("Note Balance", "Principal") changes the balance; the interest part, the escrow part, an escrow tax disbursement and dividends / credits paid into escrow are outsideBalance: true. List each part as its own row. false on every line of an ordinary bank or credit-card statement.',
   '- balanceAfter: the running balance printed ON THAT ROW, else null. Some statements print a balance only on the last row of each day — fill it on those rows only, null on the others. Never compute one. An OVERDRAWN balance (printed with a trailing "-", "OD", "DR" or in brackets, e.g. "1,468.82-") is NEGATIVE: -1468.82. Never put a total, a subtotal or the new/closing balance in balanceAfter — a credit-card statement usually prints no running balance at all, so null on every row.',
   '',
   "The bank's own figures — COPY them exactly as printed on these pages, never calculate them (null when not printed here). Many statements print none of these; null is normal and fine:",
@@ -244,7 +253,8 @@ export const SYSTEM_PROMPT = [
   'bankName: the bank name only, e.g. "Chase", "TD Canada Trust", "Desjardins" (null if not on these pages).',
   'accountName: the bank name plus the LAST 4 digits of the account number, e.g. "Chase 4362" — never the first digits, never the whole number (null if not on these pages).',
   'accountNumber: the full account (or card) number exactly as printed, digits only, e.g. "5234496" (null if not on these pages; for a card printed with masked digits, only the digits shown). Take it from the line labelled as the account or card number ("Account Number", "Account #", "Card ending in", the account heading) — NEVER digits from a barcode, a payment coupon, a scan/OCR line or a reference number. The last 4 digits in accountName come from the same number.',
-  'accountKind: "CREDIT_CARD" for a credit-card statement (American Express, Visa, Mastercard — it prints a "New balance" owed, a minimum payment, a credit limit), "BANK" for a chequing/savings account statement, null if these pages do not show which.',
+  'accountKind: "CREDIT_CARD" for a credit-card statement (American Express, Visa, Mastercard — it prints a "New balance" owed, a minimum payment, a credit limit) AND for a loan, mortgage or line-of-credit statement (it prints a balance OWED), "BANK" for a chequing/savings account statement, null if these pages do not show which.',
+  'A loan / mortgage statement: openingBalance = the "Starting" / "Previous Principal Balance", closingBalance = the "Ending Principal Balance"; the principal part of a payment is POSITIVE (it lowers what is owed, like a payment to a card); its "Payments" summary total covers interest and escrow too, so NEVER copy it as totalDeposits / totalWithdrawals (null), unless it is only the principal movement.',
   'currency: the ISO 4217 code of the currency the amounts are in, e.g. "CAD", "USD", "EUR" — from a printed code, an account name like "US$ account", or the currency symbol and the bank country; null if these pages do not show it.',
   'periodStart / periodEnd: the statement period as YYYY-MM-DD (null if not on these pages).',
   'hasItemImages: true if these pages show IMAGES or copies of cheques, deposit slips or "items enclosed" (whole pages of them, or some printed below the transactions); else false.',
@@ -680,6 +690,9 @@ export class StatementExtractor {
         (result.captionRows
           ? `, ${result.captionRows} cheque-image caption(s) left out`
           : '') +
+        (result.offBalanceRows
+          ? `, ${result.offBalanceRows} line(s) outside the printed balance set aside`
+          : '') +
         (result.derivedBalances
           ? `, ${result.derivedBalances} balance(s) taken from the running balance`
           : ''),
@@ -865,6 +878,42 @@ export function provenPages(v: ReconcileResult): Set<number> {
  * how a broken running balance names the page to re-read.
  */
 export function assemble(
+  readings: PageReading[],
+): Omit<ExtractedStatement, 'calls' | 'rereads'> {
+  // 2026-12-02: lines outside the printed balance (a loan's interest / escrow parts) are
+  // set aside — unless the statement checks out strictly better WITH them, so a bank row
+  // flagged by mistake never leaves a statement that reconciled with it.
+  const { pages: kept, setAside } = setAsideOffBalance(readings);
+  if (!setAside.length) return assembleRows(readings);
+  let without = assembleRows(kept);
+  // Such a statement prints a balance OWED (a loan): a principal payment is money IN, like a
+  // payment to a card. The model wrote it either way (−584.27 / +714.55 on two EastRise
+  // statements) and the balance check accepts both signs, so turn the rows around when that
+  // checks out as well — else the loan would be booked as an asset.
+  if (
+    without.verification.balanceSign !== -1 &&
+    without.stated.openingBalance !== null &&
+    without.stated.closingBalance !== null
+  ) {
+    const owed = assembleRows(
+      kept.map((p) => ({
+        ...p,
+        transactions: p.transactions.map((t) => ({ ...t, amount: -t.amount })),
+      })),
+    );
+    if (
+      owed.verification.balanceSign === -1 &&
+      !better(without.verification, owed.verification)
+    )
+      without = owed;
+  }
+  const withAll = assembleRows(readings);
+  return better(withAll.verification, without.verification)
+    ? withAll
+    : { ...without, offBalanceRows: setAside.length };
+}
+
+function assembleRows(
   readings: PageReading[],
 ): Omit<ExtractedStatement, 'calls' | 'rereads'> {
   // step8: the captions over cheque images are not rows (`dropChequeCaptions`).
@@ -1301,6 +1350,7 @@ export function parseExtraction(reply: string): PageReading {
         amount: typeof t.amount === 'number' ? t.amount : Number(t.amount),
         balanceAfter: num(t.balanceAfter),
         offsetAccount: str(t.offsetAccount) ?? UNCATEGORIZED,
+        ...(t.outsideBalance === true ? { outsideBalance: true } : {}),
       })),
   };
 }

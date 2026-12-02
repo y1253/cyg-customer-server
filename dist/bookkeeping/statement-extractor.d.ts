@@ -25,6 +25,7 @@ export interface ExtractedStatement {
     signFixes: number;
     balanceFixes: number;
     captionRows?: number;
+    offBalanceRows?: number;
     derivedBalances?: number;
     imagePages: ImagePage[];
 }
@@ -96,7 +97,7 @@ export declare const EXTRACTION_SCHEMA: {
             readonly items: {
                 readonly type: "object";
                 readonly additionalProperties: false;
-                readonly required: readonly ["pendingDate", "postingDate", "description", "name", "amount", "balanceAfter", "offsetAccount"];
+                readonly required: readonly ["pendingDate", "postingDate", "description", "name", "amount", "balanceAfter", "offsetAccount", "outsideBalance"];
                 readonly properties: {
                     readonly pendingDate: {
                         type: string[];
@@ -119,6 +120,9 @@ export declare const EXTRACTION_SCHEMA: {
                     readonly offsetAccount: {
                         readonly type: "string";
                         readonly enum: readonly string[];
+                    };
+                    readonly outsideBalance: {
+                        readonly type: "boolean";
                     };
                 };
             };

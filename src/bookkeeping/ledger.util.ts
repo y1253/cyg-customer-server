@@ -12,6 +12,11 @@ export interface ExtractedTransaction {
   /** The running balance printed on the row, if the statement has that column. */
   balanceAfter: number | null;
   offsetAccount: string;
+  /**
+   * 2026-12-02: printed, but does not move the balance the statement prints (a loan's
+   * interest / escrow parts) — set aside before the checks, never booked (`off-balance.util`).
+   */
+  outsideBalance?: boolean;
   /** 0-based page (chunk) the row was read from; set when pages are assembled. */
   page?: number;
   /** step9: where the name came from (`resolveRow`), set by `resolveStatement`. */
