@@ -51,14 +51,15 @@ let StaffRulesService = class StaffRulesService {
                 select: { id: true, matchKey: true, name: true },
             }),
         ]);
+        const orphanRuleIds = (0, staff_rules_pages_util_1.orphanNameRuleIds)(rules, view.names);
         return {
             ...page,
             staffHead: {
                 tax,
                 columns: columns.columns,
                 nameAnswers: columns.nameAnswers,
-                count: view.names.length,
-                orphanRuleIds: (0, staff_rules_pages_util_1.orphanNameRuleIds)(rules, view.names),
+                count: view.names.length + orphanRuleIds.length,
+                orphanRuleIds,
             },
         };
     }
@@ -76,7 +77,7 @@ let StaffRulesService = class StaffRulesService {
             products: items,
             nextOffset,
             total: list.length,
-            count: all.length,
+            count: all.length + (0, staff_rules_pages_util_1.orphanItemRules)(rules, all, '').length,
             orphanItemRules: (0, staff_rules_pages_util_1.orphanItemRules)(rules, all, q).map((i) => ({
                 id: i.id,
                 itemKey: i.itemKey,

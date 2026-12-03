@@ -81,7 +81,7 @@ export interface StaffNamesPage extends NamesPage {
     tax: TaxSettingsView;
     columns: CustomColumnView[];
     nameAnswers: CustomNameAnswerView[];
-    /** Every name of the book, whatever the search. */
+    /** Every name of the book plus the orphan NAME rules, whatever the search. */
     count: number;
     /** NAME rules for names the book does not have (no transactions yet). */
     orphanRuleIds: number[];
@@ -94,7 +94,10 @@ export interface StaffItemsPage {
   nextOffset: number | null;
   /** Items the search keeps. */
   total: number;
-  /** Page 0: every item of the book, and the rules of items with no receipt lines. */
+  /**
+   * Page 0: every item of the book plus the rules of items with no receipt lines (the badge),
+   * and those rules (searched).
+   */
   count?: number;
   orphanItemRules?: StaffItemRuleView[];
 }
@@ -138,14 +141,15 @@ export class StaffRulesService {
         select: { id: true, matchKey: true, name: true },
       }),
     ]);
+    const orphanRuleIds = orphanNameRuleIds(rules, view.names);
     return {
       ...page,
       staffHead: {
         tax,
         columns: columns.columns,
         nameAnswers: columns.nameAnswers,
-        count: view.names.length,
-        orphanRuleIds: orphanNameRuleIds(rules, view.names),
+        count: view.names.length + orphanRuleIds.length,
+        orphanRuleIds,
       },
     };
   }
@@ -169,7 +173,8 @@ export class StaffRulesService {
       products: items,
       nextOffset,
       total: list.length,
-      count: all.length,
+      // The tab lists these rules too, so the badge counts them (C Y G INC: 0 items, 73 rules).
+      count: all.length + orphanItemRules(rules, all, '').length,
       orphanItemRules: orphanItemRules(rules, all, q).map((i) => ({
         id: i.id,
         itemKey: i.itemKey,
