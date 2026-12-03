@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.NamesSearchDto = exports.NamesPageDto = void 0;
+exports.NamesSearchDto = exports.PayeesPageDto = exports.NamesPageDto = void 0;
 exports.namesPageOf = namesPageOf;
 const class_validator_1 = require("class-validator");
 const INT = /^\d+$/;
@@ -50,6 +50,34 @@ function namesPageOf(dto) {
         limit: Math.min(Math.max(Number(dto.limit ?? 40), 1), MAX_PAGE),
     };
 }
+class PayeesPageDto {
+    offset;
+    limit;
+    type;
+    q;
+}
+exports.PayeesPageDto = PayeesPageDto;
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.Matches)(INT),
+    __metadata("design:type", String)
+], PayeesPageDto.prototype, "offset", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.Matches)(INT),
+    __metadata("design:type", String)
+], PayeesPageDto.prototype, "limit", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.Matches)(/^(ALL|Customer|Vendor|Employee|NONE)$/),
+    __metadata("design:type", String)
+], PayeesPageDto.prototype, "type", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(200),
+    __metadata("design:type", String)
+], PayeesPageDto.prototype, "q", void 0);
 class NamesSearchDto {
     q;
 }

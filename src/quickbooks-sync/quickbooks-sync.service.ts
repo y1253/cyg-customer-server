@@ -41,7 +41,14 @@ import {
   type QboBankAccount,
 } from './qbo-bank-match.util';
 import { qboPushState } from './qbo-push-state';
-import { relinkKey, relinkPlan, type QboPayee } from './qbo-relink.util';
+import {
+  refLinkPlan,
+  relinkKey,
+  relinkPlan,
+  wrapperQboType,
+  type PayeeRefRow,
+  type QboPayee,
+} from './qbo-relink.util';
 import {
   parseQboRefs,
   reusableAccount,
@@ -57,8 +64,15 @@ const DEBOUNCE_MS = 2_000;
 const MATCH_DAYS = 90;
 /** QuickBooks transactions read per query for that comparison (its maximum). */
 const MATCH_PAGE = 1000;
+/** step8 (2026-12-03): how long a company's live payee list is kept in memory. */
+const PAYEE_CACHE_MS = 2 * 60_000;
 
 type EntityType = 'Vendor' | 'Customer' | 'Employee';
+
+/** step8 (2026-12-03): what a rename did in QuickBooks (shown to staff when it did not). */
+export type QboRenameResult =
+  | { renamed: true }
+  | { renamed: false; reason: string };
 
 const ENTITY_TYPES: readonly string[] = ['Vendor', 'Customer', 'Employee'];
 const isEntityType = (t: string | null | undefined): t is EntityType =>
@@ -214,6 +228,10 @@ export class QuickBooksSyncService {
   private sweeping = false;
   /** step11 part 6: books whose linked names took QuickBooks' group since this process started. */
   private readonly groupsSynced = new Set<number>();
+  private readonly payeeCache = new Map<
+    number,
+    { at: number; payees: QboPayee[] }
+  >();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -231,6 +249,43 @@ export class QuickBooksSyncService {
         void this.sync(bookId).catch(() => undefined);
       }, DEBOUNCE_MS),
     );
+  }
+
+  /**
+   * step8 (2026-12-03): two minutes after a start, every book of a connected QuickBooks file
+   * (push on or off) is relinked once — names imported before the sub-customer / deposit fixes
+   * take their QuickBooks payee and group without waiting for a push or a "Sync from QuickBooks".
+   */
+  onApplicationBootstrap(): void {
+    setTimeout(() => void this.relinkConnected(), 120_000).unref();
+  }
+
+  async relinkConnected(): Promise<void> {
+    try {
+      const files = await this.prisma.quickBooksAccount.findMany({
+        where: { lastError: null },
+        select: { companyId: true },
+      });
+      if (!files.length) return;
+      const books = await this.prisma.book.findMany({
+        where: {
+          companyId: { in: files.map((f) => f.companyId) },
+          deletedAt: null,
+        },
+        select: { id: true, customerId: true, companyId: true },
+      });
+      for (const b of books) {
+        if (!b.companyId) continue;
+        this.groupsSynced.add(b.id);
+        await this.relinkNames({
+          customerId: b.customerId,
+          bookId: b.id,
+          companyId: b.companyId,
+        });
+      }
+    } catch (err) {
+      this.logger.warn(`QuickBooks boot relink failed: ${String(err)}`);
+    }
   }
 
   @Cron('30 */2 * * * *')
@@ -392,6 +447,152 @@ export class QuickBooksSyncService {
         `book #${bookId}: renamed QuickBooks ${found.type} ${found.id} "${oldName}" → "${newName}"`,
       );
     }
+  }
+
+  /**
+   * step8 (2026-12-03, user: "when updating a name it should be updated in QuickBooks as well"):
+   * a LINKED name / sub-name renamed here renames its QuickBooks payee by its id, whenever the
+   * file is connected (push on or off — user's decision), and its "<name>-mix" twin when there
+   * is one. `{name}` = the name's NEW spelling (a rename moves the link onto it, `copyNameRow`);
+   * `{subNameId}` = the sub-name, already renamed. null = nothing linked / no file (the caller
+   * falls back to `renamePayee`); otherwise whether it was renamed, and why not. Never throws.
+   */
+  async renameLinked(
+    scope: BookScope,
+    target: { name: string } | { subNameId: number },
+  ): Promise<QboRenameResult | null> {
+    const companyId = scope.companyId;
+    if (!companyId) return null;
+    try {
+      const file = await this.prisma.quickBooksAccount.findUnique({
+        where: { companyId },
+        select: { lastError: true },
+      });
+      if (!file) return null;
+      const row =
+        'subNameId' in target
+          ? await this.prisma.subName.findFirst({
+              where: { id: target.subNameId, bookId: scope.bookId },
+              select: { id: true, name: true, qboId: true, qboType: true },
+            })
+          : await this.prisma.ledgerName.findFirst({
+              where: { bookId: scope.bookId, name: target.name },
+              select: { id: true, name: true, qboId: true, qboType: true },
+            });
+      const type = row?.qboType;
+      if (
+        !row?.qboId ||
+        (type !== 'Vendor' && type !== 'Customer' && type !== 'Employee')
+      )
+        return null;
+      if (file.lastError)
+        return {
+          renamed: false,
+          reason: 'QuickBooks needs to be reconnected — it was not renamed there.',
+        };
+      const wanted = qboText(row.name);
+      const current = await this.displayNameOf(companyId, type, row.qboId);
+      if (!current)
+        return {
+          renamed: false,
+          reason: 'Its QuickBooks payee is gone or inactive — nothing was renamed there.',
+        };
+      const save = (linkedAs: string) =>
+        'subNameId' in target
+          ? this.prisma.subName.update({
+              where: { id: row.id },
+              data: { qboLinkedAs: linkedAs },
+            })
+          : this.prisma.ledgerName.update({
+              where: { id: row.id },
+              data: { qboLinkedAs: linkedAs },
+            });
+      if (current === wanted) {
+        await save(wanted);
+        return { renamed: true };
+      }
+      // A person typed this name, so "Acme" → "Acme Inc" is fine here (`mayRenamePayee` guards
+      // the push's automatic renames — the step11 part 9 loop); only a split's "-mix" form is ours.
+      if (/-mix\s*$/i.test(wanted))
+        return {
+          renamed: false,
+          reason: `"${wanted}" is the form QuickBooks uses for split transactions — it was not renamed there.`,
+        };
+      const taken = await this.findEntity(companyId, wanted);
+      if (taken && taken.id !== row.qboId)
+        return {
+          renamed: false,
+          reason: `QuickBooks already has a payee named "${wanted}" — it was not renamed there.`,
+        };
+      await this.client.renamePayee(companyId, type, row.qboId, wanted);
+      await save(wanted);
+      this.forgetPayees(companyId);
+      this.logger.log(
+        `book #${scope.bookId}: renamed QuickBooks ${type} ${row.qboId} "${current}" → "${wanted}"`,
+      );
+      await this.renameMix(companyId, current, wanted);
+      this.syncSoon(scope.bookId);
+      return { renamed: true };
+    } catch (err) {
+      this.logger.warn(
+        `book #${scope.bookId}: QuickBooks rename failed: ${String(err)}`,
+      );
+      return {
+        renamed: false,
+        reason:
+          err instanceof QboCallError
+            ? `QuickBooks refused the new name: ${err.message}`
+            : 'QuickBooks could not be reached — it was not renamed there.',
+      };
+    }
+  }
+
+  /**
+   * step8 (2026-12-03): after a NAME rule renamed a payee — its link renames the QuickBooks
+   * payee (any push state); an unlinked one keeps the old way (`renamePayee`: by its pushed
+   * DisplayName, only while the push is on). Never throws.
+   */
+  async renameName(
+    scope: BookScope,
+    pushedAs: string | null,
+    newName: string | null,
+  ): Promise<QboRenameResult | null> {
+    if (!newName) return null;
+    const linked = await this.renameLinked(scope, { name: newName });
+    if (linked) return linked;
+    this.renamePayee(scope, pushedAs, newName);
+    return null;
+  }
+
+  /** A live payee's DisplayName by its id (QuickBooks lists only active ones); null = none. */
+  private async displayNameOf(
+    companyId: number,
+    type: EntityType,
+    id: string,
+  ): Promise<string | null> {
+    const res = await this.client.query<Record<string, unknown>>(
+      companyId,
+      `select * from ${type} where Id = ${qboQuote(id)}`,
+    );
+    const list = res[type] as Array<{ DisplayName?: unknown }> | undefined;
+    const name = list?.[0]?.DisplayName;
+    return typeof name === 'string' ? name : null;
+  }
+
+  /** The "<old>-mix" payee follows a rename, when QuickBooks has one and the new form is free. */
+  private async renameMix(
+    companyId: number,
+    from: string,
+    to: string,
+  ): Promise<void> {
+    const oldMix = qboPayeeName(from, true);
+    const newMix = qboPayeeName(to, true);
+    if (oldMix === newMix) return;
+    const found = await this.findEntity(companyId, oldMix);
+    if (!found) return;
+    const taken = await this.findEntity(companyId, newMix);
+    if (taken && taken.id !== found.id) return;
+    await this.client.renamePayee(companyId, found.type, found.id, newMix);
   }
 
   private async findEntity(
@@ -649,6 +850,7 @@ export class QuickBooksSyncService {
     if (!scope.companyId) return 0;
     try {
       const payees = await this.qboPayees(scope.companyId);
+      this.payeeCache.set(scope.companyId, { at: Date.now(), payees });
       if (!payees.length) return 0;
       const [names, subs] = await Promise.all([
         this.prisma.ledgerName.findMany({
@@ -709,10 +911,44 @@ export class QuickBooksSyncService {
           },
         });
       }
-      const changed = nameChanges.length + subChanges.length;
-      if (changed)
+      // step8 (2026-12-03): names the spelling could not link — by the payee their rows carry.
+      const linkedNames = new Set(nameChanges.filter((c) => c.id > 0).map((c) => c.id));
+      const linkedSubs = new Set(subChanges.map((c) => c.id));
+      const unlinkedName = new Map<string, number>();
+      for (const n of names)
+        if (!n.qboId && !linkedNames.has(n.id))
+          unlinkedName.set(`n:${relinkKey(n.name)}`, n.id);
+      const unlinked = new Set<string>(unlinkedName.keys());
+      for (const sub of subs)
+        if (!sub.qboId && !linkedSubs.has(sub.id)) unlinked.add(`s:${sub.id}`);
+      const refs = refLinkPlan(
+        await this.payeeRefRows(scope.bookId),
+        payees,
+        unlinked,
+      );
+      for (const [owner, payee] of refs) {
+        const group = await groupForQboType(this.prisma, scope, payee.type);
+        const data = {
+          qboId: payee.id,
+          qboType: payee.type,
+          qboLinkedAs: payee.name,
+          ...(group ? { group } : {}),
+        };
+        if (owner.startsWith('s:'))
+          await this.prisma.subName.update({
+            where: { id: Number(owner.slice(2)) },
+            data,
+          });
+        else {
+          const id = unlinkedName.get(owner);
+          if (id) await this.prisma.ledgerName.update({ where: { id }, data });
+        }
+      }
+      const wrappers = await this.groupWrappers(scope);
+      const changed = nameChanges.length + subChanges.length + refs.size;
+      if (changed || wrappers)
         this.logger.log(
-          `book #${scope.bookId}: linked ${nameChanges.length} name(s) and ${subChanges.length} sub-name(s) to their QuickBooks payee`,
+          `book #${scope.bookId}: linked ${nameChanges.length} name(s) and ${subChanges.length} sub-name(s) to their QuickBooks payee by name, ${refs.size} by their rows; ${wrappers} name(s) with sub-names took their sub-names' group`,
         );
       return changed;
     } catch (err) {
@@ -723,7 +959,91 @@ export class QuickBooksSyncService {
     }
   }
 
-  /** step8: every live Vendor / Customer / Employee (paged, at most 5 000 of each). */
+  /**
+   * step8 (2026-12-03): the payee each top-level row was pushed / pulled with, grouped by whose
+   * row it is (a sub-name's, else its name's) — `refLinkPlan`'s input.
+   */
+  private async payeeRefRows(bookId: number): Promise<PayeeRefRow[]> {
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        name: string | null;
+        subNameId: number | null;
+        pid: string | null;
+        mix: string | null;
+      }>
+    >`SELECT name, subNameId,
+        JSON_UNQUOTE(JSON_EXTRACT(qboRefs, '$.payee.id')) AS pid,
+        JSON_UNQUOTE(JSON_EXTRACT(qboRefs, '$.payee.mix')) AS mix
+      FROM BankTransaction
+      WHERE bookId = ${bookId} AND splitOfId IS NULL AND qboRefs IS NOT NULL
+      GROUP BY name, subNameId, pid, mix`;
+    const out: PayeeRefRow[] = [];
+    for (const r of rows) {
+      const owner = r.subNameId
+        ? `s:${r.subNameId}`
+        : r.name
+          ? `n:${relinkKey(r.name)}`
+          : null;
+      if (!owner) continue;
+      const pid = r.pid && r.pid !== 'null' ? r.pid : null;
+      out.push({ owner, payeeId: pid, mix: r.mix === 'true' });
+    }
+    return out;
+  }
+
+  /**
+   * step8 (2026-12-03): every unlinked name with sub-names takes the group its sub-names'
+   * QuickBooks type gives (`wrapperQboType`) — the Names filter places a name by its own group.
+   * Answers how many changed.
+   */
+  private async groupWrappers(scope: BookScope): Promise<number> {
+    const subs = await this.prisma.subName.findMany({
+      where: { bookId: scope.bookId },
+      select: { nameId: true, qboType: true },
+    });
+    const byName = new Map<number, Array<string | null>>();
+    for (const s of subs) {
+      const list = byName.get(s.nameId) ?? [];
+      list.push(s.qboType);
+      byName.set(s.nameId, list);
+    }
+    if (!byName.size) return 0;
+    const parents = await this.prisma.ledgerName.findMany({
+      where: { id: { in: [...byName.keys()] }, qboId: null },
+      select: { id: true, group: true },
+    });
+    let changed = 0;
+    for (const n of parents) {
+      const type = wrapperQboType(byName.get(n.id) ?? []);
+      if (!type) continue;
+      const group = await groupForQboType(this.prisma, scope, type);
+      if (!group || group === n.group) continue;
+      await this.prisma.ledgerName.update({
+        where: { id: n.id },
+        data: { group },
+      });
+      changed++;
+    }
+    return changed;
+  }
+
+  /**
+   * step8: every live Vendor / Customer / Employee (paged, at most 5 000 of each). step8
+   * (2026-12-03): kept 2 minutes per company — the Rules tab's QuickBooks-style list reads it too.
+   */
+  async livePayees(companyId: number): Promise<QboPayee[]> {
+    const hit = this.payeeCache.get(companyId);
+    if (hit && Date.now() - hit.at < PAYEE_CACHE_MS) return hit.payees;
+    const payees = await this.qboPayees(companyId);
+    this.payeeCache.set(companyId, { at: Date.now(), payees });
+    return payees;
+  }
+
+  /** Drops the cached payee list (after a rename here). */
+  forgetPayees(companyId: number): void {
+    this.payeeCache.delete(companyId);
+  }
+
   private async qboPayees(companyId: number): Promise<QboPayee[]> {
     const out: QboPayee[] = [];
     for (const type of ['Vendor', 'Customer', 'Employee'] as const) {
@@ -736,7 +1056,15 @@ export class QuickBooksSyncService {
         for (const e of list) {
           if (typeof e.Id !== 'string' || e.Active === false) continue;
           if (typeof e.DisplayName !== 'string') continue;
-          out.push({ id: e.Id, type, name: e.DisplayName });
+          out.push({
+            id: e.Id,
+            type,
+            name: e.DisplayName,
+            ...(typeof e.FullyQualifiedName === 'string' &&
+            e.FullyQualifiedName !== e.DisplayName
+              ? { fullName: e.FullyQualifiedName }
+              : {}),
+          });
         }
         if (list.length < MATCH_PAGE) break;
       }

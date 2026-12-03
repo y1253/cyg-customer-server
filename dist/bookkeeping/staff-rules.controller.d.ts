@@ -1,5 +1,5 @@
 import { PrismaService } from '../prisma/prisma.service';
-import { QuickBooksSyncService } from '../quickbooks-sync/quickbooks-sync.service';
+import { QuickBooksSyncService, type QboRenameResult } from '../quickbooks-sync/quickbooks-sync.service';
 import { CustomerAccountsService } from './customer-accounts.service';
 import { CustomColumnsService, type CustomColumnView, type CustomNameAnswerView } from './custom-columns.service';
 import { AddColumnOptionDto, CustomNameAnswerDto } from './dto/custom-column.dto';
@@ -8,11 +8,12 @@ import { NameMemoryService } from './name-memory.service';
 import { ProductMemoryService } from './product-memory.service';
 import { type StaffNameView } from './merge-names';
 import { type StaffBook } from './staff-book.guard';
-import { NamesPageDto } from './dto/names-page.dto';
-import { StaffRulesService, type StaffItemsPage, type StaffNamesPage, type StaffRulesView } from './staff-rules.service';
+import { NamesPageDto, PayeesPageDto } from './dto/names-page.dto';
+import { StaffRulesService, type StaffItemsPage, type StaffNamesPage, type StaffPayeesPage, type StaffRulesView } from './staff-rules.service';
 import { SubNamesService, type SubNameView } from './sub-names.service';
 import { TaxService, type NamesView, type TaxSettingsView } from './tax.service';
 export interface StaffNamesFull {
+    quickbooks?: QboRenameResult;
     names: NamesView;
     subNames: SubNameView[];
     tax: TaxSettingsView;
@@ -45,6 +46,7 @@ export declare class StaffRulesController {
     removeSubName(_companyId: number, id: number, staff: StaffBook): Promise<StaffNamesFull>;
     setNameAnswer(_companyId: number, id: number, staff: StaffBook, dto: CustomNameAnswerDto): Promise<StaffNamesFull>;
     namesPage(_companyId: number, staff: StaffBook, dto: NamesPageDto): Promise<StaffNamesPage>;
+    payeesPage(_companyId: number, staff: StaffBook, dto: PayeesPageDto): Promise<StaffPayeesPage>;
     itemsPage(_companyId: number, staff: StaffBook, dto: NamesPageDto): Promise<StaffItemsPage>;
     namesList(_companyId: number, staff: StaffBook): Promise<StaffNameView[]>;
     mergeNames(_companyId: number, staff: StaffBook, dto: MergeNamesDto): Promise<StaffNameView[]>;

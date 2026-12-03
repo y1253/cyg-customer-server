@@ -753,6 +753,33 @@ export class NameMemoryService implements OnApplicationBootstrap {
   }
 
   /**
+   * step8 (2026-12-03): a merged name's group onto the target when the target has none and no
+   * QuickBooks link of its own (a link's group is QuickBooks'). Never makes a row.
+   */
+  private async carryGroup(
+    scope: BookScope,
+    source: string,
+    into: { subNameId: number } | { name: string },
+  ): Promise<void> {
+    const from = await this.prisma.ledgerName.findFirst({
+      where: { ...scopeWhere(scope), name: source },
+      select: { group: true },
+    });
+    if (!from?.group) return;
+    if ('subNameId' in into) {
+      await this.prisma.subName.updateMany({
+        where: { id: into.subNameId, group: null, qboId: null },
+        data: { group: from.group },
+      });
+      return;
+    }
+    await this.prisma.ledgerName.updateMany({
+      where: { ...scopeWhere(scope), name: into.name, group: null, qboId: null },
+      data: { group: from.group },
+    });
+  }
+
+  /**
    * step9 (2026-11-17, third request): a merged name's / sub-name's profile fields join the
    * target's — a sub-name's own, or a name's `LedgerName` (made when missing). A field the
    * target already has (same kind and value) is not repeated.
@@ -1970,6 +1997,10 @@ export class NameMemoryService implements OnApplicationBootstrap {
           : { nameId: await ledgerNameId(this.prisma, scope, target) },
         true,
       );
+    // step8 (2026-12-03): the merged name's group survives on a target with none of its own
+    // (a QuickBooks Customer merged into an unlinked name stays a Customer). Its QuickBooks
+    // link does NOT move — QuickBooks itself is never merged (step11 part 7).
+    await this.carryGroup(scope, source, sub ? { subNameId: sub.id } : { name: target });
     await this.prisma.ledgerName.deleteMany({
       where: { ...scopeWhere(scope), name: source },
     });

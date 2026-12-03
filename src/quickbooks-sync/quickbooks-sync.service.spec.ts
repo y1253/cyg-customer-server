@@ -398,3 +398,109 @@ describe('QuickBooksSyncService — kept payee and accounts', () => {
     });
   });
 });
+
+/** step8 (2026-12-03): a linked name renamed here renames its QuickBooks payee, push on or off. */
+describe('QuickBooksSyncService — renameLinked', () => {
+  const scope = { customerId: 1, bookId: 2, companyId: 3 };
+  const make = (opts: {
+    file?: { lastError: string | null } | null;
+    sub?: Record<string, unknown> | null;
+    entities?: Record<string, Array<Record<string, unknown>>>;
+  }) => {
+    const subUpdate = jest.fn().mockResolvedValue({});
+    const renamePayee = jest.fn().mockResolvedValue({});
+    const query = jest.fn((_c: number, q: string) => {
+      const type = /from (\w+)/.exec(q)?.[1] ?? '';
+      const list = opts.entities?.[type] ?? [];
+      const id = /Id = '(\d+)'/.exec(q)?.[1];
+      const name = /DisplayName = '([^']*)'/.exec(q)?.[1];
+      return Promise.resolve({
+        [type]: list.filter(
+          (e) => (!id || e.Id === id) && (!name || e.DisplayName === name),
+        ),
+      });
+    });
+    const service = new QuickBooksSyncService(
+      {
+        quickBooksAccount: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValue(
+              opts.file === undefined ? { lastError: null } : opts.file,
+            ),
+        },
+        subName: {
+          findFirst: jest.fn().mockResolvedValue(opts.sub ?? null),
+          update: subUpdate,
+        },
+      } as never,
+      { query, renamePayee } as never,
+      {} as never,
+    );
+    jest.spyOn(service, 'syncSoon').mockImplementation(() => undefined);
+    return { service, renamePayee, subUpdate };
+  };
+  const linkedSub = {
+    id: 9,
+    name: 'Walmart - Office Supplies',
+    qboId: '11',
+    qboType: 'Vendor',
+  };
+
+  it('renames the linked payee by its id and remembers the new spelling', async () => {
+    const { service, renamePayee, subUpdate } = make({
+      sub: linkedSub,
+      entities: { Vendor: [{ Id: '11', DisplayName: 'Walmart - Office' }] },
+    });
+    await expect(
+      service.renameLinked(scope, { subNameId: 9 }),
+    ).resolves.toEqual({ renamed: true });
+    expect(renamePayee).toHaveBeenCalledWith(
+      3,
+      'Vendor',
+      '11',
+      'Walmart - Office Supplies',
+    );
+    expect(subUpdate).toHaveBeenCalledWith({
+      where: { id: 9 },
+      data: { qboLinkedAs: 'Walmart - Office Supplies' },
+    });
+  });
+
+  it('says so when QuickBooks already has the new name', async () => {
+    const { service, renamePayee } = make({
+      sub: linkedSub,
+      entities: {
+        Vendor: [
+          { Id: '11', DisplayName: 'Walmart - Office' },
+          { Id: '12', DisplayName: 'Walmart - Office Supplies' },
+        ],
+      },
+    });
+    const res = await service.renameLinked(scope, { subNameId: 9 });
+    expect(res).toMatchObject({ renamed: false });
+    expect(renamePayee).not.toHaveBeenCalled();
+  });
+
+  it('nothing linked, or no QuickBooks file = null (the old way decides)', async () => {
+    const unlinked = make({ sub: { ...linkedSub, qboId: null } });
+    await expect(
+      unlinked.service.renameLinked(scope, { subNameId: 9 }),
+    ).resolves.toBeNull();
+    const noFile = make({ file: null, sub: linkedSub });
+    await expect(
+      noFile.service.renameLinked(scope, { subNameId: 9 }),
+    ).resolves.toBeNull();
+  });
+
+  it('a reconnect is reported, not attempted', async () => {
+    const { service, renamePayee } = make({
+      file: { lastError: 'invalid_grant' },
+      sub: linkedSub,
+    });
+    await expect(
+      service.renameLinked(scope, { subNameId: 9 }),
+    ).resolves.toMatchObject({ renamed: false });
+    expect(renamePayee).not.toHaveBeenCalled();
+  });
+});

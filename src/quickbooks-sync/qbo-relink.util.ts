@@ -5,6 +5,8 @@ export interface QboPayee {
   id: string;
   type: 'Vendor' | 'Customer' | 'Employee';
   name: string;
+  /** step8 (2026-12-03): "Parent:Child" for a sub-customer — what its transactions call it. */
+  fullName?: string;
 }
 
 /** A name or sub-name of ours with its current link (null = not linked). */
@@ -48,6 +50,13 @@ export function relinkPlan(
     // Two payees of one spelling (QuickBooks should refuse it): match neither.
     byKey.set(key, byKey.has(key) ? null : p);
   }
+  // step8 (2026-12-03): a sub-customer is also found by its "Parent:Child" name (what the
+  // import and the pull call it); a DisplayName of that spelling always wins.
+  for (const p of payees) {
+    if (!p.id || !p.fullName || isMix(p.name)) continue;
+    const key = relinkKey(p.fullName);
+    if (key && key !== relinkKey(p.name) && !byKey.has(key)) byKey.set(key, p);
+  }
   const out: RelinkChange[] = [];
   for (const t of targets) {
     const key = relinkKey(t.name);
@@ -58,4 +67,65 @@ export function relinkPlan(
     out.push({ id: t.id, qboId: p.id, qboType: p.type, linkedAs: p.name });
   }
   return out;
+}
+
+/** One group of a book's top-level rows: whose they are and the QuickBooks payee they carry. */
+export interface PayeeRefRow {
+  /** `n:<name key>` for a name's own rows, `s:<sub-name id>` for a sub-name's. */
+  owner: string;
+  /** `qboRefs.payee.id` — null when the row carries none. */
+  payeeId: string | null;
+  /** `qboRefs.payee.mix` — a "<name>-mix" payee never links a name. */
+  mix: boolean;
+}
+
+/**
+ * step8 (2026-12-03): links a name / sub-name the spelling could not — every one of its rows
+ * that carries a QuickBooks payee (`qboRefs.payee`, written by the push and by "Sync from
+ * QuickBooks") points at the SAME live payee, so that payee is it. Two payees, a "-mix"
+ * payee, or a payee QuickBooks no longer has = left alone. Only unlinked owners are asked.
+ */
+export function refLinkPlan(
+  rows: readonly PayeeRefRow[],
+  payees: readonly QboPayee[],
+  unlinked: ReadonlySet<string>,
+): Map<string, QboPayee> {
+  const live = new Map(
+    payees.filter((p) => p.id && !isMix(p.name)).map((p) => [p.id, p]),
+  );
+  const seen = new Map<string, Set<string> | null>();
+  for (const r of rows) {
+    if (!unlinked.has(r.owner) || !r.payeeId) continue;
+    if (seen.get(r.owner) === null) continue;
+    if (r.mix) {
+      seen.set(r.owner, null);
+      continue;
+    }
+    const ids = seen.get(r.owner) ?? new Set<string>();
+    ids.add(r.payeeId);
+    seen.set(r.owner, ids);
+  }
+  const out = new Map<string, QboPayee>();
+  for (const [owner, ids] of seen) {
+    if (!ids || ids.size !== 1) continue;
+    const payee = live.get([...ids][0]);
+    if (payee) out.set(owner, payee);
+  }
+  return out;
+}
+
+/**
+ * step8 (2026-12-03): a name with sub-names is never a QuickBooks payee itself, so it has no
+ * link — but the Names filter places it by its OWN group. It takes the type its linked
+ * sub-names share (all one type); mixed types or none = null (its category decides, as before).
+ */
+export function wrapperQboType(
+  subTypes: ReadonlyArray<string | null>,
+): QboPayee['type'] | null {
+  const types = new Set(subTypes.filter((t): t is string => !!t));
+  if (types.size !== 1) return null;
+  const [type] = [...types];
+  return type === 'Vendor' || type === 'Customer' || type === 'Employee'
+    ? type
+    : null;
 }

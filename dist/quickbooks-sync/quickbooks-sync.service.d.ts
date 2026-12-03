@@ -3,7 +3,14 @@ import { type BookScope } from '../bookkeeping/scope';
 import { TaxService } from '../bookkeeping/tax.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { qboAccountType, type QboPayeeLink } from './qbo-mapping.util';
+import { type QboPayee } from './qbo-relink.util';
 import { QboSystemClient } from './qbo-system.client';
+export type QboRenameResult = {
+    renamed: true;
+} | {
+    renamed: false;
+    reason: string;
+};
 export declare const QBO_PULLED_HASH = "pulled";
 export declare class QuickBooksSyncService {
     private readonly prisma;
@@ -15,14 +22,25 @@ export declare class QuickBooksSyncService {
     private readonly timers;
     private sweeping;
     private readonly groupsSynced;
+    private readonly payeeCache;
     constructor(prisma: PrismaService, client: QboSystemClient, tax: TaxService);
     syncSoon(bookId: number): void;
+    onApplicationBootstrap(): void;
+    relinkConnected(): Promise<void>;
     sweep(): Promise<void>;
     sync(bookId: number): Promise<void>;
     forgetRows(where: Prisma.BankTransactionWhereInput): Promise<void>;
     pushedPayee(scope: BookScope, matchKey: string): Promise<string | null>;
     renamePayee(scope: BookScope, from: string | null, to: string | null): void;
     private renameNow;
+    renameLinked(scope: BookScope, target: {
+        name: string;
+    } | {
+        subNameId: number;
+    }): Promise<QboRenameResult | null>;
+    renameName(scope: BookScope, pushedAs: string | null, newName: string | null): Promise<QboRenameResult | null>;
+    private displayNameOf;
+    private renameMix;
     private findEntity;
     private runBook;
     private removeOrphans;
@@ -31,6 +49,10 @@ export declare class QuickBooksSyncService {
     ensureClass(scope: BookScope, name: string): Promise<boolean>;
     private ensureNow;
     relinkNames(scope: BookScope): Promise<number>;
+    private payeeRefRows;
+    private groupWrappers;
+    livePayees(companyId: number): Promise<QboPayee[]>;
+    forgetPayees(companyId: number): void;
     private qboPayees;
     private syncLinkedGroups;
     private taxCodes;

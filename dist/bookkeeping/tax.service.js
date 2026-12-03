@@ -1246,6 +1246,9 @@ let TaxService = class TaxService {
                 taxExempt: true,
                 fields: true,
                 manual: true,
+                qboId: true,
+                qboType: true,
+                qboLinkedAs: true,
             },
         });
         const from = rows.find((r) => keys.has((0, tax_util_1.nameTaxKey)(r.name)));
@@ -1254,6 +1257,11 @@ let TaxService = class TaxService {
         const there = rows.find((r) => (0, tax_util_1.nameTaxKey)(r.name) === target);
         if (there) {
             await (0, custom_column_defaults_1.moveNameAnswers)(this.prisma, { nameId: from.id }, { nameId: there.id });
+            if (!there.group && !there.qboId && from.group)
+                await this.prisma.ledgerName.update({
+                    where: { id: there.id },
+                    data: { group: from.group },
+                });
             return;
         }
         const made = await this.prisma.ledgerName.create({
@@ -1264,9 +1272,17 @@ let TaxService = class TaxService {
                 taxExempt: from.taxExempt,
                 fields: from.fields ?? client_1.Prisma.DbNull,
                 manual: from.manual,
+                qboId: from.qboId,
+                qboType: from.qboType,
+                qboLinkedAs: from.qboLinkedAs,
             },
             select: { id: true },
         });
+        if (from.qboId)
+            await this.prisma.ledgerName.update({
+                where: { id: from.id },
+                data: { qboId: null, qboType: null, qboLinkedAs: null },
+            });
         await (0, custom_column_defaults_1.moveNameAnswers)(this.prisma, { nameId: from.id }, { nameId: made.id });
     }
     async moveSubNames(scope, oldNames, newName) {

@@ -481,6 +481,25 @@ let NameMemoryService = NameMemoryService_1 = class NameMemoryService {
             throw new common_1.NotFoundException('Sub-name not found');
         return { ...sub, parent: parent.name };
     }
+    async carryGroup(scope, source, into) {
+        const from = await this.prisma.ledgerName.findFirst({
+            where: { ...(0, scope_1.scopeWhere)(scope), name: source },
+            select: { group: true },
+        });
+        if (!from?.group)
+            return;
+        if ('subNameId' in into) {
+            await this.prisma.subName.updateMany({
+                where: { id: into.subNameId, group: null, qboId: null },
+                data: { group: from.group },
+            });
+            return;
+        }
+        await this.prisma.ledgerName.updateMany({
+            where: { ...(0, scope_1.scopeWhere)(scope), name: into.name, group: null, qboId: null },
+            data: { group: from.group },
+        });
+    }
     async addFields(scope, raw, into) {
         const extra = (0, tax_service_1.parseNameFields)(raw);
         if (!extra.length)
@@ -1274,6 +1293,7 @@ let NameMemoryService = NameMemoryService_1 = class NameMemoryService {
             await (0, custom_column_defaults_1.moveNameAnswers)(this.prisma, { nameId: own.id }, sub
                 ? { subNameId: sub.id }
                 : { nameId: await (0, sub_name_parents_1.ledgerNameId)(this.prisma, scope, target) }, true);
+        await this.carryGroup(scope, source, sub ? { subNameId: sub.id } : { name: target });
         await this.prisma.ledgerName.deleteMany({
             where: { ...(0, scope_1.scopeWhere)(scope), name: source },
         });

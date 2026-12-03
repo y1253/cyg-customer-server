@@ -32,6 +32,19 @@ export function namesPageOf(dto: NamesPageDto): {
   };
 }
 
+/**
+ * step8 (2026-12-03): `GET staff/books/:companyId/rules/payees-page` — the QuickBooks-style
+ * list; `type` = ALL / Customer / Vendor / Employee / NONE (not in QuickBooks yet).
+ */
+export class PayeesPageDto {
+  @IsOptional() @Matches(INT) offset?: string;
+  @IsOptional() @Matches(INT) limit?: string;
+  @IsOptional()
+  @Matches(/^(ALL|Customer|Vendor|Employee|NONE)$/)
+  type?: string;
+  @IsOptional() @IsString() @MaxLength(200) q?: string;
+}
+
 /** `GET bookkeeping/names/unrecognized` — the nameless descriptions the search keeps. */
 export class NamesSearchDto {
   @IsOptional() @IsString() @MaxLength(200) q?: string;

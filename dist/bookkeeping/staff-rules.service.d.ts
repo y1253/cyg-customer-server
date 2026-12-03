@@ -6,7 +6,9 @@ import { NamesQueryService, type NamesPage } from './names-query.service';
 import { ProductMemoryService } from './product-memory.service';
 import type { ProductView } from './product-memory.util';
 import { type BookScope } from './scope';
-import { TaxService, type TaxSettingsView } from './tax.service';
+import { TaxService, type NameGroupView, type NamesView, type TaxSettingsView } from './tax.service';
+import { QuickBooksSyncService, type QboRenameResult } from '../quickbooks-sync/quickbooks-sync.service';
+import { type PayeeFilter, type PayeeRow } from './payees.util';
 export interface StaffNameRuleView {
     id: number;
     matchType: 'NAME' | 'DESCRIPTION' | 'CONTAINS';
@@ -26,6 +28,7 @@ export interface StaffItemRuleView {
     updatedAt: string;
 }
 export interface StaffRulesView {
+    quickbooks?: QboRenameResult;
     descriptions: StaffNameRuleView[];
     names: StaffNameRuleView[];
     items: StaffItemRuleView[];
@@ -39,6 +42,22 @@ export interface StaffNamesPage extends NamesPage {
         nameAnswers: CustomNameAnswerView[];
         count: number;
         orphanRuleIds: number[];
+    };
+}
+export interface StaffPayeesPage {
+    rows: PayeeRow[];
+    nextOffset: number | null;
+    total: number;
+    subDescriptions: NamesView['subDescriptions'];
+    subContains: NamesView['subContains'];
+    head?: {
+        connected: boolean;
+        reason: string | null;
+        counts: Record<string, number>;
+        groups: NameGroupView[];
+        tax: TaxSettingsView;
+        columns: CustomColumnView[];
+        nameAnswers: CustomNameAnswerView[];
     };
 }
 export interface StaffItemsPage {
@@ -56,7 +75,9 @@ export declare class StaffRulesService {
     private readonly namesQuery;
     private readonly tax;
     private readonly columns;
-    constructor(prisma: PrismaService, accounts: CustomerAccountsService, nameMemory: NameMemoryService, productMemory: ProductMemoryService, namesQuery: NamesQueryService, tax: TaxService, columns: CustomColumnsService);
+    private readonly qbo;
+    constructor(prisma: PrismaService, accounts: CustomerAccountsService, nameMemory: NameMemoryService, productMemory: ProductMemoryService, namesQuery: NamesQueryService, tax: TaxService, columns: CustomColumnsService, qbo: QuickBooksSyncService);
+    payeesPage(scope: BookScope, q: string, filter: PayeeFilter, offset: number, limit: number): Promise<StaffPayeesPage>;
     namesPage(scope: BookScope, q: string, offset: number, limit: number): Promise<StaffNamesPage>;
     itemsPage(scope: BookScope, q: string, offset: number, limit: number): Promise<StaffItemsPage>;
     view(scope: BookScope): Promise<StaffRulesView>;

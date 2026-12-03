@@ -167,7 +167,8 @@ let BookkeepingController = class BookkeepingController {
             replace: dto.replace,
             subNameId: dto.subNameId ?? null,
         });
-        this.qbo.renamePayee(scope, pushedAs, name);
+        if (dto.matchType === 'NAME')
+            void this.qbo.renameName(scope, pushedAs, name).catch(() => undefined);
         return this.tax.names(scope);
     }
     async editTransaction(scope, id, dto) {
@@ -225,6 +226,8 @@ let BookkeepingController = class BookkeepingController {
     }
     async setSubNameSettings(scope, id, dto) {
         await this.subNames.setSettings(scope, id, dto);
+        if (dto.name !== undefined)
+            await this.qbo.renameLinked(scope, { subNameId: id });
         this.qbo.pushProfileSoon(scope, { subNameId: id });
     }
     setSubNameParent(scope, id, dto) {

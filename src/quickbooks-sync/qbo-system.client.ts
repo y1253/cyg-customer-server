@@ -65,6 +65,19 @@ export class QboSystemClient {
     >(companyId, 'update', { entity, id, body });
   }
 
+  /**
+   * step8 (2026-12-03): rename ONE payee (its DisplayName). Allowed whenever the file is
+   * connected — the push on or off.
+   */
+  renamePayee(
+    companyId: number,
+    entity: 'Vendor' | 'Customer' | 'Employee',
+    id: string,
+    displayName: string,
+  ) {
+    return this.post(companyId, 'rename-payee', { entity, id, displayName });
+  }
+
   remove(companyId: number, entity: 'Purchase' | 'Deposit', id: string) {
     return this.post(companyId, 'remove', { entity, id });
   }

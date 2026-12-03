@@ -18,6 +18,7 @@ export declare class QboSystemClient {
         Id?: string;
         TotalAmt?: number;
     } | undefined>>;
+    renamePayee(companyId: number, entity: 'Vendor' | 'Customer' | 'Employee', id: string, displayName: string): Promise<unknown>;
     remove(companyId: number, entity: 'Purchase' | 'Deposit', id: string): Promise<unknown>;
     private post;
 }

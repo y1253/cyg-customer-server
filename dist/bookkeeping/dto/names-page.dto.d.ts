@@ -10,6 +10,12 @@ export declare function namesPageOf(dto: NamesPageDto): {
     offset: number;
     limit: number;
 };
+export declare class PayeesPageDto {
+    offset?: string;
+    limit?: string;
+    type?: string;
+    q?: string;
+}
 export declare class NamesSearchDto {
     q?: string;
 }

@@ -1895,6 +1895,9 @@ export class TaxService {
         taxExempt: true,
         fields: true,
         manual: true,
+        qboId: true,
+        qboType: true,
+        qboLinkedAs: true,
       },
     });
     const from = rows.find((r) => keys.has(nameTaxKey(r.name)));
@@ -1907,8 +1910,17 @@ export class TaxService {
         { nameId: from.id },
         { nameId: there.id },
       );
+      // step8 (2026-12-03): a target with no group of its own takes the old name's (a
+      // QuickBooks Customer stays a Customer); its own QuickBooks link is never replaced.
+      if (!there.group && !there.qboId && from.group)
+        await this.prisma.ledgerName.update({
+          where: { id: there.id },
+          data: { group: from.group },
+        });
       return;
     }
+    // step8 (2026-12-03): a rename is the SAME QuickBooks payee — its link moves to the new
+    // name (it used to be dropped, so the renamed name fell back to its category's group).
     const made = await this.prisma.ledgerName.create({
       data: {
         ...scopeWhere(scope),
@@ -1917,9 +1929,17 @@ export class TaxService {
         taxExempt: from.taxExempt,
         fields: (from.fields as Prisma.InputJsonValue | null) ?? Prisma.DbNull,
         manual: from.manual,
+        qboId: from.qboId,
+        qboType: from.qboType,
+        qboLinkedAs: from.qboLinkedAs,
       },
       select: { id: true },
     });
+    if (from.qboId)
+      await this.prisma.ledgerName.update({
+        where: { id: from.id },
+        data: { qboId: null, qboType: null, qboLinkedAs: null },
+      });
     await moveNameAnswers(
       this.prisma,
       { nameId: from.id },

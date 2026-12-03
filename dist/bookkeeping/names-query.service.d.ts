@@ -23,7 +23,12 @@ export declare class NamesQueryService {
     private readonly tax;
     private readonly subNames;
     constructor(tax: TaxService, subNames: SubNamesService);
-    private load;
+    load(scope: BookScope, rawQ: string | undefined): Promise<{
+        q: string;
+        view: NamesView;
+        subs: Map<string, SubNameView[]>;
+        hits: Map<string, Set<string>>;
+    }>;
     page(scope: BookScope, query: {
         filter: string;
         q?: string;

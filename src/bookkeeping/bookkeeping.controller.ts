@@ -347,7 +347,9 @@ export class BookkeepingController {
       replace: dto.replace,
       subNameId: dto.subNameId ?? null,
     });
-    this.qbo.renamePayee(scope, pushedAs, name);
+    // step8 (2026-12-03): a linked payee is renamed by its id, push on or off.
+    if (dto.matchType === 'NAME')
+      void this.qbo.renameName(scope, pushedAs, name).catch(() => undefined);
     return this.tax.names(scope);
   }
 
@@ -492,6 +494,9 @@ export class BookkeepingController {
     @Body() dto: SubNameSettingsDto,
   ): Promise<void> {
     await this.subNames.setSettings(scope, id, dto);
+    // step8 (2026-12-03): a linked sub-name's new name reaches QuickBooks, push on or off.
+    if (dto.name !== undefined)
+      await this.qbo.renameLinked(scope, { subNameId: id });
     // step11 part 5: its name and profile follow in QuickBooks.
     this.qbo.pushProfileSoon(scope, { subNameId: id });
   }

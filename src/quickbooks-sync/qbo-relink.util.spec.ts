@@ -1,4 +1,10 @@
-import { relinkPlan, type QboPayee, type RelinkTarget } from './qbo-relink.util';
+import {
+  refLinkPlan,
+  relinkPlan,
+  wrapperQboType,
+  type QboPayee,
+  type RelinkTarget,
+} from './qbo-relink.util';
 
 const t = (
   id: number,
@@ -69,5 +75,90 @@ describe('relinkPlan', () => {
         [p('1', 'Vendor', 'Same'), p('2', 'Customer', 'same')],
       ),
     ).toEqual([]);
+  });
+});
+
+describe('relinkPlan — sub-customers (step8 2026-12-03)', () => {
+  it('finds a sub-customer by its "Parent:Child" name', () => {
+    expect(
+      relinkPlan(
+        [t(7, '2 - CAD:9528-8924 QC inc. Ultimate leasing')],
+        [
+          {
+            ...p('88', 'Customer', '9528-8924 QC inc. Ultimate leasing'),
+            fullName: '2 - CAD:9528-8924 QC inc. Ultimate leasing',
+          },
+        ],
+      ),
+    ).toEqual([
+      {
+        id: 7,
+        qboId: '88',
+        qboType: 'Customer',
+        linkedAs: '9528-8924 QC inc. Ultimate leasing',
+      },
+    ]);
+  });
+
+  it('a DisplayName of that spelling wins over a full name', () => {
+    expect(
+      relinkPlan(
+        [t(8, 'A:B')],
+        [
+          { ...p('1', 'Customer', 'B'), fullName: 'A:B' },
+          p('2', 'Vendor', 'A:B'),
+        ],
+      ),
+    ).toEqual([{ id: 8, qboId: '2', qboType: 'Vendor', linkedAs: 'A:B' }]);
+  });
+});
+
+describe('refLinkPlan (step8 2026-12-03)', () => {
+  const payees = [
+    p('640', 'Customer', 'Acme'),
+    p('641', 'Vendor', 'Acme Supply'),
+    p('700', 'Vendor', 'Walmart-mix'),
+  ];
+  const unlinked = new Set(['n:acme inc', 's:12', 'n:two', 'n:mixed', 'n:gone']);
+
+  it('links an owner whose rows all carry one live payee', () => {
+    const plan = refLinkPlan(
+      [
+        { owner: 'n:acme inc', payeeId: '640', mix: false },
+        { owner: 'n:acme inc', payeeId: null, mix: false },
+        { owner: 's:12', payeeId: '641', mix: false },
+      ],
+      payees,
+      unlinked,
+    );
+    expect([...plan].map(([o, q]) => [o, q.id])).toEqual([
+      ['n:acme inc', '640'],
+      ['s:12', '641'],
+    ]);
+  });
+
+  it('two payees, a -mix payee, a gone payee or an already linked owner = nothing', () => {
+    const plan = refLinkPlan(
+      [
+        { owner: 'n:two', payeeId: '640', mix: false },
+        { owner: 'n:two', payeeId: '641', mix: false },
+        { owner: 'n:mixed', payeeId: '700', mix: true },
+        { owner: 'n:gone', payeeId: '999', mix: false },
+        { owner: 'n:linked', payeeId: '640', mix: false },
+      ],
+      payees,
+      unlinked,
+    );
+    expect(plan.size).toBe(0);
+  });
+});
+
+describe('wrapperQboType (step8 2026-12-03)', () => {
+  it('takes the type every linked sub-name shares', () => {
+    expect(wrapperQboType(['Customer', null, 'Customer'])).toBe('Customer');
+  });
+  it('mixed types or no link = none', () => {
+    expect(wrapperQboType(['Customer', 'Vendor'])).toBeNull();
+    expect(wrapperQboType([null, null])).toBeNull();
   });
 });

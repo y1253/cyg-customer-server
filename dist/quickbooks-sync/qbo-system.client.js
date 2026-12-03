@@ -40,6 +40,9 @@ let QboSystemClient = class QboSystemClient {
     update(companyId, entity, id, body) {
         return this.post(companyId, 'update', { entity, id, body });
     }
+    renamePayee(companyId, entity, id, displayName) {
+        return this.post(companyId, 'rename-payee', { entity, id, displayName });
+    }
     remove(companyId, entity, id) {
         return this.post(companyId, 'remove', { entity, id });
     }

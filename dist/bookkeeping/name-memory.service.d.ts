@@ -46,6 +46,7 @@ export declare class NameMemoryService implements OnApplicationBootstrap {
     private moveSubNameRows;
     isWrapper(scope: BookScope, name: string): Promise<boolean>;
     private subNameOfBook;
+    private carryGroup;
     private addFields;
     resetRule(scope: BookScope, input: Parameters<NameMemoryService['applyReset']>[1]): Promise<void>;
     syncSubNameRules(scope: BookScope, parentIds: number[]): Promise<void>;

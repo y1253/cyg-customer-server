@@ -22,6 +22,9 @@ const name_memory_util_1 = require("./name-memory.util");
 const scope_1 = require("./scope");
 const staff_rules_pages_util_1 = require("./staff-rules-pages.util");
 const tax_service_1 = require("./tax.service");
+const quickbooks_sync_service_1 = require("../quickbooks-sync/quickbooks-sync.service");
+const tax_util_1 = require("./tax.util");
+const payees_util_1 = require("./payees.util");
 let StaffRulesService = class StaffRulesService {
     prisma;
     accounts;
@@ -30,7 +33,8 @@ let StaffRulesService = class StaffRulesService {
     namesQuery;
     tax;
     columns;
-    constructor(prisma, accounts, nameMemory, productMemory, namesQuery, tax, columns) {
+    qbo;
+    constructor(prisma, accounts, nameMemory, productMemory, namesQuery, tax, columns, qbo) {
         this.prisma = prisma;
         this.accounts = accounts;
         this.nameMemory = nameMemory;
@@ -38,6 +42,95 @@ let StaffRulesService = class StaffRulesService {
         this.namesQuery = namesQuery;
         this.tax = tax;
         this.columns = columns;
+        this.qbo = qbo;
+    }
+    async payeesPage(scope, q, filter, offset, limit) {
+        const empty = (reason) => ({
+            rows: [],
+            nextOffset: null,
+            total: 0,
+            subDescriptions: {},
+            subContains: {},
+            ...(offset === 0 && {
+                head: {
+                    connected: false,
+                    reason,
+                    counts: {},
+                    groups: [],
+                    tax: null,
+                    columns: [],
+                    nameAnswers: [],
+                },
+            }),
+        });
+        if (!scope.companyId)
+            return empty('This book has no company.');
+        const file = await this.prisma.quickBooksAccount.findUnique({
+            where: { companyId: scope.companyId },
+            select: { lastError: true },
+        });
+        if (!file)
+            return empty('QuickBooks is not connected.');
+        if (file.lastError)
+            return empty('QuickBooks needs to be reconnected.');
+        let payees;
+        try {
+            payees = await this.qbo.livePayees(scope.companyId);
+        }
+        catch (err) {
+            return empty(`QuickBooks could not be read: ${String(err)}`);
+        }
+        const [loaded, names, subs] = await Promise.all([
+            this.namesQuery.load(scope, q),
+            this.prisma.ledgerName.findMany({
+                where: { bookId: scope.bookId },
+                select: { name: true, qboId: true },
+            }),
+            this.prisma.subName.findMany({
+                where: { bookId: scope.bookId },
+                select: { id: true, qboId: true, splitKey: true },
+            }),
+        ]);
+        const nameLinks = new Map(names.map((n) => [(0, tax_util_1.nameTaxKey)(n.name), { qboId: n.qboId }]));
+        const subLinks = new Map(subs.map((s) => [s.id, { qboId: s.qboId, splitKey: s.splitKey }]));
+        const all = (0, payees_util_1.buildPayeeRows)({
+            payees,
+            names: loaded.view.names,
+            subs: [...loaded.subs.values()].flat(),
+            nameLinks,
+            subLinks,
+        });
+        const searched = all.filter((r) => (0, payees_util_1.payeeMatches)(r, loaded.view, { q: loaded.q, hits: loaded.hits }));
+        const list = filter === 'ALL'
+            ? searched
+            : searched.filter((r) => (0, payees_util_1.payeeFilterOf)(r) === filter);
+        const { items, nextOffset } = (0, names_query_util_1.pageOfNames)(list, offset, limit);
+        const ids = items.flatMap((r) => r.entries.flatMap((e) => (e.kind === 'sub' ? [e.sub.id] : [])));
+        const page = {
+            rows: items,
+            nextOffset,
+            total: list.length,
+            subDescriptions: (0, names_query_util_1.pickSubs)(loaded.view.subDescriptions, ids),
+            subContains: (0, names_query_util_1.pickSubs)(loaded.view.subContains, ids),
+        };
+        if (offset !== 0)
+            return page;
+        const [tax, columns] = await Promise.all([
+            this.tax.settings(scope),
+            this.columns.view(scope),
+        ]);
+        return {
+            ...page,
+            head: {
+                connected: true,
+                reason: null,
+                counts: (0, payees_util_1.payeeCounts)(searched),
+                groups: loaded.view.groups,
+                tax,
+                columns: columns.columns,
+                nameAnswers: columns.nameAnswers,
+            },
+        };
     }
     async namesPage(scope, q, offset, limit) {
         const { page, view } = await this.namesQuery.pageWithView(scope, { filter: 'ALL', q }, offset, limit);
@@ -173,6 +266,7 @@ exports.StaffRulesService = StaffRulesService = __decorate([
         product_memory_service_1.ProductMemoryService,
         names_query_service_1.NamesQueryService,
         tax_service_1.TaxService,
-        custom_columns_service_1.CustomColumnsService])
+        custom_columns_service_1.CustomColumnsService,
+        quickbooks_sync_service_1.QuickBooksSyncService])
 ], StaffRulesService);
 //# sourceMappingURL=staff-rules.service.js.map

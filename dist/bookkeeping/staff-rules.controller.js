@@ -27,6 +27,7 @@ const merge_names_1 = require("./merge-names");
 const scope_1 = require("./scope");
 const staff_book_guard_1 = require("./staff-book.guard");
 const names_page_dto_1 = require("./dto/names-page.dto");
+const payees_util_1 = require("./payees.util");
 const staff_rules_service_1 = require("./staff-rules.service");
 const sub_names_service_1 = require("./sub-names.service");
 const tax_service_1 = require("./tax.service");
@@ -111,8 +112,14 @@ let StaffRulesController = StaffRulesController_1 = class StaffRulesController {
     }
     async setSubNameSettings(_companyId, id, staff, dto) {
         await this.subNames.setSettings(staff.scope, id, dto);
+        const quickbooks = dto.name !== undefined
+            ? await this.qbo.renameLinked(staff.scope, { subNameId: id })
+            : null;
         this.qbo.pushProfileSoon(staff.scope, { subNameId: id });
-        return this.changed(staff, `changed the settings of sub-name #${id}`);
+        return {
+            ...(await this.changed(staff, `changed the settings of sub-name #${id}`)),
+            ...(quickbooks && { quickbooks }),
+        };
     }
     async setSubNameCategory(_companyId, id, staff, dto) {
         await this.subNames.setCategory(staff.scope, id, dto.category);
@@ -129,6 +136,10 @@ let StaffRulesController = StaffRulesController_1 = class StaffRulesController {
     namesPage(_companyId, staff, dto) {
         const { q, offset, limit } = (0, names_page_dto_1.namesPageOf)(dto);
         return this.rules.namesPage(staff.scope, q, offset, limit);
+    }
+    payeesPage(_companyId, staff, dto) {
+        const { q, offset, limit } = (0, names_page_dto_1.namesPageOf)(dto);
+        return this.rules.payeesPage(staff.scope, q, (0, payees_util_1.parsePayeeFilter)(dto.type), offset, limit);
     }
     itemsPage(_companyId, staff, dto) {
         const { q, offset } = (0, names_page_dto_1.namesPageOf)(dto);
@@ -159,10 +170,15 @@ let StaffRulesController = StaffRulesController_1 = class StaffRulesController {
             scope: 'ALWAYS',
             replace: true,
         });
-        this.qbo.renamePayee(staff.scope, pushedAs, name);
+        const quickbooks = dto.matchType === 'NAME'
+            ? await this.qbo.renameName(staff.scope, pushedAs, name)
+            : null;
         this.qbo.syncSoon(staff.scope.bookId);
         this.log(staff, `saved ${dto.matchType} rule "${dto.matchKey}"`);
-        return this.rules.view(staff.scope);
+        return {
+            ...(await this.rules.view(staff.scope)),
+            ...(quickbooks && { quickbooks }),
+        };
     }
     async resetNameRule(_companyId, staff, dto) {
         await this.nameMemory.resetRule(staff.scope, dto);
@@ -341,6 +357,15 @@ __decorate([
     __metadata("design:paramtypes", [Number, Object, names_page_dto_1.NamesPageDto]),
     __metadata("design:returntype", Promise)
 ], StaffRulesController.prototype, "namesPage", null);
+__decorate([
+    (0, common_1.Get)('payees-page'),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, staff_book_guard_1.Staff)()),
+    __param(2, (0, common_1.Query)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Object, names_page_dto_1.PayeesPageDto]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "payeesPage", null);
 __decorate([
     (0, common_1.Get)('items-page'),
     __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),

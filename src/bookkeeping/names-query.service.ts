@@ -57,7 +57,8 @@ export class NamesQueryService {
     private readonly subNames: SubNamesService,
   ) {}
 
-  private async load(scope: BookScope, rawQ: string | undefined) {
+  /** The whole view, the sub-names by parent and the bank-description hits for a search. */
+  async load(scope: BookScope, rawQ: string | undefined) {
     const q = (rawQ ?? '').trim().toLowerCase();
     const [view, subs, found] = await Promise.all([
       this.tax.names(scope),

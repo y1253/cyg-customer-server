@@ -11,7 +11,7 @@ import {
 } from './custom-columns.service';
 import { NameMemoryService } from './name-memory.service';
 import { NamesQueryService, type NamesPage } from './names-query.service';
-import { pageOfNames } from './names-query.util';
+import { pageOfNames, pickSubs } from './names-query.util';
 import { ProductMemoryService } from './product-memory.service';
 import type { ProductView } from './product-memory.util';
 import {
@@ -26,7 +26,26 @@ import {
   orphanItemRules,
   orphanNameRuleIds,
 } from './staff-rules-pages.util';
-import { TaxService, type TaxSettingsView } from './tax.service';
+import {
+  TaxService,
+  type NameGroupView,
+  type NamesView,
+  type TaxSettingsView,
+} from './tax.service';
+import {
+  QuickBooksSyncService,
+  type QboRenameResult,
+} from '../quickbooks-sync/quickbooks-sync.service';
+import { nameTaxKey } from './tax.util';
+import {
+  buildPayeeRows,
+  payeeCounts,
+  payeeFilterOf,
+  payeeMatches,
+  type PayeeFilter,
+  type PayeeRow,
+  type StoredLink,
+} from './payees.util';
 
 /** One of the customer's name / description rules, as staff see it. */
 export interface StaffNameRuleView {
@@ -60,6 +79,8 @@ export interface StaffItemRuleView {
 }
 
 export interface StaffRulesView {
+  /** step8 (2026-12-03): after a rename — what QuickBooks did (absent = nothing to do). */
+  quickbooks?: QboRenameResult;
   descriptions: StaffNameRuleView[];
   names: StaffNameRuleView[];
   items: StaffItemRuleView[];
@@ -85,6 +106,29 @@ export interface StaffNamesPage extends NamesPage {
     count: number;
     /** NAME rules for names the book does not have (no transactions yet). */
     orphanRuleIds: number[];
+  };
+}
+
+/**
+ * step8 (2026-12-03): one page of the internal Rules tab's QuickBooks-style list (`payees.util`).
+ * Page 0 also carries the chips' counts and what the name editor needs around it;
+ * `connected: false` = QuickBooks cannot be read (the tab shows the usual names list).
+ */
+export interface StaffPayeesPage {
+  rows: PayeeRow[];
+  nextOffset: number | null;
+  total: number;
+  subDescriptions: NamesView['subDescriptions'];
+  subContains: NamesView['subContains'];
+  head?: {
+    connected: boolean;
+    /** Why QuickBooks could not be read (connected false). */
+    reason: string | null;
+    counts: Record<string, number>;
+    groups: NameGroupView[];
+    tax: TaxSettingsView;
+    columns: CustomColumnView[];
+    nameAnswers: CustomNameAnswerView[];
   };
 }
 
@@ -118,7 +162,108 @@ export class StaffRulesService {
     private readonly namesQuery: NamesQueryService,
     private readonly tax: TaxService,
     private readonly columns: CustomColumnsService,
+    private readonly qbo: QuickBooksSyncService,
   ) {}
+
+  /** step8 (2026-12-03): the Names list as QuickBooks lays out its payees (`buildPayeeRows`). */
+  async payeesPage(
+    scope: BookScope,
+    q: string,
+    filter: PayeeFilter,
+    offset: number,
+    limit: number,
+  ): Promise<StaffPayeesPage> {
+    const empty = (reason: string): StaffPayeesPage => ({
+      rows: [],
+      nextOffset: null,
+      total: 0,
+      subDescriptions: {},
+      subContains: {},
+      ...(offset === 0 && {
+        head: {
+          connected: false,
+          reason,
+          counts: {},
+          groups: [],
+          tax: null as unknown as TaxSettingsView,
+          columns: [],
+          nameAnswers: [],
+        },
+      }),
+    });
+    if (!scope.companyId) return empty('This book has no company.');
+    const file = await this.prisma.quickBooksAccount.findUnique({
+      where: { companyId: scope.companyId },
+      select: { lastError: true },
+    });
+    if (!file) return empty('QuickBooks is not connected.');
+    if (file.lastError) return empty('QuickBooks needs to be reconnected.');
+    let payees;
+    try {
+      payees = await this.qbo.livePayees(scope.companyId);
+    } catch (err) {
+      return empty(`QuickBooks could not be read: ${String(err)}`);
+    }
+    const [loaded, names, subs] = await Promise.all([
+      this.namesQuery.load(scope, q),
+      this.prisma.ledgerName.findMany({
+        where: { bookId: scope.bookId },
+        select: { name: true, qboId: true },
+      }),
+      this.prisma.subName.findMany({
+        where: { bookId: scope.bookId },
+        select: { id: true, qboId: true, splitKey: true },
+      }),
+    ]);
+    const nameLinks = new Map<string, StoredLink>(
+      names.map((n) => [nameTaxKey(n.name), { qboId: n.qboId }]),
+    );
+    const subLinks = new Map<number, StoredLink>(
+      subs.map((s) => [s.id, { qboId: s.qboId, splitKey: s.splitKey }]),
+    );
+    const all = buildPayeeRows({
+      payees,
+      names: loaded.view.names,
+      subs: [...loaded.subs.values()].flat(),
+      nameLinks,
+      subLinks,
+    });
+    const searched = all.filter((r) =>
+      payeeMatches(r, loaded.view, { q: loaded.q, hits: loaded.hits }),
+    );
+    const list =
+      filter === 'ALL'
+        ? searched
+        : searched.filter((r) => payeeFilterOf(r) === filter);
+    const { items, nextOffset } = pageOfNames(list, offset, limit);
+    const ids = items.flatMap((r) =>
+      r.entries.flatMap((e) => (e.kind === 'sub' ? [e.sub.id] : [])),
+    );
+    const page: StaffPayeesPage = {
+      rows: items,
+      nextOffset,
+      total: list.length,
+      subDescriptions: pickSubs(loaded.view.subDescriptions, ids),
+      subContains: pickSubs(loaded.view.subContains, ids),
+    };
+    if (offset !== 0) return page;
+    const [tax, columns] = await Promise.all([
+      this.tax.settings(scope),
+      this.columns.view(scope),
+    ]);
+    return {
+      ...page,
+      head: {
+        connected: true,
+        reason: null,
+        counts: payeeCounts(searched),
+        groups: loaded.view.groups,
+        tax,
+        columns: columns.columns,
+        nameAnswers: columns.nameAnswers,
+      },
+    };
+  }
 
   async namesPage(
     scope: BookScope,

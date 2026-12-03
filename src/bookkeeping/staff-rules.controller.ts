@@ -14,7 +14,10 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { QuickBooksSyncService } from '../quickbooks-sync/quickbooks-sync.service';
+import {
+  QuickBooksSyncService,
+  type QboRenameResult,
+} from '../quickbooks-sync/quickbooks-sync.service';
 import { CustomerAccountsService } from './customer-accounts.service';
 import {
   CustomColumnsService,
@@ -53,11 +56,17 @@ import {
 } from './merge-names';
 import { bookLabel } from './scope';
 import { Staff, StaffBookGuard, type StaffBook } from './staff-book.guard';
-import { NamesPageDto, namesPageOf } from './dto/names-page.dto';
+import {
+  NamesPageDto,
+  namesPageOf,
+  PayeesPageDto,
+} from './dto/names-page.dto';
+import { parsePayeeFilter } from './payees.util';
 import {
   StaffRulesService,
   type StaffItemsPage,
   type StaffNamesPage,
+  type StaffPayeesPage,
   type StaffRulesView,
 } from './staff-rules.service';
 import { SubNamesService, type SubNameView } from './sub-names.service';
@@ -73,6 +82,8 @@ import {
  * the split rules / groups, and the book's own columns with each name's default answer.
  */
 export interface StaffNamesFull {
+  /** step8 (2026-12-03): after a rename — what QuickBooks did (absent = nothing to do). */
+  quickbooks?: QboRenameResult;
   names: NamesView;
   subNames: SubNameView[];
   tax: TaxSettingsView;
@@ -238,8 +249,17 @@ export class StaffRulesController {
     @Body() dto: SubNameSettingsDto,
   ): Promise<StaffNamesFull> {
     await this.subNames.setSettings(staff.scope, id, dto);
+    // step8 (2026-12-03): a linked sub-name's new name reaches QuickBooks, push on or off;
+    // staff see when QuickBooks did not take it (`quickbooks`).
+    const quickbooks =
+      dto.name !== undefined
+        ? await this.qbo.renameLinked(staff.scope, { subNameId: id })
+        : null;
     this.qbo.pushProfileSoon(staff.scope, { subNameId: id });
-    return this.changed(staff, `changed the settings of sub-name #${id}`);
+    return {
+      ...(await this.changed(staff, `changed the settings of sub-name #${id}`)),
+      ...(quickbooks && { quickbooks }),
+    };
   }
 
   /** step11 part 5 (2026-11-29): a sub-name's category — every row of it moves. */
@@ -300,6 +320,26 @@ export class StaffRulesController {
   ): Promise<StaffNamesPage> {
     const { q, offset, limit } = namesPageOf(dto);
     return this.rules.namesPage(staff.scope, q, offset, limit);
+  }
+
+  /**
+   * step8 (2026-12-03): the Names list as QuickBooks lays out its payees — no parent and
+   * sub-name tree (the customer site keeps it).
+   */
+  @Get('payees-page')
+  payeesPage(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Staff() staff: StaffBook,
+    @Query() dto: PayeesPageDto,
+  ): Promise<StaffPayeesPage> {
+    const { q, offset, limit } = namesPageOf(dto);
+    return this.rules.payeesPage(
+      staff.scope,
+      q,
+      parsePayeeFilter(dto.type),
+      offset,
+      limit,
+    );
   }
 
   /** 2026-12-01: the Rules tab's Receipt items one page at a time (100), searched here. */
@@ -379,11 +419,19 @@ export class StaffRulesController {
       scope: 'ALWAYS',
       replace: true,
     });
-    this.qbo.renamePayee(staff.scope, pushedAs, name);
+    // step8 (2026-12-03): a linked payee is renamed by its id, push on or off; staff see
+    // when QuickBooks did not take the new name (`quickbooks`).
+    const quickbooks =
+      dto.matchType === 'NAME'
+        ? await this.qbo.renameName(staff.scope, pushedAs, name)
+        : null;
     // step11 part 4: a new category (or name) re-files rows — they go to QuickBooks now.
     this.qbo.syncSoon(staff.scope.bookId);
     this.log(staff, `saved ${dto.matchType} rule "${dto.matchKey}"`);
-    return this.rules.view(staff.scope);
+    return {
+      ...(await this.rules.view(staff.scope)),
+      ...(quickbooks && { quickbooks }),
+    };
   }
 
   @Delete('names')
