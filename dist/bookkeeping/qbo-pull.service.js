@@ -36,6 +36,7 @@ const ROW_SELECT = {
     amount: true,
     description: true,
     name: true,
+    offsetAccount: true,
     debitAccount: true,
     creditAccount: true,
     statement: {
@@ -122,7 +123,9 @@ let QboPullService = QboPullService_1 = class QboPullService {
                 continue;
             }
             const fromQbo = row.statement.source === 'QUICKBOOKS';
-            if (!isNew && !(0, qbo_pull_util_1.changedInQbo)(t.updatedAt, row.qboSyncedAt)) {
+            if (!isNew &&
+                !(0, qbo_pull_util_1.changedInQbo)(t.updatedAt, row.qboSyncedAt) &&
+                !(0, qbo_pull_util_1.receivableRefile)(t, row.offsetAccount, ours)) {
                 result.unchanged++;
                 continue;
             }

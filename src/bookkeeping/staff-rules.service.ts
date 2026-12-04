@@ -1,4 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { groupForQboType } from './qbo-group-lock';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CustomerAccountsService,
@@ -164,6 +169,48 @@ export class StaffRulesService {
     private readonly columns: CustomColumnsService,
     private readonly qbo: QuickBooksSyncService,
   ) {}
+
+  /**
+   * step8 part 2 (2026-12-03, user: "names with no transactions should have all the options"):
+   * a QuickBooks payee nothing of the book stands for gets its book name — made by hand
+   * (`manual`), linked to it, its group from QuickBooks — so the name editor can open on it.
+   * A payee already linked answers the name / sub-name it is linked to. Never a "-mix" payee
+   * (one transaction in several categories — it is no name of its own).
+   */
+  async adoptPayee(scope: BookScope, qboId: string): Promise<{ name: string }> {
+    if (!scope.companyId)
+      throw new BadRequestException('This book has no company.');
+    const payee = (await this.qbo.livePayees(scope.companyId)).find(
+      (p) => p.id === qboId,
+    );
+    if (!payee) throw new NotFoundException('QuickBooks has no such payee.');
+    if (/-mix\s*$/i.test(payee.name))
+      throw new BadRequestException(
+        `${payee.name} is a QuickBooks payee for transactions split into several categories — edit its name instead.`,
+      );
+    const linked =
+      (await this.prisma.ledgerName.findFirst({
+        where: { bookId: scope.bookId, qboId },
+        select: { name: true },
+      })) ??
+      (await this.prisma.subName.findFirst({
+        where: { bookId: scope.bookId, qboId },
+        select: { name: true },
+      }));
+    if (linked) return { name: linked.name };
+    const name = await this.tax.addName(scope, payee.name, null);
+    const group = await groupForQboType(this.prisma, scope, payee.type);
+    await this.prisma.ledgerName.updateMany({
+      where: { ...scopeWhere(scope), name },
+      data: {
+        qboId: payee.id,
+        qboType: payee.type,
+        qboLinkedAs: payee.name,
+        group,
+      },
+    });
+    return { name };
+  }
 
   /** step8 (2026-12-03): the Names list as QuickBooks lays out its payees (`buildPayeeRows`). */
   async payeesPage(

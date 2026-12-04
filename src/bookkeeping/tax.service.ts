@@ -1116,11 +1116,20 @@ export class TaxService {
       const key = nameKey(name);
       if (listed.has(key)) continue;
       listed.add(key);
+      // step8 part 2 (2026-12-03): a name with no rows yet (a QuickBooks payee staff opened)
+      // shows the category its NAME rule gives it.
+      const category =
+        rules.find(
+          (r) =>
+            r.matchType === 'NAME' &&
+            r.category &&
+            (r.matchKey === key || (r.name && nameKey(r.name) === key)),
+        )?.category ?? UNCATEGORIZED;
       names.push({
         name,
-        category: UNCATEGORIZED,
+        category,
         otherCategories: 0,
-        type: typeOfCategory(UNCATEGORIZED, ctx),
+        type: typeOfCategory(category, ctx),
         rows: 0,
         total: 0,
         agencyIds: agenciesOf.get(nameTaxKey(name)) ?? [],
@@ -1129,11 +1138,11 @@ export class TaxService {
         descriptions: [],
         followsContains: [],
         exceptionOf: [],
-        group: groupOf.get(key) ?? typeOfCategory(UNCATEGORIZED, ctx),
+        group: groupOf.get(key) ?? typeOfCategory(category, ctx),
         qboType: qboTypeOf.get(key) ?? null,
         groupLocked: connected && !!qboTypeOf.get(key),
         ruleKey: key,
-        rule: null,
+        rule: ruleForName(key),
       });
     }
     names.sort((a, b) => a.name.localeCompare(b.name));

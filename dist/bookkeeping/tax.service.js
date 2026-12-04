@@ -702,11 +702,14 @@ let TaxService = class TaxService {
             if (listed.has(key))
                 continue;
             listed.add(key);
+            const category = rules.find((r) => r.matchType === 'NAME' &&
+                r.category &&
+                (r.matchKey === key || (r.name && (0, name_memory_util_1.nameKey)(r.name) === key)))?.category ?? chart_of_accounts_1.UNCATEGORIZED;
             names.push({
                 name,
-                category: chart_of_accounts_1.UNCATEGORIZED,
+                category,
                 otherCategories: 0,
-                type: typeOfCategory(chart_of_accounts_1.UNCATEGORIZED, ctx),
+                type: typeOfCategory(category, ctx),
                 rows: 0,
                 total: 0,
                 agencyIds: agenciesOf.get((0, tax_util_1.nameTaxKey)(name)) ?? [],
@@ -715,11 +718,11 @@ let TaxService = class TaxService {
                 descriptions: [],
                 followsContains: [],
                 exceptionOf: [],
-                group: groupOf.get(key) ?? typeOfCategory(chart_of_accounts_1.UNCATEGORIZED, ctx),
+                group: groupOf.get(key) ?? typeOfCategory(category, ctx),
                 qboType: qboTypeOf.get(key) ?? null,
                 groupLocked: connected && !!qboTypeOf.get(key),
                 ruleKey: key,
-                rule: null,
+                rule: ruleForName(key),
             });
         }
         names.sort((a, b) => a.name.localeCompare(b.name));

@@ -54,10 +54,10 @@ describe('buildPayeeRows (step8 2026-12-03)', () => {
     ]);
   });
 
-  it('never shows a parent with sub-names — each sub-name stands alone, flat', () => {
+  it('only QuickBooks payees are rows; a sub-name comes without its parent', () => {
     const rows = build(
       [payee('11', 'Vendor', 'Walmart - Office')],
-      [name('Walmart')],
+      [name('Walmart'), name('Hydro')],
       [
         sub(1, 'Walmart', 'Walmart - Office', 'Office'),
         sub(2, 'Walmart', 'Walmart - Repairs', 'Repairs'),
@@ -65,27 +65,32 @@ describe('buildPayeeRows (step8 2026-12-03)', () => {
       {},
       { 1: { qboId: '11', splitKey: '' }, 2: { qboId: null, splitKey: '' } },
     );
-    expect(rows.map((r) => [r.key, r.displayName, r.type])).toEqual([
-      ['q:11', 'Walmart - Office', 'Vendor'],
-      ['s:2', 'Walmart - Repairs', null],
+    expect(rows.map((r) => [r.key, r.displayName, r.type, r.empty])).toEqual([
+      ['q:11', 'Walmart - Office', 'Vendor', false],
     ]);
+    expect(rows[0].entries[0]).toEqual({
+      kind: 'sub',
+      sub: {
+        id: 1,
+        name: 'Walmart - Office',
+        category: 'Office',
+        rows: 1,
+        total: 5,
+      },
+    });
   });
 
-  it('leaves out a one-time split sub-name and Unclarified name', () => {
-    const unclarified = { ...name('Unclarified name'), unclarified: true };
+  it('a payee with nothing linked is empty; a dead link or a split sub-name is no row', () => {
     const rows = build(
-      [],
-      [unclarified as NameView, name('Hydro')],
+      [payee('20', 'Customer', 'New client')],
+      [name('Bell'), name('Hydro')],
       [sub(3, 'Hydro', 'Hydro - Utilities - GST', 'Utilities')],
-      {},
-      { 3: { qboId: null, splitKey: 'g4' } },
+      { bell: { qboId: '99' } },
+      { 3: { qboId: '20', splitKey: 'g4' } },
     );
-    expect(rows.map((r) => r.key)).toEqual(['n:Hydro']);
-  });
-
-  it('a link to a payee QuickBooks no longer has = not in QuickBooks yet', () => {
-    const rows = build([], [name('Bell')], [], { bell: { qboId: '99' } });
-    expect(rows).toMatchObject([{ key: 'n:Bell', type: null, qboId: null }]);
+    expect(rows).toMatchObject([
+      { key: 'q:20', empty: true, rows: 0, entries: [] },
+    ]);
   });
 
   it('several entries on one payee add up; a -mix payee is flagged', () => {
@@ -127,7 +132,6 @@ describe('buildPayeeRows (step8 2026-12-03)', () => {
       Customer: 1,
       Vendor: 1,
       Employee: 0,
-      NONE: 0,
     });
   });
 });

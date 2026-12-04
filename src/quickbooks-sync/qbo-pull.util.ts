@@ -15,6 +15,11 @@ export interface PullLine {
   categoryType: string | null;
   /** Always positive. */
   cents: number;
+  /**
+   * step8 (2026-12-03, part 2): the Accounts Receivable / Undeposited Funds account QuickBooks
+   * booked this customer money on — `category` is its products' income account instead.
+   */
+  sourceCategory?: string;
 }
 
 export interface PullPayee {
@@ -82,12 +87,14 @@ export function cleanPullTxns(input: unknown): PullTxn[] {
           const category = str(l?.category, 120);
           const c = Math.abs(Math.round(Number(l?.cents)));
           if (!category || !Number.isFinite(c)) return [];
+          const source = str(l.sourceCategory, 120);
           return [
             {
               accountId: str(l.accountId, 32),
               category,
               categoryType: str(l.categoryType, 64),
               cents: c,
+              ...(source ? { sourceCategory: source } : {}),
             },
           ];
         })
@@ -247,6 +254,30 @@ export function changedInQbo(
   const t = updatedAt ? Date.parse(updatedAt) : NaN;
   // A minute of slack: our own push stamps QuickBooks a moment before we stamp the row.
   return Number.isFinite(t) && t > syncedAt.getTime() + 60_000;
+}
+
+/**
+ * step8 part 2: a linked row still filed under the A/R account QuickBooks booked its customer
+ * money on, while the money's products now give it an income category — it is re-filed once
+ * (after that its category is no longer the A/R one), whether or not QuickBooks changed it.
+ */
+export function receivableRefile(
+  t: PullTxn,
+  rowCategory: string | null,
+  ours: (category: string) => string,
+): boolean {
+  const first = t.lines[0];
+  if (!rowCategory || !first?.sourceCategory) return false;
+  const row = rowCategory.trim().toLowerCase();
+  return (
+    t.lines.some(
+      (l) =>
+        !!l.sourceCategory &&
+        [l.sourceCategory, ours(l.sourceCategory)].some(
+          (c) => c.trim().toLowerCase() === row,
+        ),
+    ) && ours(first.category).trim().toLowerCase() !== row
+  );
 }
 
 /** First and last day of a transaction's month (YYYY-MM-DD). */

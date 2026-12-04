@@ -9,6 +9,7 @@ exports.groupLookAlikes = groupLookAlikes;
 exports.parentNameOf = parentNameOf;
 exports.payeeCategories = payeeCategories;
 exports.changedInQbo = changedInQbo;
+exports.receivableRefile = receivableRefile;
 exports.monthBounds = monthBounds;
 const PAYEE_TYPES = ['Vendor', 'Customer', 'Employee'];
 const str = (v, max = 191) => typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null;
@@ -45,12 +46,14 @@ function cleanPullTxns(input) {
                 const c = Math.abs(Math.round(Number(l?.cents)));
                 if (!category || !Number.isFinite(c))
                     return [];
+                const source = str(l.sourceCategory, 120);
                 return [
                     {
                         accountId: str(l.accountId, 32),
                         category,
                         categoryType: str(l.categoryType, 64),
                         cents: c,
+                        ...(source ? { sourceCategory: source } : {}),
                     },
                 ];
             })
@@ -177,6 +180,14 @@ function changedInQbo(updatedAt, syncedAt) {
         return true;
     const t = updatedAt ? Date.parse(updatedAt) : NaN;
     return Number.isFinite(t) && t > syncedAt.getTime() + 60_000;
+}
+function receivableRefile(t, rowCategory, ours) {
+    const first = t.lines[0];
+    if (!rowCategory || !first?.sourceCategory)
+        return false;
+    const row = rowCategory.trim().toLowerCase();
+    return (t.lines.some((l) => !!l.sourceCategory &&
+        [l.sourceCategory, ours(l.sourceCategory)].some((c) => c.trim().toLowerCase() === row)) && ours(first.category).trim().toLowerCase() !== row);
 }
 function monthBounds(date) {
     const [y, m] = date.split('-').map(Number);

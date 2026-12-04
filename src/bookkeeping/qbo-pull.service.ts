@@ -3,6 +3,7 @@ import { Prisma, StatementStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   changedInQbo,
+  receivableRefile,
   cleanPullTxns,
   groupLookAlikes,
   lookAlikeKey,
@@ -65,6 +66,7 @@ const ROW_SELECT = {
   amount: true,
   description: true,
   name: true,
+  offsetAccount: true,
   debitAccount: true,
   creditAccount: true,
   statement: {
@@ -183,7 +185,11 @@ export class QboPullService {
       const fromQbo = row.statement.source === 'QUICKBOOKS';
       // A row already linked takes QuickBooks' version only when QuickBooks changed it since we
       // last synced it — an edit made here and not yet pushed is never wiped.
-      if (!isNew && !changedInQbo(t.updatedAt, row.qboSyncedAt)) {
+      if (
+        !isNew &&
+        !changedInQbo(t.updatedAt, row.qboSyncedAt) &&
+        !receivableRefile(t, row.offsetAccount, ours)
+      ) {
         result.unchanged++;
         continue;
       }

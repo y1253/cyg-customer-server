@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -340,6 +341,21 @@ export class StaffRulesController {
       offset,
       limit,
     );
+  }
+
+  /**
+   * step8 part 2: a QuickBooks payee with no transactions gets its (linked) book name, so its
+   * editor has every option. Write route — the guard needs `canEdit`.
+   */
+  @Post('payees/:qboId/name')
+  adoptPayee(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Param('qboId') qboId: string,
+    @Staff() staff: StaffBook,
+  ): Promise<{ name: string }> {
+    if (!/^\d{1,20}$/.test(qboId))
+      throw new BadRequestException('Not a QuickBooks id');
+    return this.rules.adoptPayee(staff.scope, qboId);
   }
 
   /** 2026-12-01: the Rules tab's Receipt items one page at a time (100), searched here. */

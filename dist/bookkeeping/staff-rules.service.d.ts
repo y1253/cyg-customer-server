@@ -77,6 +77,9 @@ export declare class StaffRulesService {
     private readonly columns;
     private readonly qbo;
     constructor(prisma: PrismaService, accounts: CustomerAccountsService, nameMemory: NameMemoryService, productMemory: ProductMemoryService, namesQuery: NamesQueryService, tax: TaxService, columns: CustomColumnsService, qbo: QuickBooksSyncService);
+    adoptPayee(scope: BookScope, qboId: string): Promise<{
+        name: string;
+    }>;
     payeesPage(scope: BookScope, q: string, filter: PayeeFilter, offset: number, limit: number): Promise<StaffPayeesPage>;
     namesPage(scope: BookScope, q: string, offset: number, limit: number): Promise<StaffNamesPage>;
     itemsPage(scope: BookScope, q: string, offset: number, limit: number): Promise<StaffItemsPage>;

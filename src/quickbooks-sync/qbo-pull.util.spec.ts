@@ -7,6 +7,7 @@ import {
   monthBounds,
   parentNameOf,
   payeeCategories,
+  receivableRefile,
   sameBusiness,
 } from './qbo-pull.util';
 
@@ -120,5 +121,38 @@ describe('qbo-pull.util', () => {
       start: '2024-02-01',
       end: '2024-02-29',
     });
+  });
+
+  it('step8 part 2: customer money keeps its source A/R and re-files a row still under it once', () => {
+    const [t] = cleanPullTxns([
+      {
+        qboId: '900',
+        type: 'Deposit',
+        date: '2026-11-02',
+        cents: 50000,
+        lines: [
+          {
+            accountId: '41',
+            category: 'Services',
+            categoryType: 'Income',
+            cents: 50000,
+            sourceCategory: 'Accounts Receivable (A/R)',
+          },
+        ],
+        locked: true,
+      },
+    ]);
+    expect(t.lines[0].sourceCategory).toBe('Accounts Receivable (A/R)');
+    const ours = (c: string) => c;
+    expect(receivableRefile(t, 'Accounts Receivable (A/R)', ours)).toBe(true);
+    expect(receivableRefile(t, 'Services', ours)).toBe(false);
+    expect(receivableRefile(t, 'Rent', ours)).toBe(false);
+    const plain = {
+      ...t,
+      lines: [{ ...t.lines[0], sourceCategory: undefined }],
+    };
+    expect(receivableRefile(plain, 'Accounts Receivable (A/R)', ours)).toBe(
+      false,
+    );
   });
 });

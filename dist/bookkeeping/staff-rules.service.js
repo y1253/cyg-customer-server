@@ -11,6 +11,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.StaffRulesService = void 0;
 const common_1 = require("@nestjs/common");
+const qbo_group_lock_1 = require("./qbo-group-lock");
 const prisma_service_1 = require("../prisma/prisma.service");
 const customer_accounts_service_1 = require("./customer-accounts.service");
 const custom_columns_service_1 = require("./custom-columns.service");
@@ -43,6 +44,37 @@ let StaffRulesService = class StaffRulesService {
         this.tax = tax;
         this.columns = columns;
         this.qbo = qbo;
+    }
+    async adoptPayee(scope, qboId) {
+        if (!scope.companyId)
+            throw new common_1.BadRequestException('This book has no company.');
+        const payee = (await this.qbo.livePayees(scope.companyId)).find((p) => p.id === qboId);
+        if (!payee)
+            throw new common_1.NotFoundException('QuickBooks has no such payee.');
+        if (/-mix\s*$/i.test(payee.name))
+            throw new common_1.BadRequestException(`${payee.name} is a QuickBooks payee for transactions split into several categories — edit its name instead.`);
+        const linked = (await this.prisma.ledgerName.findFirst({
+            where: { bookId: scope.bookId, qboId },
+            select: { name: true },
+        })) ??
+            (await this.prisma.subName.findFirst({
+                where: { bookId: scope.bookId, qboId },
+                select: { name: true },
+            }));
+        if (linked)
+            return { name: linked.name };
+        const name = await this.tax.addName(scope, payee.name, null);
+        const group = await (0, qbo_group_lock_1.groupForQboType)(this.prisma, scope, payee.type);
+        await this.prisma.ledgerName.updateMany({
+            where: { ...(0, scope_1.scopeWhere)(scope), name },
+            data: {
+                qboId: payee.id,
+                qboType: payee.type,
+                qboLinkedAs: payee.name,
+                group,
+            },
+        });
+        return { name };
     }
     async payeesPage(scope, q, filter, offset, limit) {
         const empty = (reason) => ({

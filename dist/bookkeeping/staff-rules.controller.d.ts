@@ -47,6 +47,9 @@ export declare class StaffRulesController {
     setNameAnswer(_companyId: number, id: number, staff: StaffBook, dto: CustomNameAnswerDto): Promise<StaffNamesFull>;
     namesPage(_companyId: number, staff: StaffBook, dto: NamesPageDto): Promise<StaffNamesPage>;
     payeesPage(_companyId: number, staff: StaffBook, dto: PayeesPageDto): Promise<StaffPayeesPage>;
+    adoptPayee(_companyId: number, qboId: string, staff: StaffBook): Promise<{
+        name: string;
+    }>;
     itemsPage(_companyId: number, staff: StaffBook, dto: NamesPageDto): Promise<StaffItemsPage>;
     namesList(_companyId: number, staff: StaffBook): Promise<StaffNameView[]>;
     mergeNames(_companyId: number, staff: StaffBook, dto: MergeNamesDto): Promise<StaffNameView[]>;

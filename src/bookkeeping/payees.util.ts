@@ -7,9 +7,10 @@ import { nameMatches, type NamesQuery } from './names-query.util';
  * step8 (2026-12-03, user: "the internal system should look like QuickBooks and not show parent
  * name and sub-name"): the internal Rules tab's Names list laid out as QuickBooks lays out its
  * payees — one row per QuickBooks Vendor / Customer / Employee, by its DisplayName, with the
- * book's name or sub-name(s) linked to it underneath; then each name / sub-name QuickBooks does
- * not have yet, named as the push will name it. A name with sub-names (a wrapper) is never a row
- * — QuickBooks has no such thing — and neither is a one-time split's sub-name.
+ * book's name or sub-name(s) linked to it underneath. Part 2 (same day, user: "only the names
+ * which are in QuickBooks should be shown"): nothing else is a row — not a name QuickBooks lacks,
+ * not a wrapper, not a one-time split's sub-name — and a sub-name is served WITHOUT its parent.
+ * A payee with nothing linked is `empty` (its book name is made when staff open it).
  */
 
 export type PayeeType = QboPayee['type'];
@@ -17,16 +18,20 @@ export type PayeeType = QboPayee['type'];
 /** A book entry a QuickBooks payee stands for — opened in the name editor. */
 export type PayeeEntry =
   | { kind: 'name'; name: NameView }
-  | { kind: 'sub'; sub: SubNameView };
+  | { kind: 'sub'; sub: FlatSubName };
+
+/** A sub-name as the flat list serves it: no parent name (QuickBooks has none). */
+export type FlatSubName = Omit<SubNameView, 'parent'>;
 
 export interface PayeeRow {
-  /** `q:<QuickBooks id>`, or `n:<name>` / `s:<sub-name id>` for one not in QuickBooks yet. */
+  /** `q:<QuickBooks id>`. */
   key: string;
-  /** QuickBooks' DisplayName, else the name the push will give it. */
+  /** QuickBooks' DisplayName. */
   displayName: string;
-  /** null = not in QuickBooks yet. */
-  type: PayeeType | null;
-  qboId: string | null;
+  type: PayeeType;
+  qboId: string;
+  /** Nothing of the book is linked to it yet (no transactions). */
+  empty: boolean;
   /** A "<name>-mix" payee — one transaction in several categories. */
   mix: boolean;
   entries: PayeeEntry[];
@@ -42,7 +47,7 @@ export interface StoredLink {
   splitKey?: string;
 }
 
-export type PayeeFilter = 'ALL' | PayeeType | 'NONE';
+export type PayeeFilter = 'ALL' | PayeeType;
 
 const lower = (s: string | null | undefined) => (s ?? '').toLowerCase();
 const isMix = (name: string) => /-mix\s*$/i.test(name);
@@ -57,26 +62,13 @@ export function buildPayeeRows(input: {
   /** By sub-name id. */
   subLinks: ReadonlyMap<number, StoredLink>;
 }): PayeeRow[] {
-  const live = new Map(input.payees.map((p) => [p.id, p]));
+  const live = new Set(input.payees.map((p) => p.id));
   const linked = new Map<string, PayeeEntry[]>();
-  const out: PayeeRow[] = [];
   const add = (qboId: string | null | undefined, entry: PayeeEntry) => {
-    if (qboId && live.has(qboId)) {
+    if (qboId && live.has(qboId))
       linked.set(qboId, [...(linked.get(qboId) ?? []), entry]);
-      return;
-    }
-    out.push(
-      rowOf(
-        entry.kind === 'sub' ? `s:${entry.sub.id}` : `n:${entry.name.name}`,
-        entry.kind === 'sub' ? entry.sub.name : entry.name.name,
-        null,
-        null,
-        [entry],
-      ),
-    );
   };
-  // A name is hidden only behind ORDINARY sub-names — they hold its rows (a one-time split's
-  // sub-name alone never does).
+  // A name is hidden behind ORDINARY sub-names — they hold its rows.
   const wrappers = new Set(
     input.subs
       .filter((s) => !input.subLinks.get(s.id)?.splitKey)
@@ -85,7 +77,9 @@ export function buildPayeeRows(input: {
   for (const sub of input.subs) {
     const link = input.subLinks.get(sub.id);
     if (link?.splitKey) continue;
-    add(link?.qboId, { kind: 'sub', sub });
+    const { parent: _parent, ...flat } = sub;
+    void _parent;
+    add(link?.qboId, { kind: 'sub', sub: flat });
   }
   for (const name of input.names) {
     if (name.unclarified || wrappers.has(lower(name.name))) continue;
@@ -94,25 +88,17 @@ export function buildPayeeRows(input: {
       name,
     });
   }
-  for (const p of input.payees)
-    out.push(
-      rowOf(`q:${p.id}`, p.name, p.type, p.id, linked.get(p.id) ?? []),
+  return input.payees
+    .map((p) => rowOf(p, linked.get(p.id) ?? []))
+    .sort((a, b) =>
+      a.displayName.localeCompare(b.displayName, undefined, {
+        sensitivity: 'base',
+        numeric: true,
+      }),
     );
-  return out.sort((a, b) =>
-    a.displayName.localeCompare(b.displayName, undefined, {
-      sensitivity: 'base',
-      numeric: true,
-    }),
-  );
 }
 
-function rowOf(
-  key: string,
-  displayName: string,
-  type: PayeeType | null,
-  qboId: string | null,
-  entries: PayeeEntry[],
-): PayeeRow {
+export function rowOf(p: QboPayee, entries: PayeeEntry[]): PayeeRow {
   const categories = [
     ...new Set(
       entries.map((e) => (e.kind === 'sub' ? e.sub.category : e.name.category)),
@@ -126,11 +112,12 @@ function rowOf(
     cents += Math.round(v.total * 100);
   }
   return {
-    key,
-    displayName,
-    type,
-    qboId,
-    mix: isMix(displayName),
+    key: `q:${p.id}`,
+    displayName: p.name,
+    type: p.type,
+    qboId: p.id,
+    empty: entries.length === 0,
+    mix: isMix(p.name),
     entries,
     categories,
     rows,
@@ -158,26 +145,22 @@ export function payeeMatches(
   );
 }
 
-export const payeeFilterOf = (row: PayeeRow): PayeeFilter => row.type ?? 'NONE';
+export const payeeFilterOf = (row: PayeeRow): PayeeFilter => row.type;
 
-/** The chip counts of the searched list: All and per type ("NONE" = not in QuickBooks yet). */
+/** The chip counts of the searched list: All and per type. */
 export function payeeCounts(rows: readonly PayeeRow[]): Record<string, number> {
   const counts: Record<string, number> = {
     ALL: rows.length,
     Customer: 0,
     Vendor: 0,
     Employee: 0,
-    NONE: 0,
   };
   for (const r of rows) counts[payeeFilterOf(r)]++;
   return counts;
 }
 
 export function parsePayeeFilter(raw: unknown): PayeeFilter {
-  return raw === 'Customer' ||
-    raw === 'Vendor' ||
-    raw === 'Employee' ||
-    raw === 'NONE'
+  return raw === 'Customer' || raw === 'Vendor' || raw === 'Employee'
     ? raw
     : 'ALL';
 }

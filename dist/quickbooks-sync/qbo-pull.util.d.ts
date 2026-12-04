@@ -3,6 +3,7 @@ export interface PullLine {
     category: string;
     categoryType: string | null;
     cents: number;
+    sourceCategory?: string;
 }
 export interface PullPayee {
     id: string;
@@ -43,6 +44,7 @@ export declare const payeeKey: (p: {
     id: string;
 }) => string;
 export declare function changedInQbo(updatedAt: string | null, syncedAt: Date | null): boolean;
+export declare function receivableRefile(t: PullTxn, rowCategory: string | null, ours: (category: string) => string): boolean;
 export declare function monthBounds(date: string): {
     start: string;
     end: string;
