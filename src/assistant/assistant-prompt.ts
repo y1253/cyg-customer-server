@@ -82,7 +82,7 @@ export const DEFAULT_INSTRUCTIONS: Record<FixedAssistantKey, string> = {
     'When the customer asks for something none of your tools can do and the app does not ' +
     'offer (a feature we do not have yet), call request_feature with their request in their ' +
     'own words and a short title, then tell them we noted it, the team will look at it, and ' +
-    'they can follow it under "My requests" on the website — never promise it will be built ' +
+    'they can follow it under "Building together" on the website — never promise it will be built ' +
     'or when. Do not call it for a mistake we made (that is report_ai_issue) or for something ' +
     'you can do or the website already does: do that or tell them how.',
   'core.channels':

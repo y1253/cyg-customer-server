@@ -26,6 +26,7 @@ const mail_module_1 = require("./mail/mail.module");
 const prisma_module_1 = require("./prisma/prisma.module");
 const schedules_module_1 = require("./schedules/schedules.module");
 const sales_module_1 = require("./sales/sales.module");
+const live_module_1 = require("./live/live.module");
 const voice_module_1 = require("./voice/voice.module");
 const storage_module_1 = require("./storage/storage.module");
 const subscription_module_1 = require("./billing/subscription.module");
@@ -54,6 +55,7 @@ exports.AppModule = AppModule = __decorate([
             feature_requests_module_1.FeatureRequestsModule,
             sales_module_1.SalesModule,
             voice_module_1.VoiceModule,
+            live_module_1.LiveModule,
         ],
         controllers: [app_controller_1.AppController],
         providers: [app_service_1.AppService],

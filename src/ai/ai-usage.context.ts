@@ -21,6 +21,8 @@ export type AiFeature =
   | 'SCHEDULE'
   /** step12f: the AI salesperson (phones with no account — no customer). */
   | 'SALES'
+  /** 2026-12-08: live assistance (the shared tab + voice) and its summary. */
+  | 'LIVE'
   | 'OTHER';
 
 export interface AiUsageContext {

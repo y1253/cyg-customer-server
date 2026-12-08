@@ -554,7 +554,7 @@ const REPORT_ISSUE_TOOL = {
 };
 const REQUEST_FEATURE_TOOL = {
     name: 'request_feature',
-    description: 'The customer asks for something none of your tools can do and the app does not offer yet. Logs it for the team; the customer can follow it under "My requests". NOT for a mistake we made (report_ai_issue) or something you or the website can already do.',
+    description: 'The customer asks for something none of your tools can do and the app does not offer yet. Logs it for the team; the customer can follow it under "Building together". NOT for a mistake we made (report_ai_issue) or something you or the website can already do.',
     parameters: obj({
         request: {
             type: 'string',
@@ -1104,7 +1104,7 @@ let AssistantTools = AssistantTools_1 = class AssistantTools {
                 return done(`Saved your request: ${saved.summary}`, {
                     ok: true,
                     requestId: saved.id,
-                    result: 'Tell the customer we noted it, the team will look at it, and they can follow it under "My requests" on the website. Do not promise it will be built.',
+                    result: 'Tell the customer we noted it, the team will look at it, and they can follow it under "Building together" on the website. Do not promise it will be built.',
                 });
             }
             case 'send_text': {

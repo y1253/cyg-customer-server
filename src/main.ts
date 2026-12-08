@@ -2,6 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
+import { LiveGateway } from './live/live.gateway';
 import { VoiceGateway } from './voice/voice.gateway';
 
 async function bootstrap() {
@@ -24,6 +25,8 @@ async function bootstrap() {
 
   // step12: SignalWire streams AI phone calls to /api/voice/stream (WebSocket upgrade).
   app.get(VoiceGateway).attach(app.getHttpServer());
+  // 2026-12-08: every dashboard page's own socket (live assistance) on /api/live/ws.
+  app.get(LiveGateway).attach(app.getHttpServer());
 
   // 3001, not 3000: the internal API owns 3000 on dev machines and on the host.
   const port = process.env.PORT ?? 3001;

@@ -1,0 +1,521 @@
+"use strict";
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+var __metadata = (this && this.__metadata) || function (k, v) {
+    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+};
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
+var LiveService_1;
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.LiveService = void 0;
+const common_1 = require("@nestjs/common");
+const config_1 = require("@nestjs/config");
+const child_process_1 = require("child_process");
+const crypto_1 = require("crypto");
+const fs_1 = require("fs");
+const os_1 = require("os");
+const path_1 = require("path");
+const ffmpeg_static_1 = __importDefault(require("ffmpeg-static"));
+const openai_client_1 = require("../ai/openai.client");
+const ai_usage_context_1 = require("../ai/ai-usage.context");
+const ai_usage_service_1 = require("../ai-usage/ai-usage.service");
+const assistant_service_1 = require("../assistant/assistant.service");
+const change_feed_1 = require("../assistant/change-feed");
+const strong_ai_guide_1 = require("../assistant/strong-ai-guide");
+const books_1 = require("../bookkeeping/books");
+const feature_requests_store_1 = require("../feature-requests/feature-requests.store");
+const prisma_service_1 = require("../prisma/prisma.service");
+const object_storage_service_1 = require("../storage/object-storage.service");
+const voice_calls_service_1 = require("../voice/voice-calls.service");
+const voice_util_1 = require("../voice/voice.util");
+const live_run_1 = require("./live-run");
+const live_util_1 = require("./live.util");
+const CALLS_URL = 'https://api.openai.com/v1/realtime/calls';
+const str = (v) => (typeof v === 'string' ? v : '');
+let LiveService = LiveService_1 = class LiveService {
+    prisma;
+    config;
+    assistant;
+    openai;
+    storage;
+    usageService;
+    voice;
+    logger = new common_1.Logger(LiveService_1.name);
+    sockets = new Map();
+    runs = new Map();
+    finishing = new Map();
+    pending = new Map();
+    constructor(prisma, config, assistant, openai, storage, usageService, voice) {
+        this.prisma = prisma;
+        this.config = config;
+        this.assistant = assistant;
+        this.openai = openai;
+        this.storage = storage;
+        this.usageService = usageService;
+        this.voice = voice;
+    }
+    async onModuleInit() {
+        await this.prisma.liveSession
+            .updateMany({
+            where: { status: { in: ['ACTIVE', 'PROCESSING'] } },
+            data: {
+                status: 'FAILED',
+                error: 'The server restarted during the session.',
+                endedAt: new Date(),
+            },
+        })
+            .catch(() => undefined);
+    }
+    onModuleDestroy() {
+        for (const run of this.runs.values())
+            run.close();
+    }
+    get key() {
+        return this.config.get('OPENAI_API_KEY')?.trim() || null;
+    }
+    addSocket(s) {
+        const set = this.sockets.get(s.customerId) ?? new Set();
+        set.add(s);
+        this.sockets.set(s.customerId, set);
+    }
+    removeSocket(s) {
+        this.sockets.get(s.customerId)?.delete(s);
+        if (!this.sockets.get(s.customerId)?.size)
+            this.sockets.delete(s.customerId);
+        if (s.recordingFor !== null) {
+            const run = this.runOf(s.recordingFor);
+            if (run) {
+                void run.endRecording();
+                this.ended(run, 'the tab was closed');
+            }
+        }
+    }
+    broadcast(customerId, msg) {
+        const text = JSON.stringify(msg);
+        for (const s of this.sockets.get(customerId) ?? []) {
+            if (s.ws.readyState === 1)
+                s.ws.send(text);
+        }
+    }
+    runOf(id) {
+        return this.runs.get(id) ?? this.finishing.get(id);
+    }
+    onMessage(s, msg) {
+        const sessionId = Number(msg.sessionId);
+        const run = this.runOf(sessionId);
+        if (msg.type === 'result') {
+            const id = typeof msg.requestId === 'string' ? msg.requestId : '';
+            const p = this.pending.get(id);
+            if (p && p.customerId === s.customerId) {
+                clearTimeout(p.timer);
+                this.pending.delete(id);
+                p.resolve(msg.result ?? null);
+            }
+            return;
+        }
+        if (!run || run.customerId !== s.customerId)
+            return;
+        if (run.ending && msg.type !== 'rec-end')
+            return;
+        switch (msg.type) {
+            case 'connected':
+                run.greet();
+                return;
+            case 'pointer':
+                run.onPointer(msg.pointer);
+                return;
+            case 'page':
+                run.onPage(msg.page);
+                return;
+            case 'frame':
+                run.onFrame(msg.frame);
+                return;
+            case 'rec-start':
+                s.recordingFor = run.id;
+                return;
+            case 'rec-end':
+                void run.endRecording();
+                return;
+            case 'stop':
+                this.ended(run, 'the customer stopped it');
+                return;
+            default:
+                return;
+        }
+    }
+    onBinary(s, chunk) {
+        if (s.recordingFor === null)
+            return;
+        const run = this.runOf(s.recordingFor);
+        if (run && run.customerId === s.customerId)
+            run.onRecording(chunk);
+    }
+    command(run, action, timeoutMs) {
+        if (!this.sockets.get(run.customerId)?.size)
+            return Promise.resolve(null);
+        const requestId = (0, crypto_1.randomUUID)();
+        return new Promise((resolve) => {
+            const timer = setTimeout(() => {
+                this.pending.delete(requestId);
+                resolve(null);
+            }, timeoutMs);
+            this.pending.set(requestId, {
+                customerId: run.customerId,
+                resolve,
+                timer,
+            });
+            this.broadcast(run.customerId, {
+                type: 'command',
+                sessionId: run.id,
+                requestId,
+                command: action,
+            });
+        });
+    }
+    confirm(run, yes) {
+        this.broadcast(run.customerId, { type: 'confirm', sessionId: run.id, yes });
+    }
+    async tool(run, name, args) {
+        if (name === 'lookup_help') {
+            const hits = (0, live_util_1.guideHits)(strong_ai_guide_1.STRONG_APP_GUIDE, str(args.question));
+            return JSON.stringify(hits
+                ? { guide: hits }
+                : { guide: null, note: 'Nothing in the guide matches.' });
+        }
+        if (name === 'request_feature') {
+            const summary = (0, feature_requests_store_1.cleanSummary)(str(args.summary));
+            const request = str(args.request).trim().slice(0, feature_requests_store_1.REQUEST_MAX);
+            if (!summary && !request)
+                return JSON.stringify({ error: 'Say what they want.' });
+            const id = await this.fileRequest(run.id, run.scope, summary, request, run.featureRequestId);
+            run.featureRequestId = id;
+            run.note('ACTION', `filed the request “${summary || request.slice(0, 80)}”`);
+            change_feed_1.changeFeed.bump(run.customerId);
+            return JSON.stringify({
+                ok: true,
+                requestId: id,
+                note: 'Saved. They can follow it under Building together; the team will watch this session.',
+            });
+        }
+        return JSON.stringify({ error: `unknown tool ${name}` });
+    }
+    usage(run, kind, usage) {
+        if (!usage)
+            return;
+        this.usageService.recordFor({
+            customerId: run.customerId,
+            bookId: run.scope.bookId,
+            companyId: run.scope.companyId,
+            feature: 'LIVE',
+        }, run.model, kind, usage, 0);
+    }
+    ended(run, reason) {
+        if (!this.runs.has(run.id))
+            return;
+        this.runs.delete(run.id);
+        this.finishing.set(run.id, run);
+        run.close();
+        void this.hangUp(run.callId);
+        this.broadcast(run.customerId, {
+            type: 'ended',
+            sessionId: run.id,
+            reason,
+        });
+        this.logger.log(`session ${run.id} ended (${reason}), ${run.elapsed}s`);
+        void this.finish(run)
+            .catch((err) => this.logger.error(`session ${run.id} not finished: ${err instanceof Error ? err.message : String(err)}`))
+            .finally(() => this.finishing.delete(run.id));
+    }
+    async start(customerId, input) {
+        const key = this.key;
+        if (!this.assistant.enabled || !key)
+            throw new common_1.ServiceUnavailableException('Live assistance is not available right now.');
+        if (await this.assistant.isOverLimit(customerId))
+            throw new common_1.HttpException('You reached today’s limit of AI help. Try again tomorrow.', common_1.HttpStatus.TOO_MANY_REQUESTS);
+        for (const run of [...this.runs.values()]) {
+            if (run.customerId === customerId)
+                this.ended(run, 'a new session started');
+        }
+        const scope = input.bookId
+            ? await (0, books_1.ownBook)(this.prisma, customerId, input.bookId)
+            : await (0, books_1.ensureDefaultBook)(this.prisma, customerId);
+        const [customer, book, settings] = await Promise.all([
+            this.prisma.customer.findUnique({
+                where: { id: customerId },
+                select: { name: true },
+            }),
+            this.prisma.book.findUnique({
+                where: { id: scope.bookId },
+                select: { name: true },
+            }),
+            this.voice.settings(),
+        ]);
+        const model = this.config.get('OPENAI_REALTIME_MODEL')?.trim() ||
+            voice_util_1.DEFAULT_REALTIME_MODEL;
+        const row = await this.prisma.liveSession.create({
+            data: {
+                customerId,
+                bookId: scope.bookId,
+                companyId: scope.companyId,
+                voiceChannel: 'WEB',
+                voiceProvider: 'OPENAI_REALTIME',
+                voiceModel: model,
+            },
+        });
+        const instructions = (0, live_util_1.liveInstructions)({
+            customerName: customer?.name ?? '',
+            language: (0, voice_util_1.languageName)(settings.language),
+            bookName: book?.name ?? null,
+        });
+        const form = new FormData();
+        form.set('sdp', input.sdp);
+        form.set('session', JSON.stringify((0, live_util_1.liveSessionConfig)({
+            model,
+            instructions,
+            voice: settings.voice,
+            tools: live_util_1.LIVE_TOOLS,
+        })));
+        let answer;
+        let callId;
+        try {
+            const res = await fetch(CALLS_URL, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${key}` },
+                body: form,
+                signal: AbortSignal.timeout(20_000),
+            });
+            answer = await res.text();
+            if (!res.ok)
+                throw new Error(`OpenAI ${res.status}: ${answer.slice(0, 300)}`);
+            callId = (0, live_util_1.callIdFromLocation)(res.headers.get('location'));
+            if (!callId)
+                throw new Error('OpenAI sent no call id');
+        }
+        catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.logger.warn(`session ${row.id}: call not opened — ${message}`);
+            await this.prisma.liveSession.update({
+                where: { id: row.id },
+                data: {
+                    status: 'FAILED',
+                    endedAt: new Date(),
+                    error: message.slice(0, 512),
+                },
+            });
+            throw new common_1.BadGatewayException('The live assistant could not start. Try again.');
+        }
+        const first = (customer?.name ?? '').trim().split(/\s+/)[0] || 'them';
+        const run = new live_run_1.LiveRun(row.id, customerId, scope, callId, model, (0, path_1.join)((0, os_1.tmpdir)(), `cyg-live-${row.id}.webm`), this, `Greet ${first} by first name in one short sentence, say you can see their screen now, and ask what they would like to show you.`);
+        this.runs.set(row.id, run);
+        await this.prisma.liveSession.update({
+            where: { id: row.id },
+            data: { realtimeCallId: callId },
+        });
+        run.connect(key);
+        this.logger.log(`session ${row.id} started for customer ${customerId} (${callId})`);
+        return { sessionId: row.id, sdp: answer };
+    }
+    stop(customerId, sessionId) {
+        const run = this.runs.get(sessionId);
+        if (run && run.customerId === customerId)
+            this.ended(run, 'the customer stopped it');
+    }
+    async hangUp(callId) {
+        const key = this.key;
+        if (!key)
+            return;
+        await fetch(`${CALLS_URL}/${encodeURIComponent(callId)}/hangup`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${key}` },
+            signal: AbortSignal.timeout(10_000),
+        }).catch(() => undefined);
+    }
+    async finish(run) {
+        const durationSec = run.elapsed;
+        await this.prisma.liveSession.update({
+            where: { id: run.id },
+            data: {
+                status: 'PROCESSING',
+                endedAt: new Date(),
+                durationSec,
+                transcript: (0, live_util_1.transcriptText)(run.transcript),
+                featureRequestId: run.featureRequestId,
+            },
+        });
+        change_feed_1.changeFeed.bump(run.customerId);
+        await run.waitForRecording();
+        let videoError = null;
+        let video = null;
+        if (run.hasRecording) {
+            try {
+                video = await this.makeVideo(run);
+            }
+            catch (err) {
+                videoError = err instanceof Error ? err.message : String(err);
+                this.logger.warn(`session ${run.id}: no video — ${videoError}`);
+            }
+        }
+        else {
+            videoError = 'No recording reached the server.';
+        }
+        await fs_1.promises.rm(run.recordingPath, { force: true }).catch(() => undefined);
+        const summary = await this.summarize(run);
+        let requestId = run.featureRequestId;
+        if (!requestId && summary?.request) {
+            requestId = await this.fileRequest(run.id, run.scope, (0, feature_requests_store_1.cleanSummary)(summary.request.summary), summary.request.request.slice(0, feature_requests_store_1.REQUEST_MAX), null).catch(() => null);
+        }
+        await this.prisma.liveSession.update({
+            where: { id: run.id },
+            data: {
+                status: video || run.transcript.length ? 'DONE' : 'FAILED',
+                videoKey: video?.key ?? null,
+                videoBytes: video?.bytes ?? null,
+                videoMime: video ? 'video/mp4' : null,
+                summary: summary?.summary ??
+                    (run.transcript.length ? null : 'Nothing was said in this session.'),
+                featureRequestId: requestId,
+                error: videoError?.slice(0, 512) ?? null,
+            },
+        });
+        change_feed_1.changeFeed.bump(run.customerId);
+        this.logger.log(`session ${run.id} saved: video ${video ? `${Math.round(video.bytes / 1024)} kB` : 'none'}, request ${requestId ?? 'none'}`);
+    }
+    async makeVideo(run) {
+        const out = run.recordingPath.replace(/\.webm$/, '.mp4');
+        try {
+            await runFfmpeg((0, live_util_1.ffmpegArgs)(run.recordingPath, out));
+            const { size } = await fs_1.promises.stat(out);
+            if (!size)
+                throw new Error('ffmpeg wrote an empty video');
+            const key = (0, live_util_1.liveVideoKey)(run.customerId, run.id);
+            await this.storage.putFile(key, out, 'video/mp4');
+            return { key, bytes: size };
+        }
+        finally {
+            await fs_1.promises.rm(out, { force: true }).catch(() => undefined);
+        }
+    }
+    async summarize(run) {
+        if (!run.transcript.some((l) => l.who === 'USER'))
+            return null;
+        const model = this.config.get('OPENAI_ASSISTANT_MODEL')?.trim() || 'gpt-4.1';
+        try {
+            const raw = await (0, ai_usage_context_1.withAiUsage)({
+                customerId: run.customerId,
+                bookId: run.scope.bookId,
+                companyId: run.scope.companyId,
+                feature: 'LIVE',
+            }, () => this.openai.chat({
+                model,
+                system: live_util_1.SUMMARY_SYSTEM,
+                user: `${run.featureRequestId ? 'The agent already filed a request in this session — set "request" to null.\n\n' : ''}TRANSCRIPT\n${(0, live_util_1.transcriptForSummary)(run.transcript).slice(-60_000)}`,
+                jsonSchema: {
+                    name: live_util_1.SUMMARY_SCHEMA.name,
+                    schema: live_util_1.SUMMARY_SCHEMA.schema,
+                },
+                temperature: 0.2,
+                timeoutMs: 90_000,
+            }));
+            return (0, live_util_1.parseSummary)(raw);
+        }
+        catch (err) {
+            this.logger.warn(`session ${run.id}: no summary — ${err instanceof Error ? err.message : String(err)}`);
+            return null;
+        }
+    }
+    async fileRequest(sessionId, scope, summary, request, existing) {
+        if (existing) {
+            await this.prisma.featureRequest.update({
+                where: { id: existing },
+                data: {
+                    summary: summary || undefined,
+                    request: request || undefined,
+                },
+            });
+            return existing;
+        }
+        const saved = await (0, feature_requests_store_1.saveFeatureRequest)(this.prisma, {
+            scope,
+            conversationId: null,
+            channel: 'LIVE',
+            messageId: null,
+            request: request || summary,
+            summary: summary || request,
+        });
+        await this.prisma.liveSession.update({
+            where: { id: sessionId },
+            data: { featureRequestId: saved.id },
+        });
+        return saved.id;
+    }
+    async list(customerId) {
+        const rows = await this.prisma.liveSession.findMany({
+            where: { customerId },
+            orderBy: { id: 'desc' },
+            take: 100,
+            include: {
+                featureRequest: { select: { id: true, summary: true, status: true } },
+            },
+        });
+        return rows.map((r) => ({
+            id: r.id,
+            status: r.status,
+            startedAt: r.startedAt.toISOString(),
+            endedAt: r.endedAt?.toISOString() ?? null,
+            durationSec: r.durationSec,
+            summary: r.summary,
+            hasVideo: !!r.videoKey,
+            voiceChannel: r.voiceChannel,
+            request: r.featureRequest,
+        }));
+    }
+    async transcript(customerId, id) {
+        const row = await this.prisma.liveSession.findFirst({
+            where: { id, customerId },
+            select: { transcript: true },
+        });
+        return (0, live_util_1.parseTranscript)(row?.transcript ?? null);
+    }
+};
+exports.LiveService = LiveService;
+exports.LiveService = LiveService = LiveService_1 = __decorate([
+    (0, common_1.Injectable)(),
+    __metadata("design:paramtypes", [prisma_service_1.PrismaService,
+        config_1.ConfigService,
+        assistant_service_1.AssistantService,
+        openai_client_1.OpenAiClient,
+        object_storage_service_1.ObjectStorageService,
+        ai_usage_service_1.AiUsageService,
+        voice_calls_service_1.VoiceCallsService])
+], LiveService);
+function runFfmpeg(args) {
+    const bin = ffmpeg_static_1.default;
+    if (!bin)
+        return Promise.reject(new Error('ffmpeg is not installed'));
+    return new Promise((resolve, reject) => {
+        const child = (0, child_process_1.spawn)(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+        let err = '';
+        child.stderr.on('data', (d) => {
+            err = (err + d.toString()).slice(-2000);
+        });
+        const timer = setTimeout(() => child.kill('SIGKILL'), 20 * 60_000);
+        child.on('error', (e) => {
+            clearTimeout(timer);
+            reject(e);
+        });
+        child.on('close', (code) => {
+            clearTimeout(timer);
+            if (code === 0)
+                resolve();
+            else
+                reject(new Error(`ffmpeg exited ${code}: ${err.trim().split('\n').slice(-3).join(' | ')}`));
+        });
+    });
+}
+//# sourceMappingURL=live.service.js.map
