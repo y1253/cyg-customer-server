@@ -53,7 +53,7 @@ export declare class LiveService implements LiveRunHost, OnModuleInit, OnModuleD
     onMessage(s: LiveSocket, msg: Json): void;
     onBinary(s: LiveSocket, chunk: Buffer): void;
     command(run: LiveRun, action: Json, timeoutMs: number): Promise<Json | null>;
-    confirm(run: LiveRun, yes: boolean): void;
+    private bookFacts;
     tool(run: LiveRun, name: string, args: Json): Promise<string>;
     usage(run: LiveRun, kind: 'realtime' | 'transcribe', usage: unknown): void;
     ended(run: LiveRun, reason: string): void;

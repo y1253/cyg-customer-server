@@ -3,14 +3,12 @@ import { createWriteStream, type WriteStream } from 'fs';
 import WebSocket from 'ws';
 import type { BookScope } from '../bookkeeping/scope';
 import {
+  BOOK_STATUS_TOOL,
   BROWSER_TOOLS,
-  CLICK_TOOL,
-  CONFIRM_TIMEOUT_MS,
   COMMAND_TIMEOUT_MS,
   FRAME_RESEND_MS,
   LIVE_MAX_MINUTES,
   LIVE_WARN_BEFORE_MS,
-  TYPE_TEXT_TOOL,
   cleanFrame,
   cleanPage,
   cleanPointer,
@@ -37,9 +35,7 @@ const str = (v: unknown, fallback = ''): string =>
 export interface LiveRunHost {
   /** Sends a command to the customer's browser and waits for its answer. */
   command(run: LiveRun, action: Json, timeoutMs: number): Promise<Json | null>;
-  /** The customer answered a pending click / typing by voice. */
-  confirm(run: LiveRun, yes: boolean): void;
-  /** Runs a non-browser tool (lookup_help, request_feature). */
+  /** Runs a non-browser tool (book_status, lookup_help, request_feature). */
   tool(run: LiveRun, name: string, args: Json): Promise<string>;
   /** Records one Realtime response's / transcription's usage. */
   usage(run: LiveRun, kind: 'realtime' | 'transcribe', usage: unknown): void;
@@ -142,18 +138,29 @@ export class LiveRun {
 
   // ---- from the browser ------------------------------------------------------------------
 
-  /** A click / typing is waiting for the customer's yes. */
-  private confirming = false;
   private greeted = false;
   private browserReady = false;
 
-  /** The browser's WebRTC is connected (or 8 s passed): the agent says hello. */
+  /**
+   * The browser's WebRTC is connected (or 8 s passed): the agent says hello — knowing where
+   * the book stands (`book_status`), so a first "what do I do now?" is about their book.
+   */
   greet(): void {
     this.browserReady = true;
     if (this.greeted || this.ws?.readyState !== WebSocket.OPEN) return;
     this.greeted = true;
-    this.addScreen(true);
-    this.respond({ instructions: this.opening });
+    void this.host
+      .tool(this, BOOK_STATUS_TOOL.name, {})
+      .catch(() => '')
+      .then((status) => {
+        this.addScreen(
+          true,
+          status
+            ? `[Where their book stands now — from book_status, not spoken by the customer] ${status}`
+            : '',
+        );
+        this.respond({ instructions: this.opening });
+      });
   }
 
   onPointer(raw: unknown): void {
@@ -283,11 +290,7 @@ export class LiveRun {
         this.respond();
         return;
       case 'conversation.item.input_audio_transcription.completed':
-        if (typeof ev.transcript === 'string') {
-          this.note('USER', ev.transcript);
-          const answer = this.confirming ? spokenAnswer(ev.transcript) : null;
-          if (answer !== null) this.host.confirm(this, answer);
-        }
+        if (typeof ev.transcript === 'string') this.note('USER', ev.transcript);
         this.host.usage(this, 'transcribe', ev.usage);
         return;
       case 'response.output_audio_transcript.done':
@@ -346,17 +349,11 @@ export class LiveRun {
           error: 'Only a page of the dashboard (/dashboard/…).',
         });
       } else if (BROWSER_TOOLS.has(name)) {
-        const asks = name === CLICK_TOOL.name || name === TYPE_TEXT_TOOL.name;
-        this.confirming = asks;
-        const answer = await this.host
-          .command(
-            this,
-            { action: name, ...args },
-            asks ? CONFIRM_TIMEOUT_MS : COMMAND_TIMEOUT_MS,
-          )
-          .finally(() => {
-            this.confirming = false;
-          });
+        const answer = await this.host.command(
+          this,
+          { action: name, ...args },
+          COMMAND_TIMEOUT_MS,
+        );
         output = this.browserOutput(name, answer);
         picture = name === 'see_screen' && !!answer?.ok;
       } else if (name === 'end_session') {
@@ -413,50 +410,4 @@ export class LiveRun {
     }
     return JSON.stringify(answer);
   }
-}
-
-/** A spoken yes / no to the assistant's "may I click?" (English and French), else null. */
-export function spokenAnswer(text: string): boolean | null {
-  const t = ` ${text
-    .toLowerCase()
-    .replace(/[^\p{L}'-]+/gu, ' ')
-    .trim()} `;
-  // Whole words only ("book" is not "ok", "passe" is not "pas").
-  const has = (words: string[]) => words.some((w) => t.includes(` ${w} `));
-  if (
-    has([
-      'no',
-      'nope',
-      "don't",
-      'do not',
-      'stop',
-      'wait',
-      'non',
-      'pas',
-      'arrête',
-      'arrete',
-      'attends',
-    ])
-  )
-    return false;
-  if (
-    has([
-      'yes',
-      'yeah',
-      'yep',
-      'sure',
-      'ok',
-      'okay',
-      'go ahead',
-      'do it',
-      'please do',
-      'oui',
-      'ouais',
-      'vas-y',
-      'allez-y',
-      "d'accord",
-    ])
-  )
-    return true;
-  return null;
 }

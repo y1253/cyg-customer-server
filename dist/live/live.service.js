@@ -178,10 +178,78 @@ let LiveService = LiveService_1 = class LiveService {
             });
         });
     }
-    confirm(run, yes) {
-        this.broadcast(run.customerId, { type: 'confirm', sessionId: run.id, yes });
+    async bookFacts(scope) {
+        const book = { customerId: scope.customerId, bookId: scope.bookId };
+        const [byStatus, problems, unnamedRows, uncategorizedRows, files, banks] = await Promise.all([
+            this.prisma.bankStatement.groupBy({
+                by: ['status'],
+                where: { ...book, deletedAt: null },
+                _count: { _all: true },
+            }),
+            this.prisma.statementError
+                .findMany({
+                where: { ...book, resolvedAt: null },
+                select: { statementId: true },
+                distinct: ['statementId'],
+            })
+                .then(async (rows) => rows.length
+                ? this.prisma.bankStatement.count({
+                    where: {
+                        id: { in: rows.map((r) => r.statementId) },
+                        deletedAt: null,
+                        status: 'DONE',
+                    },
+                })
+                : 0),
+            this.prisma.bankTransaction.count({
+                where: {
+                    ...book,
+                    splitOfId: null,
+                    name: null,
+                    statement: { deletedAt: null, status: 'DONE' },
+                },
+            }),
+            this.prisma.bankTransaction.count({
+                where: {
+                    ...book,
+                    offsetAccount: 'Uncategorized',
+                    statement: { deletedAt: null, status: 'DONE' },
+                },
+            }),
+            this.prisma.transactionAttachment.count({
+                where: {
+                    ...book,
+                    deletedAt: null,
+                    status: { in: ['UNMATCHED', 'FAILED'] },
+                },
+            }),
+            this.prisma.plaidItem.count({
+                where: {
+                    ...book,
+                    deletedAt: null,
+                    status: { in: ['LOGIN_REQUIRED', 'ERROR'] },
+                },
+            }),
+        ]);
+        const count = (...statuses) => byStatus
+            .filter((g) => statuses.includes(g.status))
+            .reduce((s, g) => s + g._count._all, 0);
+        return {
+            statements: count('UPLOADED', 'PENDING', 'PROCESSING', 'DONE', 'FAILED', 'NEEDS_REVIEW'),
+            uploaded: count('UPLOADED'),
+            reading: count('PENDING', 'PROCESSING'),
+            withProblems: count('FAILED', 'NEEDS_REVIEW') + problems,
+            unnamedRows,
+            uncategorizedRows,
+            filesWaiting: files,
+            banksToSignIn: banks,
+        };
     }
     async tool(run, name, args) {
+        if (name === 'book_status') {
+            const facts = await this.bookFacts(run.scope);
+            return JSON.stringify({ nextSteps: (0, live_util_1.nextSteps)(facts), counts: facts });
+        }
         if (name === 'lookup_help') {
             const hits = (0, live_util_1.guideHits)(strong_ai_guide_1.STRONG_APP_GUIDE, str(args.question));
             return JSON.stringify(hits

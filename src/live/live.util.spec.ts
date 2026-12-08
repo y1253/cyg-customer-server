@@ -1,4 +1,3 @@
-import { spokenAnswer } from './live-run';
 import {
   callIdFromLocation,
   cleanFrame,
@@ -10,6 +9,8 @@ import {
   liveSessionConfig,
   LIVE_TOOLS,
   navigablePath,
+  nextSteps,
+  liveInstructions,
   parseSummary,
   parseTranscript,
   transcriptForSummary,
@@ -123,12 +124,49 @@ describe('live.util', () => {
   });
 });
 
-describe('spokenAnswer', () => {
-  it('hears a yes or a no, whole words only', () => {
-    expect(spokenAnswer('Yes, go ahead.')).toBe(true);
-    expect(spokenAnswer('Oui, vas-y')).toBe(true);
-    expect(spokenAnswer('No, wait!')).toBe(false);
-    expect(spokenAnswer('Open my book please')).toBeNull();
-    expect(spokenAnswer('ça se passe bien')).toBeNull();
+describe('nextSteps', () => {
+  const none = {
+    statements: 3,
+    uploaded: 0,
+    reading: 0,
+    withProblems: 0,
+    unnamedRows: 0,
+    uncategorizedRows: 0,
+    filesWaiting: 0,
+    banksToSignIn: 0,
+  };
+
+  it('puts Generate before the problems and the names', () => {
+    const steps = nextSteps({
+      ...none,
+      uploaded: 2,
+      withProblems: 1,
+      unnamedRows: 5,
+    });
+    expect(steps).toHaveLength(3);
+    expect(steps[0]).toContain('Generate');
+    expect(steps[1]).toContain('Problems');
+    expect(steps[2]).toContain('Unclarified name');
+  });
+
+  it('says when nothing is waiting, and when there are no statements yet', () => {
+    expect(nextSteps(none)[0]).toContain('Nothing is waiting');
+    expect(nextSteps({ ...none, statements: 0 })[0]).toContain(
+      'No statements yet',
+    );
+  });
+});
+
+describe('liveInstructions', () => {
+  it('clicks without asking and checks the book before "what next"', () => {
+    const text = liveInstructions({
+      customerName: 'Chaim',
+      language: 'English',
+      bookName: null,
+    });
+    expect(text).toContain('without asking');
+    expect(text).toContain('book_status');
+    expect(text).toContain('only FILTER');
+    expect(text).not.toContain('must agree');
   });
 });

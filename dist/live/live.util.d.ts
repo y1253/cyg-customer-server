@@ -3,7 +3,6 @@ export declare const LIVE_WS_PATH = "/api/live/ws";
 export declare const LIVE_MAX_MINUTES = 30;
 export declare const LIVE_WARN_BEFORE_MS: number;
 export declare const COMMAND_TIMEOUT_MS = 15000;
-export declare const CONFIRM_TIMEOUT_MS = 60000;
 export declare const FRAME_RESEND_MS = 20000;
 export declare const FRAME_MAX_CHARS = 2000000;
 export interface TranscriptLine {
@@ -41,6 +40,18 @@ export declare const NAVIGABLE: {
 }[];
 export declare function navigablePath(raw: unknown): string | null;
 export declare function guideHits(guide: string, query: string, max?: number): string;
+export declare const HOW_A_BOOK_IS_DONE: string;
+export interface BookFacts {
+    statements: number;
+    uploaded: number;
+    reading: number;
+    withProblems: number;
+    unnamedRows: number;
+    uncategorizedRows: number;
+    filesWaiting: number;
+    banksToSignIn: number;
+}
+export declare function nextSteps(f: BookFacts): string[];
 export declare function liveInstructions(input: {
     customerName: string;
     language: string;
@@ -53,6 +64,7 @@ export declare const SCROLL_TOOL: ToolDefinition;
 export declare const NAVIGATE_TOOL: ToolDefinition;
 export declare const CLICK_TOOL: ToolDefinition;
 export declare const TYPE_TEXT_TOOL: ToolDefinition;
+export declare const BOOK_STATUS_TOOL: ToolDefinition;
 export declare const LOOKUP_HELP_TOOL: ToolDefinition;
 export declare const LIVE_REQUEST_FEATURE_TOOL: ToolDefinition;
 export declare const END_SESSION_TOOL: ToolDefinition;

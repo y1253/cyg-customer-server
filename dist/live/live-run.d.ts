@@ -5,7 +5,6 @@ import { type PageSnapshot, type PointerState, type TranscriptLine } from './liv
 type Json = Record<string, unknown>;
 export interface LiveRunHost {
     command(run: LiveRun, action: Json, timeoutMs: number): Promise<Json | null>;
-    confirm(run: LiveRun, yes: boolean): void;
     tool(run: LiveRun, name: string, args: Json): Promise<string>;
     usage(run: LiveRun, kind: 'realtime' | 'transcribe', usage: unknown): void;
     ended(run: LiveRun, reason: string): void;
@@ -42,7 +41,6 @@ export declare class LiveRun {
     get elapsed(): number;
     get hasRecording(): boolean;
     connect(key: string, connect?: (url: string, headers: Json) => WebSocket): void;
-    private confirming;
     private greeted;
     private browserReady;
     greet(): void;
@@ -61,5 +59,4 @@ export declare class LiveRun {
     private runTool;
     private browserOutput;
 }
-export declare function spokenAnswer(text: string): boolean | null;
 export {};
