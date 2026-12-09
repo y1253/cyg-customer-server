@@ -307,13 +307,27 @@ class LiveRun {
             });
         }
         const label = typeof answer.label === 'string' ? answer.label : '';
+        const notices = Array.isArray(answer.notices)
+            ? answer.notices.filter((n) => typeof n === 'string')
+            : [];
         if (answer.ok) {
-            this.note('ACTION', `${name}${label ? ` ${label}` : ''}${typeof answer.path === 'string' ? ` → ${answer.path}` : ''}`);
+            this.note('ACTION', `${name}${label ? ` ${label}` : ''}${typeof answer.path === 'string' ? ` → ${answer.path}` : ''}${notices.length ? ` — the page says: ${notices.join(' / ')}` : ''}`);
         }
         else {
             this.note('ACTION', `${name} not done: ${str(answer.error, 'refused')}`);
         }
-        return JSON.stringify(answer);
+        const { page: rawPage, options, ...rest } = answer;
+        const out = { ...rest, notices };
+        const fresh = (0, live_util_1.cleanPage)(rawPage);
+        if (fresh) {
+            this.page = fresh;
+            out.page = fresh.path;
+            out.elements = (0, live_util_1.elementList)(fresh);
+        }
+        const picks = (0, live_util_1.cleanOptions)(options);
+        if (picks)
+            out.options = picks;
+        return JSON.stringify(out);
     }
 }
 exports.LiveRun = LiveRun;

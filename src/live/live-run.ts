@@ -10,6 +10,7 @@ import {
   LIVE_MAX_MINUTES,
   LIVE_WARN_BEFORE_MS,
   cleanFrame,
+  cleanOptions,
   cleanPage,
   cleanPointer,
   contextNote,
@@ -400,14 +401,29 @@ export class LiveRun {
       });
     }
     const label = typeof answer.label === 'string' ? answer.label : '';
+    const notices = Array.isArray(answer.notices)
+      ? answer.notices.filter((n): n is string => typeof n === 'string')
+      : [];
     if (answer.ok) {
       this.note(
         'ACTION',
-        `${name}${label ? ` ${label}` : ''}${typeof answer.path === 'string' ? ` → ${answer.path}` : ''}`,
+        `${name}${label ? ` ${label}` : ''}${typeof answer.path === 'string' ? ` → ${answer.path}` : ''}${notices.length ? ` — the page says: ${notices.join(' / ')}` : ''}`,
       );
     } else {
       this.note('ACTION', `${name} not done: ${str(answer.error, 'refused')}`);
     }
-    return JSON.stringify(answer);
+    // 2026-12-08 part 3: navigate / click / type_text hand back the page as it is now, so the
+    // agent never needs a stale id (or a see_screen round trip) for its next step.
+    const { page: rawPage, options, ...rest } = answer;
+    const out: Json = { ...rest, notices };
+    const fresh = cleanPage(rawPage);
+    if (fresh) {
+      this.page = fresh;
+      out.page = fresh.path;
+      out.elements = elementList(fresh);
+    }
+    const picks = cleanOptions(options);
+    if (picks) out.options = picks;
+    return JSON.stringify(out);
   }
 }

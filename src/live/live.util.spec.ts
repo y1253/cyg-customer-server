@@ -1,6 +1,7 @@
 import {
   callIdFromLocation,
   cleanFrame,
+  cleanOptions,
   cleanPage,
   cleanPointer,
   clock,
@@ -168,5 +169,44 @@ describe('liveInstructions', () => {
     expect(text).toContain('book_status');
     expect(text).toContain('only FILTER');
     expect(text).not.toContain('must agree');
+  });
+});
+
+describe('part 3 — act, then check', () => {
+  const text = liveInstructions({
+    customerName: 'Chaim',
+    language: 'English',
+    bookName: null,
+  });
+
+  it('acts without announcing and checks before saying it is saved', () => {
+    expect(text).toContain("ACT, DON'T ANNOUNCE");
+    expect(text).not.toContain('Say what you are clicking');
+    expect(text).not.toContain('Say what you are doing');
+    expect(text).toContain('Never say "saved"');
+    for (const t of LIVE_TOOLS)
+      expect(t.description).not.toMatch(/Say what/);
+  });
+
+  it('asks for the label with every element id', () => {
+    for (const name of ['point_at', 'highlight', 'click', 'type_text']) {
+      const tool = LIVE_TOOLS.find((t) => t.name === name);
+      const params = tool?.parameters as { required: string[] };
+      expect(params.required).toEqual(
+        expect.arrayContaining(['elementId', 'label']),
+      );
+    }
+  });
+
+  it('lists the options a pick field shows', () => {
+    expect(
+      cleanOptions([
+        { id: 'e40', text: '  Travel  expenses ' },
+        { id: 'bad', text: 'x' },
+        null,
+      ]),
+    ).toBe('e40: “Travel expenses”');
+    expect(cleanOptions([])).toBeNull();
+    expect(cleanOptions('nope')).toBeNull();
   });
 });

@@ -32,6 +32,7 @@ export interface PointerState {
 export declare function contextNote(page: PageSnapshot | null, pointer: PointerState | null): string;
 export declare function elementList(page: PageSnapshot, max?: number): string;
 export declare function cleanPage(raw: unknown): PageSnapshot | null;
+export declare function cleanOptions(raw: unknown): string | null;
 export declare function cleanPointer(raw: unknown): PointerState | null;
 export declare function cleanFrame(raw: unknown): string | null;
 export declare const NAVIGABLE: {
