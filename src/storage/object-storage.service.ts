@@ -136,10 +136,18 @@ export class ObjectStorageService {
     }
   }
 
-  async getStream(key: string): Promise<Readable> {
+  /** The object, or only bytes `range.start`–`range.end` (inclusive) of it. */
+  async getStream(
+    key: string,
+    range?: { start: number; end: number },
+  ): Promise<Readable> {
     this.assertKey(key);
     const res = await this.s3().send(
-      new GetObjectCommand({ Bucket: this.bucket!, Key: key }),
+      new GetObjectCommand({
+        Bucket: this.bucket!,
+        Key: key,
+        Range: range ? `bytes=${range.start}-${range.end}` : undefined,
+      }),
     );
     if (!res.Body) throw new Error(`R2 returned no body for "${key}"`);
     return res.Body as Readable;

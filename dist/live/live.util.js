@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SUMMARY_SYSTEM = exports.SUMMARY_SCHEMA = exports.liveVideoKey = exports.LIVE_TOOLS = exports.BROWSER_TOOLS = exports.END_SESSION_TOOL = exports.LIVE_REQUEST_FEATURE_TOOL = exports.LOOKUP_HELP_TOOL = exports.BOOK_STATUS_TOOL = exports.TYPE_TEXT_TOOL = exports.CLICK_TOOL = exports.NAVIGATE_TOOL = exports.SCROLL_TOOL = exports.HIGHLIGHT_TOOL = exports.POINT_AT_TOOL = exports.SEE_SCREEN_TOOL = exports.HOW_A_BOOK_IS_DONE = exports.NAVIGABLE = exports.FRAME_MAX_CHARS = exports.FRAME_RESEND_MS = exports.COMMAND_TIMEOUT_MS = exports.LIVE_WARN_BEFORE_MS = exports.LIVE_MAX_MINUTES = exports.LIVE_WS_PATH = void 0;
+exports.RECORDING_TITLE_SCHEMA = exports.RECORDING_TITLE_SYSTEM = exports.TRANSCRIBE_MAX_BYTES = exports.SUMMARY_SYSTEM = exports.SUMMARY_SCHEMA = exports.liveVideoKey = exports.LIVE_TOOLS = exports.BROWSER_TOOLS = exports.END_SESSION_TOOL = exports.LIVE_REQUEST_FEATURE_TOOL = exports.LOOKUP_HELP_TOOL = exports.BOOK_STATUS_TOOL = exports.TYPE_TEXT_TOOL = exports.CLICK_TOOL = exports.NAVIGATE_TOOL = exports.SCROLL_TOOL = exports.HIGHLIGHT_TOOL = exports.POINT_AT_TOOL = exports.SEE_SCREEN_TOOL = exports.HOW_A_BOOK_IS_DONE = exports.NAVIGABLE = exports.FRAME_MAX_CHARS = exports.FRAME_RESEND_MS = exports.COMMAND_TIMEOUT_MS = exports.LIVE_WARN_BEFORE_MS = exports.LIVE_MAX_MINUTES = exports.LIVE_WS_PATH = void 0;
 exports.transcriptText = transcriptText;
 exports.parseTranscript = parseTranscript;
 exports.transcriptForSummary = transcriptForSummary;
@@ -19,6 +19,9 @@ exports.liveSessionConfig = liveSessionConfig;
 exports.callIdFromLocation = callIdFromLocation;
 exports.ffmpegArgs = ffmpegArgs;
 exports.parseSummary = parseSummary;
+exports.audioArgs = audioArgs;
+exports.recordingRequestText = recordingRequestText;
+exports.parseTitle = parseTitle;
 const voice_util_1 = require("../voice/voice.util");
 exports.LIVE_WS_PATH = '/api/live/ws';
 exports.LIVE_MAX_MINUTES = 30;
@@ -382,6 +385,11 @@ exports.LIVE_REQUEST_FEATURE_TOOL = {
                 type: 'string',
                 description: 'What they want and why, in their own words where possible, with the page it is about.',
             },
+            type: {
+                type: 'string',
+                enum: ['BUG', 'FEATURE'],
+                description: 'BUG = something in the app is broken (not an AI mistake); FEATURE (default) = something new they want',
+            },
         },
         required: ['summary', 'request'],
         additionalProperties: false,
@@ -518,6 +526,58 @@ function parseSummary(raw) {
                 ? { summary: r.summary.trim(), request: r.request.trim() }
                 : null,
         };
+    }
+    catch {
+        return null;
+    }
+}
+function audioArgs(input, output) {
+    return [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-y',
+        '-i',
+        input,
+        '-vn',
+        '-ac',
+        '1',
+        '-ar',
+        '16000',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '32k',
+        output,
+    ];
+}
+exports.TRANSCRIBE_MAX_BYTES = 24 * 1024 * 1024;
+function recordingRequestText(details, said, max) {
+    const typed = details.trim();
+    const spoken = said.replace(/\s+/g, ' ').trim();
+    const text = [typed, spoken ? `What they said: ${spoken}` : '']
+        .filter(Boolean)
+        .join('\n\n');
+    return (text || 'Screen recording — see the video.').slice(0, max);
+}
+exports.RECORDING_TITLE_SYSTEM = 'A customer of CYG Finance (a bookkeeping web app) recorded their screen while explaining a bug or a feature they want. From what they said, write a short title for the team (at most 12 words). Never add what they did not say.';
+exports.RECORDING_TITLE_SCHEMA = {
+    name: 'recording_title',
+    schema: {
+        type: 'object',
+        properties: {
+            summary: { type: 'string', description: 'The title, at most 12 words.' },
+        },
+        required: ['summary'],
+        additionalProperties: false,
+    },
+};
+function parseTitle(raw) {
+    try {
+        const v = JSON.parse(raw);
+        return typeof v.summary === 'string' && v.summary.trim()
+            ? v.summary.trim()
+            : null;
     }
     catch {
         return null;

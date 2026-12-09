@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import WebSocket from 'ws';
 import type { BookScope } from '../bookkeeping/scope';
 import { type PageSnapshot, type PointerState, type TranscriptLine } from './live.util';
+import { LiveRecording } from './live-recording';
 type Json = Record<string, unknown>;
 export interface LiveRunHost {
     command(run: LiveRun, action: Json, timeoutMs: number): Promise<Json | null>;
@@ -32,11 +33,7 @@ export declare class LiveRun {
     private responding;
     private wantResponse;
     private timers;
-    private recording;
-    private recordingBytes;
-    private recordingClosed;
-    private recordingDone;
-    readonly recordingEnded: Promise<void>;
+    readonly recording: LiveRecording;
     constructor(id: number, customerId: number, scope: BookScope, callId: string, model: string, recordingPath: string, host: LiveRunHost, opening: string);
     get elapsed(): number;
     get hasRecording(): boolean;

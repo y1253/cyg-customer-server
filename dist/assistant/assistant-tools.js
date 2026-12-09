@@ -564,6 +564,11 @@ const REQUEST_FEATURE_TOOL = {
             type: 'string',
             description: 'A short title for it (under 12 words)',
         },
+        type: {
+            type: 'string',
+            enum: ['BUG', 'FEATURE'],
+            description: 'BUG = something in the app is broken (not an AI mistake); FEATURE (default) = something new they want',
+        },
     }, ['request', 'summary']),
 };
 const PEOPLE_TOOLS = [
@@ -1100,6 +1105,7 @@ let AssistantTools = AssistantTools_1 = class AssistantTools {
                     messageId: ctx.messageId,
                     request,
                     summary: s(a.summary) ?? request,
+                    type: (0, feature_requests_store_1.cleanType)(a.type),
                 });
                 return done(`Saved your request: ${saved.summary}`, {
                     ok: true,

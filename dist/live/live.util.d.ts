@@ -148,3 +148,22 @@ export declare const SUMMARY_SCHEMA: {
 };
 export declare const SUMMARY_SYSTEM = "You summarise a recorded live-assistance session between a customer of CYG Finance (a bookkeeping web app) and its AI assistant, who could see the customer\u2019s screen. Write for the staff who will watch the video. Be concrete: name the pages and buttons. Never add what is not in the transcript.";
 export declare function parseSummary(raw: string): LiveSummary | null;
+export declare function audioArgs(input: string, output: string): string[];
+export declare const TRANSCRIBE_MAX_BYTES: number;
+export declare function recordingRequestText(details: string, said: string, max: number): string;
+export declare const RECORDING_TITLE_SYSTEM = "A customer of CYG Finance (a bookkeeping web app) recorded their screen while explaining a bug or a feature they want. From what they said, write a short title for the team (at most 12 words). Never add what they did not say.";
+export declare const RECORDING_TITLE_SCHEMA: {
+    readonly name: "recording_title";
+    readonly schema: {
+        readonly type: "object";
+        readonly properties: {
+            readonly summary: {
+                readonly type: "string";
+                readonly description: "The title, at most 12 words.";
+            };
+        };
+        readonly required: readonly ["summary"];
+        readonly additionalProperties: false;
+    };
+};
+export declare function parseTitle(raw: string): string | null;

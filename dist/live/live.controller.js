@@ -16,6 +16,7 @@ exports.LiveController = void 0;
 const common_1 = require("@nestjs/common");
 const customer_jwt_guard_1 = require("../customer-auth/customer-jwt.guard");
 const start_live_session_dto_1 = require("./dto/start-live-session.dto");
+const start_recording_dto_1 = require("./dto/start-recording.dto");
 const live_service_1 = require("./live.service");
 let LiveController = class LiveController {
     live;
@@ -27,6 +28,9 @@ let LiveController = class LiveController {
     }
     start(req, dto) {
         return this.live.start(req.user.customerId, dto);
+    }
+    record(req, dto) {
+        return this.live.startRecording(req.user.customerId, dto);
     }
     stop(req, id) {
         this.live.stop(req.user.customerId, id);
@@ -51,6 +55,14 @@ __decorate([
     __metadata("design:paramtypes", [Object, start_live_session_dto_1.StartLiveSessionDto]),
     __metadata("design:returntype", Promise)
 ], LiveController.prototype, "start", null);
+__decorate([
+    (0, common_1.Post)('record'),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, start_recording_dto_1.StartRecordingDto]),
+    __metadata("design:returntype", Promise)
+], LiveController.prototype, "record", null);
 __decorate([
     (0, common_1.Post)(':id/stop'),
     (0, common_1.HttpCode)(204),

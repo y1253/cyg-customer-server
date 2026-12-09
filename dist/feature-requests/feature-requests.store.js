@@ -1,17 +1,25 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.TYPED_WINDOW_MS = exports.TYPED_PER_DAY = exports.REQUEST_MAX = exports.SUMMARY_MAX = exports.DEDUPE_MS = exports.FEATURE_STATUSES = void 0;
+exports.TYPED_WINDOW_MS = exports.TYPED_PER_DAY = exports.REQUEST_MAX = exports.SUMMARY_MAX = exports.DEDUPE_MS = exports.INCOMPLETE_STATUSES = exports.FEATURE_TYPES = exports.FEATURE_STATUSES = void 0;
+exports.cleanType = cleanType;
 exports.cleanSummary = cleanSummary;
 exports.featureDoneText = featureDoneText;
 exports.saveFeatureRequest = saveFeatureRequest;
+exports.mayAddRequest = mayAddRequest;
 exports.saveTypedRequest = saveTypedRequest;
 exports.doneTarget = doneTarget;
 exports.FEATURE_STATUSES = [
     'OPEN',
+    'VIEWED',
     'PLANNED',
     'DONE',
     'DECLINED',
 ];
+exports.FEATURE_TYPES = ['BUG', 'FEATURE'];
+function cleanType(raw) {
+    return raw === 'BUG' ? 'BUG' : 'FEATURE';
+}
+exports.INCOMPLETE_STATUSES = ['OPEN', 'VIEWED', 'PLANNED'];
 exports.DEDUPE_MS = 10 * 60_000;
 exports.SUMMARY_MAX = 200;
 exports.REQUEST_MAX = 4_000;
@@ -46,6 +54,7 @@ async function saveFeatureRequest(prisma, input, now = new Date()) {
             conversationId: input.conversationId,
             messageId: input.messageId,
             channel: input.channel.slice(0, 12),
+            type: input.type ?? 'FEATURE',
             request: input.request.trim().slice(0, exports.REQUEST_MAX),
             summary: cleanSummary(input.summary) || cleanSummary(input.request),
         },
@@ -54,21 +63,25 @@ async function saveFeatureRequest(prisma, input, now = new Date()) {
 }
 exports.TYPED_PER_DAY = 10;
 exports.TYPED_WINDOW_MS = 24 * 60 * 60_000;
-async function saveTypedRequest(prisma, customerId, input, now = new Date()) {
+async function mayAddRequest(prisma, customerId, now = new Date()) {
     const recent = await prisma.featureRequest.count({
         where: {
             customerId,
-            channel: 'FORM',
+            channel: { in: ['FORM', 'RECORD'] },
             createdAt: { gte: new Date(now.getTime() - exports.TYPED_WINDOW_MS) },
         },
     });
-    if (recent >= exports.TYPED_PER_DAY)
+    return recent < exports.TYPED_PER_DAY;
+}
+async function saveTypedRequest(prisma, customerId, input, now = new Date()) {
+    if (!(await mayAddRequest(prisma, customerId, now)))
         return null;
     const summary = cleanSummary(input.summary);
     return prisma.featureRequest.create({
         data: {
             customerId,
             channel: 'FORM',
+            type: input.type ?? 'FEATURE',
             request: (input.request?.trim() || summary).slice(0, exports.REQUEST_MAX),
             summary,
         },

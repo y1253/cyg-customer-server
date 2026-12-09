@@ -4,6 +4,7 @@ import type WebSocket from 'ws';
 import { OpenAiClient } from '../ai/openai.client';
 import { AiUsageService } from '../ai-usage/ai-usage.service';
 import { AssistantService } from '../assistant/assistant.service';
+import { type FeatureType } from '../feature-requests/feature-requests.store';
 import { PrismaService } from '../prisma/prisma.service';
 import { ObjectStorageService } from '../storage/object-storage.service';
 import { VoiceCallsService } from '../voice/voice-calls.service';
@@ -41,6 +42,7 @@ export declare class LiveService implements LiveRunHost, OnModuleInit, OnModuleD
     private readonly sockets;
     private readonly runs;
     private readonly finishing;
+    private readonly recordings;
     private readonly pending;
     constructor(prisma: PrismaService, config: ConfigService, assistant: AssistantService, openai: OpenAiClient, storage: ObjectStorageService, usageService: AiUsageService, voice: VoiceCallsService);
     onModuleInit(): Promise<void>;
@@ -70,6 +72,20 @@ export declare class LiveService implements LiveRunHost, OnModuleInit, OnModuleD
     private makeVideo;
     private summarize;
     private fileRequest;
+    private activeRecording;
+    startRecording(customerId: number, input: {
+        type: FeatureType;
+        summary?: string;
+        details?: string;
+        bookId?: number;
+    }): Promise<{
+        sessionId: number;
+        maxMinutes: number;
+    }>;
+    private endRecording;
+    private finishRecording;
+    private transcribeRecording;
+    private recordingTitle;
     list(customerId: number): Promise<LiveSessionView[]>;
     transcript(customerId: number, id: number): Promise<import("./live.util").TranscriptLine[]>;
 }

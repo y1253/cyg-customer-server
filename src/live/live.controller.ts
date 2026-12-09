@@ -13,6 +13,7 @@ import type { Request } from 'express';
 import { CustomerJwtGuard } from '../customer-auth/customer-jwt.guard';
 import type { CustomerRequestUser } from '../customer-auth/customer-jwt.strategy';
 import { StartLiveSessionDto } from './dto/start-live-session.dto';
+import { StartRecordingDto } from './dto/start-recording.dto';
 import { LiveService, type LiveSessionView } from './live.service';
 import type { TranscriptLine } from './live.util';
 
@@ -39,6 +40,18 @@ export class LiveController {
     @Body() dto: StartLiveSessionDto,
   ): Promise<{ sessionId: number; sdp: string }> {
     return this.live.start(req.user.customerId, dto);
+  }
+
+  /**
+   * 2026-12-09: a screen recording from the bug button (no AI). Stopped with `:id/stop`;
+   * the request is filed then.
+   */
+  @Post('record')
+  record(
+    @Req() req: AuthedRequest,
+    @Body() dto: StartRecordingDto,
+  ): Promise<{ sessionId: number; maxMinutes: number }> {
+    return this.live.startRecording(req.user.customerId, dto);
   }
 
   @Post(':id/stop')

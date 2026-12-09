@@ -2,14 +2,30 @@ import type { FeatureRequest } from '@prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { BookScope } from '../bookkeeping/scope';
 
-/** step12e: a feature request's status — staff set it in the internal app. */
+/**
+ * step12e: a feature request's status — staff set it in the internal app. Shown as
+ * Submitted (OPEN), Viewed, Planned, Complete (DONE), Declined (2026-12-09).
+ */
 export const FEATURE_STATUSES = [
   'OPEN',
+  'VIEWED',
   'PLANNED',
   'DONE',
   'DECLINED',
 ] as const;
 export type FeatureStatus = (typeof FEATURE_STATUSES)[number];
+
+/** 2026-12-09: what kind of request it is. */
+export const FEATURE_TYPES = ['BUG', 'FEATURE'] as const;
+export type FeatureType = (typeof FEATURE_TYPES)[number];
+
+/** A type from the outside (a tool argument, a body): anything else is a FEATURE. */
+export function cleanType(raw: unknown): FeatureType {
+  return raw === 'BUG' ? 'BUG' : 'FEATURE';
+}
+
+/** Not finished yet: the bug button's badge counts these. */
+export const INCOMPLETE_STATUSES: readonly string[] = ['OPEN', 'VIEWED', 'PLANNED'];
 
 /** The same ask twice in one conversation this soon is one request, not two. */
 export const DEDUPE_MS = 10 * 60_000;
@@ -36,6 +52,8 @@ export interface SaveFeatureRequestInput {
   messageId: number | null;
   request: string;
   summary: string;
+  /** BUG | FEATURE — default FEATURE. */
+  type?: FeatureType;
 }
 
 /**
@@ -69,6 +87,7 @@ export async function saveFeatureRequest(
       conversationId: input.conversationId,
       messageId: input.messageId,
       channel: input.channel.slice(0, 12),
+      type: input.type ?? 'FEATURE',
       request: input.request.trim().slice(0, REQUEST_MAX),
       summary: cleanSummary(input.summary) || cleanSummary(input.request),
     },
@@ -76,33 +95,46 @@ export async function saveFeatureRequest(
   });
 }
 
-/** Requests a customer may type on the My requests page per `TYPED_WINDOW_MS`. */
+/**
+ * Requests a customer may type on the My requests page (or record with the bug button —
+ * both count) per `TYPED_WINDOW_MS`.
+ */
 export const TYPED_PER_DAY = 10;
 export const TYPED_WINDOW_MS = 24 * 60 * 60_000;
 
+/** The customer may still type or record a request today (`TYPED_PER_DAY`). */
+export async function mayAddRequest(
+  prisma: PrismaService,
+  customerId: number,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const recent = await prisma.featureRequest.count({
+    where: {
+      customerId,
+      channel: { in: ['FORM', 'RECORD'] },
+      createdAt: { gte: new Date(now.getTime() - TYPED_WINDOW_MS) },
+    },
+  });
+  return recent < TYPED_PER_DAY;
+}
+
 /**
- * A request typed on the My requests page: channel FORM, no book or conversation. null =
- * the customer already sent `TYPED_PER_DAY` in the last day.
+ * A request typed on the My requests page or the bug button: channel FORM, no book or
+ * conversation. null = the customer already sent `TYPED_PER_DAY` in the last day.
  */
 export async function saveTypedRequest(
   prisma: PrismaService,
   customerId: number,
-  input: { summary: string; request?: string },
+  input: { summary: string; request?: string; type?: FeatureType },
   now: Date = new Date(),
 ): Promise<FeatureRequest | null> {
-  const recent = await prisma.featureRequest.count({
-    where: {
-      customerId,
-      channel: 'FORM',
-      createdAt: { gte: new Date(now.getTime() - TYPED_WINDOW_MS) },
-    },
-  });
-  if (recent >= TYPED_PER_DAY) return null;
+  if (!(await mayAddRequest(prisma, customerId, now))) return null;
   const summary = cleanSummary(input.summary);
   return prisma.featureRequest.create({
     data: {
       customerId,
       channel: 'FORM',
+      type: input.type ?? 'FEATURE',
       request: (input.request?.trim() || summary).slice(0, REQUEST_MAX),
       summary,
     },

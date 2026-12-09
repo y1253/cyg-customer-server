@@ -12,7 +12,10 @@ export declare class ObjectStorageService {
     head(key: string): Promise<{
         size: number;
     } | null>;
-    getStream(key: string): Promise<Readable>;
+    getStream(key: string, range?: {
+        start: number;
+        end: number;
+    }): Promise<Readable>;
     getBuffer(key: string): Promise<Buffer>;
     delete(key: string): Promise<void>;
 }

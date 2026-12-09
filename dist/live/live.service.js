@@ -34,6 +34,7 @@ const prisma_service_1 = require("../prisma/prisma.service");
 const object_storage_service_1 = require("../storage/object-storage.service");
 const voice_calls_service_1 = require("../voice/voice-calls.service");
 const voice_util_1 = require("../voice/voice.util");
+const live_recording_1 = require("./live-recording");
 const live_run_1 = require("./live-run");
 const live_util_1 = require("./live.util");
 const CALLS_URL = 'https://api.openai.com/v1/realtime/calls';
@@ -50,6 +51,7 @@ let LiveService = LiveService_1 = class LiveService {
     sockets = new Map();
     runs = new Map();
     finishing = new Map();
+    recordings = new Map();
     pending = new Map();
     constructor(prisma, config, assistant, openai, storage, usageService, voice) {
         this.prisma = prisma;
@@ -75,6 +77,8 @@ let LiveService = LiveService_1 = class LiveService {
     onModuleDestroy() {
         for (const run of this.runs.values())
             run.close();
+        for (const rec of this.recordings.values())
+            clearTimeout(rec.timer);
     }
     get key() {
         return this.config.get('OPENAI_API_KEY')?.trim() || null;
@@ -88,7 +92,12 @@ let LiveService = LiveService_1 = class LiveService {
         this.sockets.get(s.customerId)?.delete(s);
         if (!this.sockets.get(s.customerId)?.size)
             this.sockets.delete(s.customerId);
-        if (s.recordingFor !== null) {
+        const rec = s.recordingFor !== null ? this.recordings.get(s.recordingFor) : undefined;
+        if (rec) {
+            void rec.recording.end();
+            this.endRecording(rec, 'the tab was closed');
+        }
+        else if (s.recordingFor !== null) {
             const run = this.runOf(s.recordingFor);
             if (run) {
                 void run.endRecording();
@@ -108,6 +117,16 @@ let LiveService = LiveService_1 = class LiveService {
     }
     onMessage(s, msg) {
         const sessionId = Number(msg.sessionId);
+        const rec = this.recordings.get(sessionId);
+        if (rec && rec.customerId === s.customerId) {
+            if (msg.type === 'rec-start' && !rec.ending)
+                s.recordingFor = rec.id;
+            else if (msg.type === 'rec-end')
+                void rec.recording.end();
+            else if (msg.type === 'stop')
+                this.endRecording(rec, 'they stopped it');
+            return;
+        }
         const run = this.runOf(sessionId);
         if (msg.type === 'result') {
             const id = typeof msg.requestId === 'string' ? msg.requestId : '';
@@ -152,6 +171,12 @@ let LiveService = LiveService_1 = class LiveService {
     onBinary(s, chunk) {
         if (s.recordingFor === null)
             return;
+        const rec = this.recordings.get(s.recordingFor);
+        if (rec) {
+            if (rec.customerId === s.customerId)
+                rec.recording.write(chunk);
+            return;
+        }
         const run = this.runOf(s.recordingFor);
         if (run && run.customerId === s.customerId)
             run.onRecording(chunk);
@@ -261,7 +286,7 @@ let LiveService = LiveService_1 = class LiveService {
             const request = str(args.request).trim().slice(0, feature_requests_store_1.REQUEST_MAX);
             if (!summary && !request)
                 return JSON.stringify({ error: 'Say what they want.' });
-            const id = await this.fileRequest(run.id, run.scope, summary, request, run.featureRequestId);
+            const id = await this.fileRequest(run.id, run.scope, summary, request, run.featureRequestId, (0, feature_requests_store_1.cleanType)(args.type));
             run.featureRequestId = id;
             run.note('ACTION', `filed the request “${summary || request.slice(0, 80)}”`);
             change_feed_1.changeFeed.bump(run.customerId);
@@ -306,6 +331,8 @@ let LiveService = LiveService_1 = class LiveService {
             throw new common_1.ServiceUnavailableException('Live assistance is not available right now.');
         if (await this.assistant.isOverLimit(customerId))
             throw new common_1.HttpException('You reached today’s limit of AI help. Try again tomorrow.', common_1.HttpStatus.TOO_MANY_REQUESTS);
+        if (this.activeRecording(customerId))
+            throw new common_1.ConflictException('Stop your screen recording first, then start live assistance.');
         for (const run of [...this.runs.values()]) {
             if (run.customerId === customerId)
                 this.ended(run, 'a new session started');
@@ -390,6 +417,11 @@ let LiveService = LiveService_1 = class LiveService {
         return { sessionId: row.id, sdp: answer };
     }
     stop(customerId, sessionId) {
+        const rec = this.recordings.get(sessionId);
+        if (rec && rec.customerId === customerId) {
+            this.endRecording(rec, 'they stopped it');
+            return;
+        }
         const run = this.runs.get(sessionId);
         if (run && run.customerId === customerId)
             this.ended(run, 'the customer stopped it');
@@ -422,7 +454,7 @@ let LiveService = LiveService_1 = class LiveService {
         let video = null;
         if (run.hasRecording) {
             try {
-                video = await this.makeVideo(run);
+                video = await this.makeVideo(run.recordingPath, run.customerId, run.id);
             }
             catch (err) {
                 videoError = err instanceof Error ? err.message : String(err);
@@ -454,14 +486,14 @@ let LiveService = LiveService_1 = class LiveService {
         change_feed_1.changeFeed.bump(run.customerId);
         this.logger.log(`session ${run.id} saved: video ${video ? `${Math.round(video.bytes / 1024)} kB` : 'none'}, request ${requestId ?? 'none'}`);
     }
-    async makeVideo(run) {
-        const out = run.recordingPath.replace(/\.webm$/, '.mp4');
+    async makeVideo(recordingPath, customerId, sessionId) {
+        const out = recordingPath.replace(/\.webm$/, '.mp4');
         try {
-            await runFfmpeg((0, live_util_1.ffmpegArgs)(run.recordingPath, out));
+            await runFfmpeg((0, live_util_1.ffmpegArgs)(recordingPath, out));
             const { size } = await fs_1.promises.stat(out);
             if (!size)
                 throw new Error('ffmpeg wrote an empty video');
-            const key = (0, live_util_1.liveVideoKey)(run.customerId, run.id);
+            const key = (0, live_util_1.liveVideoKey)(customerId, sessionId);
             await this.storage.putFile(key, out, 'video/mp4');
             return { key, bytes: size };
         }
@@ -497,13 +529,14 @@ let LiveService = LiveService_1 = class LiveService {
             return null;
         }
     }
-    async fileRequest(sessionId, scope, summary, request, existing) {
+    async fileRequest(sessionId, scope, summary, request, existing, type = 'FEATURE') {
         if (existing) {
             await this.prisma.featureRequest.update({
                 where: { id: existing },
                 data: {
                     summary: summary || undefined,
                     request: request || undefined,
+                    type,
                 },
             });
             return existing;
@@ -515,6 +548,7 @@ let LiveService = LiveService_1 = class LiveService {
             messageId: null,
             request: request || summary,
             summary: summary || request,
+            type,
         });
         await this.prisma.liveSession.update({
             where: { id: sessionId },
@@ -522,9 +556,187 @@ let LiveService = LiveService_1 = class LiveService {
         });
         return saved.id;
     }
+    activeRecording(customerId) {
+        for (const rec of this.recordings.values())
+            if (rec.customerId === customerId && !rec.ending)
+                return rec;
+        return undefined;
+    }
+    async startRecording(customerId, input) {
+        for (const run of this.runs.values())
+            if (run.customerId === customerId)
+                throw new common_1.ConflictException('Stop live assistance first, then record your screen.');
+        const old = this.activeRecording(customerId);
+        if (old)
+            this.endRecording(old, 'a new recording started');
+        if (!(await (0, feature_requests_store_1.mayAddRequest)(this.prisma, customerId)))
+            throw new common_1.HttpException(`You can send up to ${feature_requests_store_1.TYPED_PER_DAY} requests a day. Please try again tomorrow.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
+        const scope = input.bookId
+            ? await (0, books_1.ownBook)(this.prisma, customerId, input.bookId)
+            : await (0, books_1.ensureDefaultBook)(this.prisma, customerId);
+        const row = await this.prisma.liveSession.create({
+            data: {
+                customerId,
+                bookId: scope.bookId,
+                companyId: scope.companyId,
+                mode: 'RECORD',
+                voiceChannel: 'WEB',
+                voiceProvider: 'NONE',
+            },
+        });
+        const rec = {
+            id: row.id,
+            customerId,
+            scope,
+            type: (0, feature_requests_store_1.cleanType)(input.type),
+            summary: (0, feature_requests_store_1.cleanSummary)(input.summary ?? ''),
+            details: (input.details ?? '').trim().slice(0, feature_requests_store_1.REQUEST_MAX),
+            startedAt: Date.now(),
+            recording: new live_recording_1.LiveRecording(row.id, (0, path_1.join)((0, os_1.tmpdir)(), `cyg-live-${row.id}.webm`)),
+            timer: setTimeout(() => this.endRecording(rec, `the ${live_util_1.LIVE_MAX_MINUTES}-minute limit`), live_util_1.LIVE_MAX_MINUTES * 60_000),
+            ending: false,
+        };
+        this.recordings.set(row.id, rec);
+        this.logger.log(`recording ${row.id} started for customer ${customerId}`);
+        return { sessionId: row.id, maxMinutes: live_util_1.LIVE_MAX_MINUTES };
+    }
+    endRecording(rec, reason) {
+        if (rec.ending)
+            return;
+        rec.ending = true;
+        clearTimeout(rec.timer);
+        this.broadcast(rec.customerId, {
+            type: 'ended',
+            sessionId: rec.id,
+            reason,
+        });
+        this.logger.log(`recording ${rec.id} ended (${reason}), ${Math.round((Date.now() - rec.startedAt) / 1000)}s`);
+        void this.finishRecording(rec)
+            .catch((err) => this.logger.error(`recording ${rec.id} not finished: ${err instanceof Error ? err.message : String(err)}`))
+            .finally(() => this.recordings.delete(rec.id));
+    }
+    async finishRecording(rec) {
+        const durationSec = Math.round((Date.now() - rec.startedAt) / 1000);
+        const request = await this.prisma.featureRequest.create({
+            data: {
+                customerId: rec.customerId,
+                bookId: rec.scope.bookId,
+                companyId: rec.scope.companyId,
+                channel: 'RECORD',
+                type: rec.type,
+                summary: rec.summary || 'Screen recording',
+                request: (0, live_util_1.recordingRequestText)(rec.details, '', feature_requests_store_1.REQUEST_MAX),
+            },
+            select: { id: true },
+        });
+        await this.prisma.liveSession.update({
+            where: { id: rec.id },
+            data: {
+                status: 'PROCESSING',
+                endedAt: new Date(),
+                durationSec,
+                featureRequestId: request.id,
+            },
+        });
+        change_feed_1.changeFeed.bump(rec.customerId);
+        await rec.recording.waitForEnd();
+        const path = rec.recording.path;
+        let video = null;
+        let error = null;
+        let said = '';
+        if (rec.recording.hasData) {
+            try {
+                video = await this.makeVideo(path, rec.customerId, rec.id);
+            }
+            catch (err) {
+                error = err instanceof Error ? err.message : String(err);
+                this.logger.warn(`recording ${rec.id}: no video — ${error}`);
+            }
+            said = await this.transcribeRecording(rec, path);
+        }
+        else {
+            error = 'No recording reached the server.';
+        }
+        await fs_1.promises.rm(path, { force: true }).catch(() => undefined);
+        const title = rec.summary ? null : await this.recordingTitle(rec, said);
+        await this.prisma.featureRequest.update({
+            where: { id: request.id },
+            data: {
+                summary: title ? (0, feature_requests_store_1.cleanSummary)(title) : undefined,
+                request: (0, live_util_1.recordingRequestText)(rec.details, said, feature_requests_store_1.REQUEST_MAX),
+            },
+        });
+        await this.prisma.liveSession.update({
+            where: { id: rec.id },
+            data: {
+                status: video ? 'DONE' : 'FAILED',
+                videoKey: video?.key ?? null,
+                videoBytes: video?.bytes ?? null,
+                videoMime: video ? 'video/mp4' : null,
+                transcript: said
+                    ? (0, live_util_1.transcriptText)([{ t: 0, who: 'USER', text: said }])
+                    : null,
+                error: error?.slice(0, 512) ?? null,
+            },
+        });
+        change_feed_1.changeFeed.bump(rec.customerId);
+        this.logger.log(`recording ${rec.id} saved: video ${video ? `${Math.round(video.bytes / 1024)} kB` : 'none'}, ${said.length} chars said, request ${request.id}`);
+    }
+    async transcribeRecording(rec, path) {
+        const out = path.replace(/\.webm$/, '.m4a');
+        try {
+            await runFfmpeg((0, live_util_1.audioArgs)(path, out));
+            const { size } = await fs_1.promises.stat(out);
+            if (!size || size > live_util_1.TRANSCRIBE_MAX_BYTES)
+                return '';
+            const audio = await fs_1.promises.readFile(out);
+            const text = await (0, ai_usage_context_1.withAiUsage)({
+                customerId: rec.customerId,
+                bookId: rec.scope.bookId,
+                companyId: rec.scope.companyId,
+                feature: 'LIVE',
+            }, () => this.openai.transcribe(audio, 'recording.m4a', 'audio/mp4'));
+            return text.trim();
+        }
+        catch (err) {
+            this.logger.warn(`recording ${rec.id}: not transcribed — ${err instanceof Error ? err.message : String(err)}`);
+            return '';
+        }
+        finally {
+            await fs_1.promises.rm(out, { force: true }).catch(() => undefined);
+        }
+    }
+    async recordingTitle(rec, said) {
+        if (!said)
+            return null;
+        const model = this.config.get('OPENAI_ASSISTANT_MODEL')?.trim() || 'gpt-4.1';
+        try {
+            const raw = await (0, ai_usage_context_1.withAiUsage)({
+                customerId: rec.customerId,
+                bookId: rec.scope.bookId,
+                companyId: rec.scope.companyId,
+                feature: 'LIVE',
+            }, () => this.openai.chat({
+                model,
+                system: live_util_1.RECORDING_TITLE_SYSTEM,
+                user: `It is a ${rec.type === 'BUG' ? 'bug report' : 'feature request'}.\n\nWHAT THEY SAID\n${said.slice(0, 20_000)}`,
+                jsonSchema: {
+                    name: live_util_1.RECORDING_TITLE_SCHEMA.name,
+                    schema: live_util_1.RECORDING_TITLE_SCHEMA.schema,
+                },
+                temperature: 0.2,
+                timeoutMs: 60_000,
+            }));
+            return (0, live_util_1.parseTitle)(raw);
+        }
+        catch (err) {
+            this.logger.warn(`recording ${rec.id}: no title — ${err instanceof Error ? err.message : String(err)}`);
+            return null;
+        }
+    }
     async list(customerId) {
         const rows = await this.prisma.liveSession.findMany({
-            where: { customerId },
+            where: { customerId, mode: 'AGENT' },
             orderBy: { id: 'desc' },
             take: 100,
             include: {

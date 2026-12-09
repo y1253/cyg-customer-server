@@ -1,4 +1,5 @@
 import {
+  audioArgs,
   callIdFromLocation,
   cleanFrame,
   cleanOptions,
@@ -13,7 +14,9 @@ import {
   nextSteps,
   liveInstructions,
   parseSummary,
+  parseTitle,
   parseTranscript,
+  recordingRequestText,
   transcriptForSummary,
   transcriptText,
 } from './live.util';
@@ -208,5 +211,34 @@ describe('part 3 — act, then check', () => {
     ).toBe('e40: “Travel expenses”');
     expect(cleanOptions([])).toBeNull();
     expect(cleanOptions('nope')).toBeNull();
+  });
+});
+
+describe('screen recordings (2026-12-09)', () => {
+  it('extracts mono 16 kHz audio for the transcription', () => {
+    const args = audioArgs('in.webm', 'out.m4a');
+    expect(args).toEqual(expect.arrayContaining(['-vn', '-ac', '1', '-ar', '16000']));
+    expect(args[args.length - 1]).toBe('out.m4a');
+  });
+
+  it('puts what they typed first, then what they said', () => {
+    expect(recordingRequestText('Save fails', '  it   spins ', 100)).toBe(
+      'Save fails\n\nWhat they said: it spins',
+    );
+    expect(recordingRequestText('', 'it spins', 100)).toBe(
+      'What they said: it spins',
+    );
+    expect(recordingRequestText('', '', 100)).toBe(
+      'Screen recording — see the video.',
+    );
+    expect(recordingRequestText('abcdef', '', 3)).toBe('abc');
+  });
+
+  it('reads the title, or null', () => {
+    expect(parseTitle('{"summary":" Save button spins "}')).toBe(
+      'Save button spins',
+    );
+    expect(parseTitle('{"summary":""}')).toBeNull();
+    expect(parseTitle('nope')).toBeNull();
   });
 });

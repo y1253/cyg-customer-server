@@ -5,11 +5,9 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.LiveRun = void 0;
 const common_1 = require("@nestjs/common");
-const fs_1 = require("fs");
 const ws_1 = __importDefault(require("ws"));
 const live_util_1 = require("./live.util");
-const RECORDING_MAX_BYTES = 800 * 1024 * 1024;
-const RECORDING_GRACE_MS = 15_000;
+const live_recording_1 = require("./live-recording");
 const str = (v, fallback = '') => typeof v === 'string' ? v : fallback;
 class LiveRun {
     id;
@@ -34,11 +32,7 @@ class LiveRun {
     responding = false;
     wantResponse = null;
     timers = [];
-    recording = null;
-    recordingBytes = 0;
-    recordingClosed = null;
-    recordingDone;
-    recordingEnded;
+    recording;
     constructor(id, customerId, scope, callId, model, recordingPath, host, opening) {
         this.id = id;
         this.customerId = customerId;
@@ -48,15 +42,13 @@ class LiveRun {
         this.recordingPath = recordingPath;
         this.host = host;
         this.opening = opening;
-        this.recordingEnded = new Promise((resolve) => {
-            this.recordingDone = resolve;
-        });
+        this.recording = new live_recording_1.LiveRecording(id, recordingPath);
     }
     get elapsed() {
         return Math.round((Date.now() - this.startedAt) / 1000);
     }
     get hasRecording() {
-        return this.recordingBytes > 0;
+        return this.recording.hasData;
     }
     connect(key, connect) {
         const url = `wss://api.openai.com/v1/realtime?call_id=${encodeURIComponent(this.callId)}`;
@@ -113,32 +105,13 @@ class LiveRun {
             this.frame = f;
     }
     onRecording(chunk) {
-        if (this.recordingClosed ||
-            this.recordingBytes + chunk.length > RECORDING_MAX_BYTES)
-            return;
-        if (!this.recording) {
-            this.recording = (0, fs_1.createWriteStream)(this.recordingPath);
-            this.recording.on('error', (err) => this.logger.warn(`session ${this.id} recording: ${err.message}`));
-        }
         this.recording.write(chunk);
-        this.recordingBytes += chunk.length;
     }
     endRecording() {
-        if (!this.recordingClosed) {
-            const stream = this.recording;
-            this.recordingClosed = stream
-                ? new Promise((resolve) => stream.end(() => resolve()))
-                : Promise.resolve();
-            void this.recordingClosed.then(() => this.recordingDone());
-        }
-        return this.recordingClosed;
+        return this.recording.end();
     }
-    async waitForRecording() {
-        await Promise.race([
-            this.recordingEnded,
-            new Promise((r) => setTimeout(r, RECORDING_GRACE_MS)),
-        ]);
-        await this.endRecording();
+    waitForRecording() {
+        return this.recording.waitForEnd();
     }
     close() {
         this.ending = true;

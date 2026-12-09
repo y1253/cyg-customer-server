@@ -1,5 +1,4 @@
 import { Logger } from '@nestjs/common';
-import { createWriteStream, type WriteStream } from 'fs';
 import WebSocket from 'ws';
 import type { BookScope } from '../bookkeeping/scope';
 import {
@@ -20,11 +19,7 @@ import {
   type PointerState,
   type TranscriptLine,
 } from './live.util';
-
-/** The largest recording kept (a 30-minute tab capture is ~200 MB). */
-const RECORDING_MAX_BYTES = 800 * 1024 * 1024;
-/** How long the end waits for the browser's last recording chunk. */
-const RECORDING_GRACE_MS = 15_000;
+import { LiveRecording } from './live-recording';
 
 type Json = Record<string, unknown>;
 
@@ -69,11 +64,7 @@ export class LiveRun {
   private responding = false;
   private wantResponse: Json | null = null;
   private timers: NodeJS.Timeout[] = [];
-  private recording: WriteStream | null = null;
-  private recordingBytes = 0;
-  private recordingClosed: Promise<void> | null = null;
-  private recordingDone!: () => void;
-  readonly recordingEnded: Promise<void>;
+  readonly recording: LiveRecording;
 
   constructor(
     readonly id: number,
@@ -85,9 +76,7 @@ export class LiveRun {
     private readonly host: LiveRunHost,
     private readonly opening: string,
   ) {
-    this.recordingEnded = new Promise<void>((resolve) => {
-      this.recordingDone = resolve;
-    });
+    this.recording = new LiveRecording(id, recordingPath);
   }
 
   /** Seconds since the start (the transcript's clock). */
@@ -96,7 +85,7 @@ export class LiveRun {
   }
 
   get hasRecording(): boolean {
-    return this.recordingBytes > 0;
+    return this.recording.hasData;
   }
 
   /** Joins the call over the sideband. */
@@ -181,40 +170,17 @@ export class LiveRun {
 
   /** One chunk of the browser's recording (webm), in order. */
   onRecording(chunk: Buffer): void {
-    if (
-      this.recordingClosed ||
-      this.recordingBytes + chunk.length > RECORDING_MAX_BYTES
-    )
-      return;
-    if (!this.recording) {
-      this.recording = createWriteStream(this.recordingPath);
-      this.recording.on('error', (err) =>
-        this.logger.warn(`session ${this.id} recording: ${err.message}`),
-      );
-    }
     this.recording.write(chunk);
-    this.recordingBytes += chunk.length;
   }
 
   /** The browser sent its last chunk (or it is gone): close the file. */
   endRecording(): Promise<void> {
-    if (!this.recordingClosed) {
-      const stream = this.recording;
-      this.recordingClosed = stream
-        ? new Promise<void>((resolve) => stream.end(() => resolve()))
-        : Promise.resolve();
-      void this.recordingClosed.then(() => this.recordingDone());
-    }
-    return this.recordingClosed;
+    return this.recording.end();
   }
 
   /** Waits for the last chunk at most `RECORDING_GRACE_MS`, then closes the file. */
-  async waitForRecording(): Promise<void> {
-    await Promise.race([
-      this.recordingEnded,
-      new Promise((r) => setTimeout(r, RECORDING_GRACE_MS)),
-    ]);
-    await this.endRecording();
+  waitForRecording(): Promise<void> {
+    return this.recording.waitForEnd();
   }
 
   // ---- the call ----------------------------------------------------------------------------

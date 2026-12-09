@@ -17,6 +17,7 @@ const trim = ({ value }) => typeof value === 'string' ? value.trim() : value;
 class CreateFeatureRequestDto {
     summary;
     request;
+    type;
 }
 exports.CreateFeatureRequestDto = CreateFeatureRequestDto;
 __decorate([
@@ -33,4 +34,9 @@ __decorate([
     (0, class_validator_1.MaxLength)(feature_requests_store_1.REQUEST_MAX),
     __metadata("design:type", String)
 ], CreateFeatureRequestDto.prototype, "request", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsIn)(feature_requests_store_1.FEATURE_TYPES),
+    __metadata("design:type", String)
+], CreateFeatureRequestDto.prototype, "type", void 0);
 //# sourceMappingURL=create-feature-request.dto.js.map

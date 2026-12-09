@@ -508,6 +508,12 @@ export const LIVE_REQUEST_FEATURE_TOOL: ToolDefinition = {
         description:
           'What they want and why, in their own words where possible, with the page it is about.',
       },
+      type: {
+        type: 'string',
+        enum: ['BUG', 'FEATURE'],
+        description:
+          'BUG = something in the app is broken (not an AI mistake); FEATURE (default) = something new they want',
+      },
     },
     required: ['summary', 'request'],
     additionalProperties: false,
@@ -677,6 +683,73 @@ export function parseSummary(raw: string): LiveSummary | null {
           ? { summary: r.summary.trim(), request: r.request.trim() }
           : null,
     };
+  } catch {
+    return null;
+  }
+}
+
+// ---- screen recordings from the bug button (2026-12-09) ----------------------------------
+
+/** ffmpeg: the recording's voice alone, small enough to transcribe (mono 16 kHz AAC, ~7 MB / 30 min). */
+export function audioArgs(input: string, output: string): string[] {
+  return [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-y',
+    '-i',
+    input,
+    '-vn',
+    '-ac',
+    '1',
+    '-ar',
+    '16000',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '32k',
+    output,
+  ];
+}
+
+/** OpenAI's transcription takes at most 25 MB. */
+export const TRANSCRIBE_MAX_BYTES = 24 * 1024 * 1024;
+
+/** A recording's request text: what the customer typed, then what they said while recording. */
+export function recordingRequestText(
+  details: string,
+  said: string,
+  max: number,
+): string {
+  const typed = details.trim();
+  const spoken = said.replace(/\s+/g, ' ').trim();
+  const text = [typed, spoken ? `What they said: ${spoken}` : '']
+    .filter(Boolean)
+    .join('\n\n');
+  return (text || 'Screen recording — see the video.').slice(0, max);
+}
+
+export const RECORDING_TITLE_SYSTEM =
+  'A customer of CYG Finance (a bookkeeping web app) recorded their screen while explaining a bug or a feature they want. From what they said, write a short title for the team (at most 12 words). Never add what they did not say.';
+
+export const RECORDING_TITLE_SCHEMA = {
+  name: 'recording_title',
+  schema: {
+    type: 'object',
+    properties: {
+      summary: { type: 'string', description: 'The title, at most 12 words.' },
+    },
+    required: ['summary'],
+    additionalProperties: false,
+  },
+} as const;
+
+export function parseTitle(raw: string): string | null {
+  try {
+    const v = JSON.parse(raw) as { summary?: unknown };
+    return typeof v.summary === 'string' && v.summary.trim()
+      ? v.summary.trim()
+      : null;
   } catch {
     return null;
   }

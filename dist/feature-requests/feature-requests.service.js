@@ -12,43 +12,59 @@ var FeatureRequestsService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FeatureRequestsService = void 0;
 const common_1 = require("@nestjs/common");
+const jwt_1 = require("@nestjs/jwt");
 const schedule_1 = require("@nestjs/schedule");
 const answer_html_1 = require("../mail/answer-html");
 const customer_messenger_service_1 = require("../messaging/customer-messenger.service");
 const prisma_service_1 = require("../prisma/prisma.service");
 const schedules_service_1 = require("../schedules/schedules.service");
+const object_storage_service_1 = require("../storage/object-storage.service");
 const feature_requests_store_1 = require("./feature-requests.store");
+const video_range_1 = require("./video-range");
 const BATCH = 20;
-function toView(r, book) {
+const VIDEO_LINK_TTL = '30m';
+const VIDEO_TOKEN_TYPE = 'request-video';
+function toView(r, book, video = null) {
+    const iso = (d) => d?.toISOString() ?? null;
     return {
         id: r.id,
         summary: r.summary,
         request: r.request,
         status: r.status,
+        type: r.type,
         staffNote: r.staffNote,
         channel: r.channel,
         book,
         createdAt: r.createdAt.toISOString(),
         updatedAt: r.updatedAt.toISOString(),
-        doneAt: r.doneAt?.toISOString() ?? null,
+        viewedAt: iso(r.viewedAt),
+        plannedAt: iso(r.plannedAt),
+        declinedAt: iso(r.declinedAt),
+        doneAt: iso(r.doneAt),
+        video: video ? { status: video.status, hasVideo: !!video.videoKey } : null,
     };
 }
 let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsService {
     prisma;
     messenger;
     schedules;
+    storage;
+    jwt;
     logger = new common_1.Logger(FeatureRequestsService_1.name);
     ticking = false;
-    constructor(prisma, messenger, schedules) {
+    constructor(prisma, messenger, schedules, storage, jwt) {
         this.prisma = prisma;
         this.messenger = messenger;
         this.schedules = schedules;
+        this.storage = storage;
+        this.jwt = jwt;
     }
     async listForCustomer(customerId) {
         const rows = await this.prisma.featureRequest.findMany({
             where: { customerId },
             orderBy: { id: 'desc' },
             take: 200,
+            include: { liveSession: { select: { status: true, videoKey: true } } },
         });
         const bookIds = [
             ...new Set(rows.map((r) => r.bookId).filter((id) => id !== null)),
@@ -60,13 +76,75 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             })
             : [];
         const bookName = new Map(books.map((b) => [b.id, b.name]));
-        return rows.map((r) => toView(r, r.bookId !== null ? (bookName.get(r.bookId) ?? null) : null));
+        return rows.map((r) => toView(r, r.bookId !== null ? (bookName.get(r.bookId) ?? null) : null, r.liveSession));
     }
     async createForCustomer(customerId, input) {
         const row = await (0, feature_requests_store_1.saveTypedRequest)(this.prisma, customerId, input);
         if (!row)
             throw new common_1.HttpException(`You can send up to ${feature_requests_store_1.TYPED_PER_DAY} requests a day. Please try again tomorrow.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
         return toView(row, null);
+    }
+    async videoKeyOf(customerId, id) {
+        const row = await this.prisma.liveSession.findFirst({
+            where: { featureRequestId: id, customerId },
+            select: { videoKey: true },
+        });
+        if (!row?.videoKey)
+            throw new common_1.NotFoundException('This request has no video');
+        return row.videoKey;
+    }
+    async videoLink(customerId, id) {
+        await this.videoKeyOf(customerId, id);
+        const t = this.jwt.sign({ typ: VIDEO_TOKEN_TYPE, sub: customerId, i: id }, { expiresIn: VIDEO_LINK_TTL });
+        return {
+            url: `/api/feature-requests/${id}/video?t=${encodeURIComponent(t)}`,
+        };
+    }
+    async streamVideo(id, token, range, res) {
+        let claims;
+        try {
+            claims = this.jwt.verify(token);
+        }
+        catch {
+            throw new common_1.NotFoundException('This link has expired');
+        }
+        if (claims.typ !== VIDEO_TOKEN_TYPE ||
+            typeof claims.sub !== 'number' ||
+            claims.i !== id)
+            throw new common_1.NotFoundException('This link is not valid');
+        const key = await this.videoKeyOf(claims.sub, id);
+        const head = await this.storage.head(key);
+        if (!head)
+            throw new common_1.NotFoundException('The video is gone');
+        const r = (0, video_range_1.parseRange)(range, head.size);
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'private, no-store');
+        if (r === 'invalid') {
+            res.status(416).setHeader('Content-Range', `bytes */${head.size}`);
+            res.end();
+            return;
+        }
+        if (r) {
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${r.start}-${r.end}/${head.size}`);
+            res.setHeader('Content-Length', String(r.end - r.start + 1));
+        }
+        else {
+            res.setHeader('Content-Length', String(head.size));
+        }
+        const body = await this.storage.getStream(key, r ?? undefined);
+        await new Promise((resolve) => {
+            body.on('error', () => {
+                res.destroy();
+                resolve();
+            });
+            res.on('close', () => {
+                body.destroy();
+                resolve();
+            });
+            body.pipe(res);
+        });
     }
     async tick() {
         if (this.ticking)
@@ -167,6 +245,8 @@ exports.FeatureRequestsService = FeatureRequestsService = FeatureRequestsService
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         customer_messenger_service_1.CustomerMessenger,
-        schedules_service_1.SchedulesService])
+        schedules_service_1.SchedulesService,
+        object_storage_service_1.ObjectStorageService,
+        jwt_1.JwtService])
 ], FeatureRequestsService);
 //# sourceMappingURL=feature-requests.service.js.map

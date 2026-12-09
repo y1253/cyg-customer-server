@@ -149,6 +149,7 @@ describe('saveTypedRequest (My requests page)', () => {
     expect(arg.data).toEqual({
       customerId: 7,
       channel: 'FORM',
+      type: 'FEATURE',
       summary: 'Payroll for my staff',
       request: 'Run payroll every two weeks',
     });
@@ -159,6 +160,22 @@ describe('saveTypedRequest (My requests page)', () => {
     await saveTypedRequest(prisma, 7, { summary: 'Invoices', request: '  ' });
     const [arg] = create.mock.calls[0] as [{ data: Record<string, unknown> }];
     expect(arg.data.request).toBe('Invoices');
+  });
+
+  it('saves the type it is given (the bug button)', async () => {
+    const { prisma, create } = typedMock(0);
+    await saveTypedRequest(prisma, 7, { summary: 'Save fails', type: 'BUG' });
+    const [arg] = create.mock.calls[0] as [{ data: Record<string, unknown> }];
+    expect(arg.data.type).toBe('BUG');
+  });
+
+  it('counts typed and recorded requests toward the daily limit', async () => {
+    const { prisma } = typedMock(0);
+    await saveTypedRequest(prisma, 7, { summary: 'x' });
+    const count = (prisma.featureRequest.count as jest.Mock).mock.calls[0] as [
+      { where: { channel: unknown } },
+    ];
+    expect(count[0].where.channel).toEqual({ in: ['FORM', 'RECORD'] });
   });
 
   it('refuses past the daily limit', async () => {

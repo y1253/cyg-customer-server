@@ -43,7 +43,10 @@ import { CommunicationsHistory } from './communications-history.service';
 import { CustomerOutbox, type OutboxChannel } from './customer-outbox.service';
 import { AiContactsService } from '../ai-contacts/ai-contacts.service';
 import { toE164 } from '../customer-auth/phone-number.util';
-import { saveFeatureRequest } from '../feature-requests/feature-requests.store';
+import {
+  cleanType,
+  saveFeatureRequest,
+} from '../feature-requests/feature-requests.store';
 
 /** step12c: texts the AI may send to other people per customer per day. */
 function textsToOthersPerDay(): number {
@@ -806,6 +809,12 @@ const REQUEST_FEATURE_TOOL: ToolDefinition = {
         type: 'string',
         description: 'A short title for it (under 12 words)',
       },
+      type: {
+        type: 'string',
+        enum: ['BUG', 'FEATURE'],
+        description:
+          'BUG = something in the app is broken (not an AI mistake); FEATURE (default) = something new they want',
+      },
     },
     ['request', 'summary'],
   ),
@@ -1439,6 +1448,7 @@ export class AssistantTools {
           messageId: ctx.messageId,
           request,
           summary: s(a.summary) ?? request,
+          type: cleanType(a.type),
         });
         return done(`Saved your request: ${saved.summary}`, {
           ok: true,

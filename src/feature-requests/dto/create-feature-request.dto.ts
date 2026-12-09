@@ -1,6 +1,17 @@
 import { Transform } from 'class-transformer';
-import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
-import { REQUEST_MAX, SUMMARY_MAX } from '../feature-requests.store';
+import {
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from 'class-validator';
+import {
+  FEATURE_TYPES,
+  REQUEST_MAX,
+  SUMMARY_MAX,
+  type FeatureType,
+} from '../feature-requests.store';
 
 const trim = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
@@ -18,4 +29,9 @@ export class CreateFeatureRequestDto {
   @IsString()
   @MaxLength(REQUEST_MAX)
   request?: string;
+
+  /** 2026-12-09: BUG | FEATURE (default FEATURE). */
+  @IsOptional()
+  @IsIn(FEATURE_TYPES)
+  type?: FeatureType;
 }
