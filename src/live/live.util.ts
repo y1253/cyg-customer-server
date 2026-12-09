@@ -158,7 +158,9 @@ export function cleanOptions(raw: unknown): string | null {
     const v = o as Record<string, unknown>;
     if (typeof v.id !== 'string' || !/^e\d{1,6}$/.test(v.id)) continue;
     const text =
-      typeof v.text === 'string' ? v.text.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+      typeof v.text === 'string'
+        ? v.text.replace(/\s+/g, ' ').trim().slice(0, 80)
+        : '';
     lines.push(`${v.id}: “${text}”`);
   }
   return lines.length ? lines.join('\n') : null;
@@ -715,41 +717,47 @@ export function audioArgs(input: string, output: string): string[] {
 /** OpenAI's transcription takes at most 25 MB. */
 export const TRANSCRIBE_MAX_BYTES = 24 * 1024 * 1024;
 
-/** A recording's request text: what the customer typed, then what they said while recording. */
-export function recordingRequestText(
-  details: string,
-  said: string,
-  max: number,
-): string {
-  const typed = details.trim();
-  const spoken = said.replace(/\s+/g, ' ').trim();
-  const text = [typed, spoken ? `What they said: ${spoken}` : '']
-    .filter(Boolean)
-    .join('\n\n');
-  return (text || 'Screen recording — see the video.').slice(0, max);
+/**
+ * A recording's request text when the AI wrote none (nothing said, or the AI failed): what
+ * the customer typed, else a plain line. Never the raw transcript — customers see this.
+ */
+export function recordingRequestText(details: string, max: number): string {
+  return (details.trim() || 'Screen recording').slice(0, max);
 }
 
-export const RECORDING_TITLE_SYSTEM =
-  'A customer of CYG Finance (a bookkeeping web app) recorded their screen while explaining a bug or a feature they want. From what they said, write a short title for the team (at most 12 words). Never add what they did not say.';
+export const RECORDING_REQUEST_SYSTEM = [
+  'A customer of CYG Finance (a bookkeeping web app) recorded their screen while explaining a bug they found or a feature they want.',
+  'From what they typed and what they said, write the request for the team, as the customer would have written it themselves:',
+  '- summary: a short title, at most 12 words.',
+  '- request: the request in clear sentences, in the language they spoke — what they want or what goes wrong, where in the app, the steps they took and what they expected, when they said it.',
+  'Use only what they typed or said; never add details, causes or fixes of your own. Leave out filler, greetings and repetition.',
+].join('\n');
 
-export const RECORDING_TITLE_SCHEMA = {
-  name: 'recording_title',
+export const RECORDING_REQUEST_SCHEMA = {
+  name: 'recording_request',
   schema: {
     type: 'object',
     properties: {
       summary: { type: 'string', description: 'The title, at most 12 words.' },
+      request: {
+        type: 'string',
+        description: 'The request in clear sentences, only what they said.',
+      },
     },
-    required: ['summary'],
+    required: ['summary', 'request'],
     additionalProperties: false,
   },
 } as const;
 
-export function parseTitle(raw: string): string | null {
+/** The AI's write-up of a recording, or null when it gave none. */
+export function parseRecordingRequest(
+  raw: string,
+): { summary: string; request: string } | null {
   try {
-    const v = JSON.parse(raw) as { summary?: unknown };
-    return typeof v.summary === 'string' && v.summary.trim()
-      ? v.summary.trim()
-      : null;
+    const v = JSON.parse(raw) as { summary?: unknown; request?: unknown };
+    const summary = typeof v.summary === 'string' ? v.summary.trim() : '';
+    const request = typeof v.request === 'string' ? v.request.trim() : '';
+    return request ? { summary, request } : null;
   } catch {
     return null;
   }

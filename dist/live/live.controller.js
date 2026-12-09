@@ -23,9 +23,6 @@ let LiveController = class LiveController {
     constructor(live) {
         this.live = live;
     }
-    list(req) {
-        return this.live.list(req.user.customerId);
-    }
     start(req, dto) {
         return this.live.start(req.user.customerId, dto);
     }
@@ -35,18 +32,8 @@ let LiveController = class LiveController {
     stop(req, id) {
         this.live.stop(req.user.customerId, id);
     }
-    transcript(req, id) {
-        return this.live.transcript(req.user.customerId, id);
-    }
 };
 exports.LiveController = LiveController;
-__decorate([
-    (0, common_1.Get)(),
-    __param(0, (0, common_1.Req)()),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object]),
-    __metadata("design:returntype", Promise)
-], LiveController.prototype, "list", null);
 __decorate([
     (0, common_1.Post)(),
     __param(0, (0, common_1.Req)()),
@@ -72,14 +59,6 @@ __decorate([
     __metadata("design:paramtypes", [Object, Number]),
     __metadata("design:returntype", void 0)
 ], LiveController.prototype, "stop", null);
-__decorate([
-    (0, common_1.Get)(':id/transcript'),
-    __param(0, (0, common_1.Req)()),
-    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, Number]),
-    __metadata("design:returntype", Promise)
-], LiveController.prototype, "transcript", null);
 exports.LiveController = LiveController = __decorate([
     (0, common_1.Controller)('live/sessions'),
     (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),

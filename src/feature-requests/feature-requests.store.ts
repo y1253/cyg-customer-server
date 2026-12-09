@@ -25,7 +25,11 @@ export function cleanType(raw: unknown): FeatureType {
 }
 
 /** Not finished yet: the bug button's badge counts these. */
-export const INCOMPLETE_STATUSES: readonly string[] = ['OPEN', 'VIEWED', 'PLANNED'];
+export const INCOMPLETE_STATUSES: readonly string[] = [
+  'OPEN',
+  'VIEWED',
+  'PLANNED',
+];
 
 /** The same ask twice in one conversation this soon is one request, not two. */
 export const DEDUPE_MS = 10 * 60_000;

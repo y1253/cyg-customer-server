@@ -625,7 +625,7 @@ let LiveService = LiveService_1 = class LiveService {
                 channel: 'RECORD',
                 type: rec.type,
                 summary: rec.summary || 'Screen recording',
-                request: (0, live_util_1.recordingRequestText)(rec.details, '', feature_requests_store_1.REQUEST_MAX),
+                request: (0, live_util_1.recordingRequestText)(rec.details, feature_requests_store_1.REQUEST_MAX),
             },
             select: { id: true },
         });
@@ -658,14 +658,17 @@ let LiveService = LiveService_1 = class LiveService {
             error = 'No recording reached the server.';
         }
         await fs_1.promises.rm(path, { force: true }).catch(() => undefined);
-        const title = rec.summary ? null : await this.recordingTitle(rec, said);
-        await this.prisma.featureRequest.update({
-            where: { id: request.id },
-            data: {
-                summary: title ? (0, feature_requests_store_1.cleanSummary)(title) : undefined,
-                request: (0, live_util_1.recordingRequestText)(rec.details, said, feature_requests_store_1.REQUEST_MAX),
-            },
-        });
+        const written = await this.recordingRequest(rec, said);
+        if (written)
+            await this.prisma.featureRequest.update({
+                where: { id: request.id },
+                data: {
+                    summary: !rec.summary && written.summary
+                        ? (0, feature_requests_store_1.cleanSummary)(written.summary)
+                        : undefined,
+                    request: written.request.slice(0, feature_requests_store_1.REQUEST_MAX),
+                },
+            });
         await this.prisma.liveSession.update({
             where: { id: rec.id },
             data: {
@@ -706,7 +709,7 @@ let LiveService = LiveService_1 = class LiveService {
             await fs_1.promises.rm(out, { force: true }).catch(() => undefined);
         }
     }
-    async recordingTitle(rec, said) {
+    async recordingRequest(rec, said) {
         if (!said)
             return null;
         const model = this.config.get('OPENAI_ASSISTANT_MODEL')?.trim() || 'gpt-4.1';
@@ -718,49 +721,28 @@ let LiveService = LiveService_1 = class LiveService {
                 feature: 'LIVE',
             }, () => this.openai.chat({
                 model,
-                system: live_util_1.RECORDING_TITLE_SYSTEM,
-                user: `It is a ${rec.type === 'BUG' ? 'bug report' : 'feature request'}.\n\nWHAT THEY SAID\n${said.slice(0, 20_000)}`,
+                system: live_util_1.RECORDING_REQUEST_SYSTEM,
+                user: [
+                    `It is a ${rec.type === 'BUG' ? 'bug report' : 'feature request'}.`,
+                    rec.summary ? `TITLE THEY TYPED\n${rec.summary}` : '',
+                    rec.details ? `DETAILS THEY TYPED\n${rec.details}` : '',
+                    `WHAT THEY SAID\n${said.slice(0, 20_000)}`,
+                ]
+                    .filter(Boolean)
+                    .join('\n\n'),
                 jsonSchema: {
-                    name: live_util_1.RECORDING_TITLE_SCHEMA.name,
-                    schema: live_util_1.RECORDING_TITLE_SCHEMA.schema,
+                    name: live_util_1.RECORDING_REQUEST_SCHEMA.name,
+                    schema: live_util_1.RECORDING_REQUEST_SCHEMA.schema,
                 },
                 temperature: 0.2,
                 timeoutMs: 60_000,
             }));
-            return (0, live_util_1.parseTitle)(raw);
+            return (0, live_util_1.parseRecordingRequest)(raw);
         }
         catch (err) {
-            this.logger.warn(`recording ${rec.id}: no title — ${err instanceof Error ? err.message : String(err)}`);
+            this.logger.warn(`recording ${rec.id}: not written up — ${err instanceof Error ? err.message : String(err)}`);
             return null;
         }
-    }
-    async list(customerId) {
-        const rows = await this.prisma.liveSession.findMany({
-            where: { customerId, mode: 'AGENT' },
-            orderBy: { id: 'desc' },
-            take: 100,
-            include: {
-                featureRequest: { select: { id: true, summary: true, status: true } },
-            },
-        });
-        return rows.map((r) => ({
-            id: r.id,
-            status: r.status,
-            startedAt: r.startedAt.toISOString(),
-            endedAt: r.endedAt?.toISOString() ?? null,
-            durationSec: r.durationSec,
-            summary: r.summary,
-            hasVideo: !!r.videoKey,
-            voiceChannel: r.voiceChannel,
-            request: r.featureRequest,
-        }));
-    }
-    async transcript(customerId, id) {
-        const row = await this.prisma.liveSession.findFirst({
-            where: { id, customerId },
-            select: { transcript: true },
-        });
-        return (0, live_util_1.parseTranscript)(row?.transcript ?? null);
     }
 };
 exports.LiveService = LiveService;

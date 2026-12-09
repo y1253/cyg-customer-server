@@ -8,8 +8,6 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FeatureRequestsModule = void 0;
 const common_1 = require("@nestjs/common");
-const config_1 = require("@nestjs/config");
-const jwt_1 = require("@nestjs/jwt");
 const customer_auth_module_1 = require("../customer-auth/customer-auth.module");
 const messaging_module_1 = require("../messaging/messaging.module");
 const schedules_module_1 = require("../schedules/schedules.module");
@@ -20,17 +18,7 @@ let FeatureRequestsModule = class FeatureRequestsModule {
 exports.FeatureRequestsModule = FeatureRequestsModule;
 exports.FeatureRequestsModule = FeatureRequestsModule = __decorate([
     (0, common_1.Module)({
-        imports: [
-            customer_auth_module_1.CustomerAuthModule,
-            messaging_module_1.MessagingModule,
-            schedules_module_1.SchedulesModule,
-            jwt_1.JwtModule.registerAsync({
-                inject: [config_1.ConfigService],
-                useFactory: (config) => ({
-                    secret: config.getOrThrow('CUSTOMER_JWT_SECRET'),
-                }),
-            }),
-        ],
+        imports: [customer_auth_module_1.CustomerAuthModule, messaging_module_1.MessagingModule, schedules_module_1.SchedulesModule],
         controllers: [feature_requests_controller_1.FeatureRequestsController],
         providers: [feature_requests_service_1.FeatureRequestsService],
     })

@@ -14,7 +14,7 @@ import {
   nextSteps,
   liveInstructions,
   parseSummary,
-  parseTitle,
+  parseRecordingRequest,
   parseTranscript,
   recordingRequestText,
   transcriptForSummary,
@@ -187,8 +187,7 @@ describe('part 3 — act, then check', () => {
     expect(text).not.toContain('Say what you are clicking');
     expect(text).not.toContain('Say what you are doing');
     expect(text).toContain('Never say "saved"');
-    for (const t of LIVE_TOOLS)
-      expect(t.description).not.toMatch(/Say what/);
+    for (const t of LIVE_TOOLS) expect(t.description).not.toMatch(/Say what/);
   });
 
   it('asks for the label with every element id', () => {
@@ -217,28 +216,25 @@ describe('part 3 — act, then check', () => {
 describe('screen recordings (2026-12-09)', () => {
   it('extracts mono 16 kHz audio for the transcription', () => {
     const args = audioArgs('in.webm', 'out.m4a');
-    expect(args).toEqual(expect.arrayContaining(['-vn', '-ac', '1', '-ar', '16000']));
+    expect(args).toEqual(
+      expect.arrayContaining(['-vn', '-ac', '1', '-ar', '16000']),
+    );
     expect(args[args.length - 1]).toBe('out.m4a');
   });
 
-  it('puts what they typed first, then what they said', () => {
-    expect(recordingRequestText('Save fails', '  it   spins ', 100)).toBe(
-      'Save fails\n\nWhat they said: it spins',
-    );
-    expect(recordingRequestText('', 'it spins', 100)).toBe(
-      'What they said: it spins',
-    );
-    expect(recordingRequestText('', '', 100)).toBe(
-      'Screen recording — see the video.',
-    );
-    expect(recordingRequestText('abcdef', '', 3)).toBe('abc');
+  it('falls back to what they typed, never the transcript', () => {
+    expect(recordingRequestText(' Save fails ', 100)).toBe('Save fails');
+    expect(recordingRequestText('', 100)).toBe('Screen recording');
+    expect(recordingRequestText('abcdef', 3)).toBe('abc');
   });
 
-  it('reads the title, or null', () => {
-    expect(parseTitle('{"summary":" Save button spins "}')).toBe(
-      'Save button spins',
-    );
-    expect(parseTitle('{"summary":""}')).toBeNull();
-    expect(parseTitle('nope')).toBeNull();
+  it('reads the AI’s write-up, or null', () => {
+    expect(
+      parseRecordingRequest(
+        '{"summary":" Save spins ","request":" Saving a name never ends. "}',
+      ),
+    ).toEqual({ summary: 'Save spins', request: 'Saving a name never ends.' });
+    expect(parseRecordingRequest('{"summary":"x","request":""}')).toBeNull();
+    expect(parseRecordingRequest('nope')).toBeNull();
   });
 });

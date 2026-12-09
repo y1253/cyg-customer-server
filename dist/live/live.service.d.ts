@@ -15,21 +15,6 @@ export interface LiveSocket {
     customerId: number;
     recordingFor: number | null;
 }
-export interface LiveSessionView {
-    id: number;
-    status: string;
-    startedAt: string;
-    endedAt: string | null;
-    durationSec: number | null;
-    summary: string | null;
-    hasVideo: boolean;
-    voiceChannel: string;
-    request: {
-        id: number;
-        summary: string;
-        status: string;
-    } | null;
-}
 export declare class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
     private readonly prisma;
     private readonly config;
@@ -85,8 +70,6 @@ export declare class LiveService implements LiveRunHost, OnModuleInit, OnModuleD
     private endRecording;
     private finishRecording;
     private transcribeRecording;
-    private recordingTitle;
-    list(customerId: number): Promise<LiveSessionView[]>;
-    transcript(customerId: number, id: number): Promise<import("./live.util").TranscriptLine[]>;
+    private recordingRequest;
 }
 export {};

@@ -150,10 +150,10 @@ export declare const SUMMARY_SYSTEM = "You summarise a recorded live-assistance 
 export declare function parseSummary(raw: string): LiveSummary | null;
 export declare function audioArgs(input: string, output: string): string[];
 export declare const TRANSCRIBE_MAX_BYTES: number;
-export declare function recordingRequestText(details: string, said: string, max: number): string;
-export declare const RECORDING_TITLE_SYSTEM = "A customer of CYG Finance (a bookkeeping web app) recorded their screen while explaining a bug or a feature they want. From what they said, write a short title for the team (at most 12 words). Never add what they did not say.";
-export declare const RECORDING_TITLE_SCHEMA: {
-    readonly name: "recording_title";
+export declare function recordingRequestText(details: string, max: number): string;
+export declare const RECORDING_REQUEST_SYSTEM: string;
+export declare const RECORDING_REQUEST_SCHEMA: {
+    readonly name: "recording_request";
     readonly schema: {
         readonly type: "object";
         readonly properties: {
@@ -161,9 +161,16 @@ export declare const RECORDING_TITLE_SCHEMA: {
                 readonly type: "string";
                 readonly description: "The title, at most 12 words.";
             };
+            readonly request: {
+                readonly type: "string";
+                readonly description: "The request in clear sentences, only what they said.";
+            };
         };
-        readonly required: readonly ["summary"];
+        readonly required: readonly ["summary", "request"];
         readonly additionalProperties: false;
     };
 };
-export declare function parseTitle(raw: string): string | null;
+export declare function parseRecordingRequest(raw: string): {
+    summary: string;
+    request: string;
+} | null;

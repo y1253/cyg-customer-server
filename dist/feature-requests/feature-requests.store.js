@@ -19,7 +19,11 @@ exports.FEATURE_TYPES = ['BUG', 'FEATURE'];
 function cleanType(raw) {
     return raw === 'BUG' ? 'BUG' : 'FEATURE';
 }
-exports.INCOMPLETE_STATUSES = ['OPEN', 'VIEWED', 'PLANNED'];
+exports.INCOMPLETE_STATUSES = [
+    'OPEN',
+    'VIEWED',
+    'PLANNED',
+];
 exports.DEDUPE_MS = 10 * 60_000;
 exports.SUMMARY_MAX = 200;
 exports.REQUEST_MAX = 4_000;
