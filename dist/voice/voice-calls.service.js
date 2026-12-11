@@ -46,6 +46,7 @@ let VoiceCallsService = VoiceCallsService_1 = class VoiceCallsService {
     logger = new common_1.Logger(VoiceCallsService_1.name);
     jwt;
     outboundMissed$ = new rxjs_1.Subject();
+    otherCallStatus$ = new rxjs_1.Subject();
     personCalls = new Map();
     constructor(prisma, config, signalwire, storage, tools, outbox, usage, chats, subscriptions) {
         this.prisma = prisma;
@@ -322,6 +323,20 @@ let VoiceCallsService = VoiceCallsService_1 = class VoiceCallsService {
         return (this.config.get('VOICE_STREAM_URL')?.trim() ||
             `${this.base().replace(/^http/, 'ws')}/api/voice/stream`);
     }
+    liveStreamUrl() {
+        const voice = this.config.get('VOICE_STREAM_URL')?.trim();
+        return voice
+            ? voice.replace(/\/api\/voice\/stream\/?$/, '/api/live/phone')
+            : `${this.base().replace(/^http/, 'ws')}/api/live/phone`;
+    }
+    async fromNumber() {
+        const row = await this.prisma.intakeNumber.findFirst({
+            where: { releasedAt: null },
+            orderBy: { createdAt: 'asc' },
+            select: { phoneNumber: true },
+        });
+        return row?.phoneNumber ?? null;
+    }
     statusUrl() {
         return `${this.base()}/api/voice/status`;
     }
@@ -511,13 +526,10 @@ let VoiceCallsService = VoiceCallsService_1 = class VoiceCallsService {
         const planNo = await this.planRefusal(input.scope.customerId);
         if (planNo)
             return { error: planNo };
-        const from = await this.prisma.intakeNumber.findFirst({
-            where: { releasedAt: null },
-            orderBy: { createdAt: 'asc' },
-            select: { phoneNumber: true },
-        });
-        if (!from)
+        const fromNumber = await this.fromNumber();
+        if (!fromNumber)
             return { error: 'No receipt number to call from.' };
+        const from = { phoneNumber: fromNumber };
         const claims = {
             sub: input.scope.customerId,
             peer: to,
@@ -576,8 +588,14 @@ let VoiceCallsService = VoiceCallsService_1 = class VoiceCallsService {
     }
     async onStatus(callSid, rawStatus, durationSec) {
         const call = await this.prisma.aiCall.findUnique({ where: { callSid } });
-        if (!call)
+        if (!call) {
+            this.otherCallStatus$.next({
+                callSid,
+                status: (0, voice_util_1.callStatusOf)(rawStatus),
+                durationSec,
+            });
             return;
+        }
         const status = (0, voice_util_1.callStatusOf)(rawStatus);
         const terminal = status === 'COMPLETED' || status === 'NO_ANSWER' || status === 'FAILED';
         if (terminal && durationSec !== null) {

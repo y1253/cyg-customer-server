@@ -7,6 +7,7 @@ import {
   cleanPointer,
   clock,
   contextNote,
+  ffmpegArgs,
   guideHits,
   liveSessionConfig,
   LIVE_TOOLS,
@@ -14,6 +15,7 @@ import {
   nextSteps,
   liveInstructions,
   parseTranscript,
+  recordingCallLaml,
   recordingRequestText,
   transcriptForSummary,
   transcriptText,
@@ -214,4 +216,54 @@ describe('screen recordings (2026-12-09)', () => {
     expect(recordingRequestText('abcdef', 3)).toBe('abc');
   });
 
+});
+
+/** 2026-12-11: live assistance / screen recording with the voice on a phone call. */
+describe('live.util by phone', () => {
+  it('asks Realtime for μ-law both ways only for a phone call', () => {
+    const base = { model: 'm', instructions: 'i', voice: 'marin', tools: [] };
+    const web = liveSessionConfig(base);
+    expect(web.audio.input).not.toHaveProperty('format');
+    const phone = liveSessionConfig({ ...base, phone: true });
+    expect(phone.audio.input).toMatchObject({ format: { type: 'audio/pcmu' } });
+    expect(phone.audio.output).toEqual({
+      format: { type: 'audio/pcmu' },
+      voice: 'marin',
+    });
+  });
+
+  it('muxes the call’s WAV in place of the webm’s voice, shifted to where it starts', () => {
+    expect(ffmpegArgs('a.webm', 'a.mp4')).not.toContain('-itsoffset');
+    const args = ffmpegArgs('a.webm', 'a.mp4', {
+      path: 'a.wav',
+      offsetSec: 1.25,
+    });
+    expect(args.join(' ')).toContain(
+      '-i a.webm -itsoffset 1.250 -i a.wav -map 0:v:0 -map 1:a:0 -af pan=mono|c0=c0+c1',
+    );
+    expect(args[args.length - 1]).toBe('a.mp4');
+  });
+
+  it('a recording’s call says it started (in their language), then streams with the token', () => {
+    const fr = recordingCallLaml('wss://x/api/live/phone', 't&1', 'fr');
+    expect(fr).toMatch(
+      /^<\?xml[^>]*\?><Response><Say language="fr-CA">L'enregistrement/,
+    );
+    expect(fr).toContain(
+      '<Stream url="wss://x/api/live/phone"><Parameter name="token" value="t&amp;1"/>',
+    );
+    expect(recordingCallLaml('u', 't', 'de')).toContain(
+      'language="en-US">Recording started.',
+    );
+  });
+
+  it('tells the agent it is on a phone call', () => {
+    const text = liveInstructions({
+      customerName: 'Dana',
+      language: 'English',
+      bookName: null,
+      phone: true,
+    });
+    expect(text).toContain('ON A PHONE CALL');
+  });
 });

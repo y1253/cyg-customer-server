@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.TRANSCRIBE_MAX_BYTES = exports.liveVideoKey = exports.LIVE_TOOLS = exports.BROWSER_TOOLS = exports.END_SESSION_TOOL = exports.LIVE_REQUEST_FEATURE_TOOL = exports.LOOKUP_HELP_TOOL = exports.BOOK_STATUS_TOOL = exports.TYPE_TEXT_TOOL = exports.CLICK_TOOL = exports.NAVIGATE_TOOL = exports.SCROLL_TOOL = exports.HIGHLIGHT_TOOL = exports.POINT_AT_TOOL = exports.SEE_SCREEN_TOOL = exports.HOW_A_BOOK_IS_DONE = exports.NAVIGABLE = exports.FRAME_MAX_CHARS = exports.FRAME_RESEND_MS = exports.COMMAND_TIMEOUT_MS = exports.LIVE_WARN_BEFORE_MS = exports.LIVE_MAX_MINUTES = exports.LIVE_WS_PATH = void 0;
+exports.TRANSCRIBE_MAX_BYTES = exports.liveVideoKey = exports.LIVE_TOOLS = exports.BROWSER_TOOLS = exports.END_SESSION_TOOL = exports.LIVE_REQUEST_FEATURE_TOOL = exports.LOOKUP_HELP_TOOL = exports.BOOK_STATUS_TOOL = exports.TYPE_TEXT_TOOL = exports.CLICK_TOOL = exports.NAVIGATE_TOOL = exports.SCROLL_TOOL = exports.HIGHLIGHT_TOOL = exports.POINT_AT_TOOL = exports.SEE_SCREEN_TOOL = exports.HOW_A_BOOK_IS_DONE = exports.NAVIGABLE = exports.FRAME_MAX_CHARS = exports.FRAME_RESEND_MS = exports.COMMAND_TIMEOUT_MS = exports.LIVE_WARN_BEFORE_MS = exports.LIVE_MAX_MINUTES = exports.LIVE_VOICES = exports.LIVE_RING_SECONDS = exports.LIVE_PHONE_TOKEN_TYPE = exports.LIVE_PHONE_PATH = exports.LIVE_WS_PATH = void 0;
 exports.transcriptText = transcriptText;
 exports.parseTranscript = parseTranscript;
 exports.transcriptForSummary = transcriptForSummary;
@@ -20,8 +20,13 @@ exports.callIdFromLocation = callIdFromLocation;
 exports.ffmpegArgs = ffmpegArgs;
 exports.audioArgs = audioArgs;
 exports.recordingRequestText = recordingRequestText;
+exports.recordingCallLaml = recordingCallLaml;
 const voice_util_1 = require("../voice/voice.util");
 exports.LIVE_WS_PATH = '/api/live/ws';
+exports.LIVE_PHONE_PATH = '/api/live/phone';
+exports.LIVE_PHONE_TOKEN_TYPE = 'live-phone';
+exports.LIVE_RING_SECONDS = 30;
+exports.LIVE_VOICES = ['WEB', 'PHONE'];
 exports.LIVE_MAX_MINUTES = 30;
 exports.LIVE_WARN_BEFORE_MS = 2 * 60_000;
 exports.COMMAND_TIMEOUT_MS = 15_000;
@@ -261,6 +266,9 @@ function liveInstructions(input) {
     const first = input.customerName.trim().split(/\s+/)[0] || 'the customer';
     return [
         `You are CYG Finance's live assistant on cygfinance.com, talking by VOICE with ${first}, a customer, while they share their browser tab with you. You hear them, you see their screen (pictures of the tab) and where their mouse is, and you can show them things by moving your own pointer on their page.`,
+        input.phone
+            ? 'You are talking ON A PHONE CALL: CYG Finance called them so they can talk on the phone while their screen stays shared in the browser.'
+            : '',
         `Speak ${input.language} unless they speak another language in whole sentences — then use theirs. Keep answers short and spoken: one or two sentences, then let them talk.`,
         input.bookName ? `They are working in the book "${input.bookName}".` : '',
         'WHY THEY ARE HERE: to show you a problem, ask whether something exists or how to do it, ask what to do next, or explain a new feature they want. Your job:',
@@ -423,6 +431,7 @@ exports.LIVE_TOOLS = [
     exports.END_SESSION_TOOL,
 ];
 function liveSessionConfig(input) {
+    const format = input.phone ? { format: { type: 'audio/pcmu' } } : {};
     return {
         type: 'realtime',
         model: input.model,
@@ -430,6 +439,7 @@ function liveSessionConfig(input) {
         output_modalities: ['audio'],
         audio: {
             input: {
+                ...format,
                 transcription: { model: voice_util_1.REALTIME_TRANSCRIBE_MODEL },
                 noise_reduction: { type: 'near_field' },
                 turn_detection: {
@@ -439,7 +449,7 @@ function liveSessionConfig(input) {
                     interrupt_response: true,
                 },
             },
-            output: { voice: input.voice },
+            output: { ...format, voice: input.voice },
         },
         tools: input.tools.map((t) => ({
             type: 'function',
@@ -454,7 +464,21 @@ function callIdFromLocation(location) {
     const id = location?.split('?')[0].split('/').filter(Boolean).pop();
     return id && /^[\w-]{4,64}$/.test(id) ? id : null;
 }
-function ffmpegArgs(input, output) {
+function ffmpegArgs(input, output, audio) {
+    const call = audio
+        ? [
+            '-itsoffset',
+            audio.offsetSec.toFixed(3),
+            '-i',
+            audio.path,
+            '-map',
+            '0:v:0',
+            '-map',
+            '1:a:0',
+            '-af',
+            'pan=mono|c0=c0+c1',
+        ]
+        : [];
     return [
         '-hide_banner',
         '-loglevel',
@@ -464,6 +488,7 @@ function ffmpegArgs(input, output) {
         '+genpts',
         '-i',
         input,
+        ...call,
         '-vf',
         "scale='trunc(min(1600,iw)/2)*2':-2,fps=15",
         '-c:v',
@@ -509,4 +534,20 @@ exports.TRANSCRIBE_MAX_BYTES = 24 * 1024 * 1024;
 function recordingRequestText(details, max) {
     return (details.trim() || 'Screen recording').slice(0, max);
 }
+const RECORDING_SAY = {
+    en: {
+        text: 'Recording started. Talk whenever you are ready. Hang up, or press Stop on your screen, when you are done.',
+        language: 'en-US',
+    },
+    fr: {
+        text: "L'enregistrement a commencé. Parlez quand vous êtes prêt. Raccrochez, ou appuyez sur Arrêter à l'écran, quand vous avez terminé.",
+        language: 'fr-CA',
+    },
+};
+function recordingCallLaml(url, token, lang) {
+    const say = RECORDING_SAY[lang ?? ''] ?? RECORDING_SAY.en;
+    const stream = (0, voice_util_1.connectStreamLaml)(url, { token });
+    return stream.replace('<Response>', `<Response><Say language="${say.language}">${xmlText(say.text)}</Say>`);
+}
+const xmlText = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 //# sourceMappingURL=live.util.js.map

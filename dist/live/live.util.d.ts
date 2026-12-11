@@ -1,5 +1,10 @@
 import type { ToolDefinition } from '../ai/openai.client';
 export declare const LIVE_WS_PATH = "/api/live/ws";
+export declare const LIVE_PHONE_PATH = "/api/live/phone";
+export declare const LIVE_PHONE_TOKEN_TYPE = "live-phone";
+export declare const LIVE_RING_SECONDS = 30;
+export declare const LIVE_VOICES: readonly ["WEB", "PHONE"];
+export type LiveVoice = (typeof LIVE_VOICES)[number];
 export declare const LIVE_MAX_MINUTES = 30;
 export declare const LIVE_WARN_BEFORE_MS: number;
 export declare const COMMAND_TIMEOUT_MS = 15000;
@@ -57,6 +62,7 @@ export declare function liveInstructions(input: {
     customerName: string;
     language: string;
     bookName: string | null;
+    phone?: boolean;
 }): string;
 export declare const SEE_SCREEN_TOOL: ToolDefinition;
 export declare const POINT_AT_TOOL: ToolDefinition;
@@ -76,6 +82,7 @@ export declare function liveSessionConfig(input: {
     instructions: string;
     voice: string;
     tools: readonly ToolDefinition[];
+    phone?: boolean;
 }): {
     type: string;
     model: string;
@@ -95,9 +102,32 @@ export declare function liveSessionConfig(input: {
                 create_response: boolean;
                 interrupt_response: boolean;
             };
+            format: {
+                type: string;
+            };
+        } | {
+            transcription: {
+                model: string;
+            };
+            noise_reduction: {
+                type: string;
+            };
+            turn_detection: {
+                type: string;
+                eagerness: string;
+                create_response: boolean;
+                interrupt_response: boolean;
+            };
+            format?: undefined;
         };
         output: {
             voice: string;
+            format: {
+                type: string;
+            };
+        } | {
+            voice: string;
+            format?: undefined;
         };
     };
     tools: {
@@ -109,8 +139,13 @@ export declare function liveSessionConfig(input: {
     tool_choice: string;
 };
 export declare function callIdFromLocation(location: string | null): string | null;
-export declare function ffmpegArgs(input: string, output: string): string[];
+export interface CallAudio {
+    path: string;
+    offsetSec: number;
+}
+export declare function ffmpegArgs(input: string, output: string, audio?: CallAudio | null): string[];
 export declare const liveVideoKey: (customerId: number, sessionId: number) => string;
 export declare function audioArgs(input: string, output: string): string[];
 export declare const TRANSCRIBE_MAX_BYTES: number;
 export declare function recordingRequestText(details: string, max: number): string;
+export declare function recordingCallLaml(url: string, token: string, lang: string | null | undefined): string;

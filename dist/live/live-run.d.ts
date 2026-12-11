@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import WebSocket from 'ws';
 import type { BookScope } from '../bookkeeping/scope';
 import { type PageSnapshot, type PointerState, type TranscriptLine } from './live.util';
+import type { LivePhoneLine } from './live-phone';
 import { LiveRecording } from './live-recording';
 type Json = Record<string, unknown>;
 export interface LiveRunHost {
@@ -19,6 +20,7 @@ export declare class LiveRun {
     readonly recordingPath: string;
     private readonly host;
     private readonly opening;
+    readonly voice: 'WEB' | 'PHONE';
     readonly logger: Logger;
     readonly startedAt: number;
     readonly transcript: TranscriptLine[];
@@ -39,10 +41,14 @@ export declare class LiveRun {
     private wantResponse;
     private timers;
     readonly recording: LiveRecording;
-    constructor(id: number, customerId: number, scope: BookScope, callId: string, model: string, recordingPath: string, host: LiveRunHost, opening: string);
+    callSid: string | null;
+    phone: LivePhoneLine | null;
+    private early;
+    constructor(id: number, customerId: number, scope: BookScope, callId: string, model: string, recordingPath: string, host: LiveRunHost, opening: string, voice?: 'WEB' | 'PHONE');
     get elapsed(): number;
     get hasRecording(): boolean;
-    connect(key: string, connect?: (url: string, headers: Json) => WebSocket): void;
+    connect(key: string, connect?: (url: string, headers: Json) => WebSocket, session?: Json): void;
+    attachPhone(line: LivePhoneLine): void;
     private greeted;
     private browserReady;
     greet(): void;

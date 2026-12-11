@@ -12,6 +12,7 @@ const jwt_1 = require("@nestjs/jwt");
 const openai_client_1 = require("../ai/openai.client");
 const assistant_module_1 = require("../assistant/assistant.module");
 const customer_auth_module_1 = require("../customer-auth/customer-auth.module");
+const messaging_module_1 = require("../messaging/messaging.module");
 const voice_module_1 = require("../voice/voice.module");
 const live_controller_1 = require("./live.controller");
 const live_gateway_1 = require("./live.gateway");
@@ -24,6 +25,7 @@ exports.LiveModule = LiveModule = __decorate([
         imports: [
             assistant_module_1.AssistantModule,
             customer_auth_module_1.CustomerAuthModule,
+            messaging_module_1.MessagingModule,
             voice_module_1.VoiceModule,
             jwt_1.JwtModule.register({}),
         ],

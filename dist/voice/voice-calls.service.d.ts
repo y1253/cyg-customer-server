@@ -11,7 +11,7 @@ import { SignalWireClient } from '../messaging/signalwire.client';
 import { SubscriptionService } from '../billing/subscription.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ObjectStorageService } from '../storage/object-storage.service';
-import { type CallPurpose, type PersonCallOutcome, type VoiceTokenClaims } from './voice.util';
+import { callStatusOf, type CallPurpose, type PersonCallOutcome, type VoiceTokenClaims } from './voice.util';
 export interface VoiceSettings {
     enabled: boolean;
     voice: string;
@@ -59,6 +59,11 @@ export declare class VoiceCallsService implements OnModuleInit {
     private readonly logger;
     private readonly jwt;
     readonly outboundMissed$: Subject<OutboundMissed>;
+    readonly otherCallStatus$: Subject<{
+        callSid: string;
+        status: ReturnType<typeof callStatusOf>;
+        durationSec: number | null;
+    }>;
     private readonly personCalls;
     constructor(prisma: PrismaService, config: ConfigService, signalwire: SignalWireClient, storage: ObjectStorageService, tools?: AssistantTools | undefined, outbox?: CustomerOutbox | undefined, usage?: CommUsageService | undefined, chats?: AssistantService | undefined, subscriptions?: SubscriptionService | undefined);
     onModuleInit(): void;
@@ -112,6 +117,8 @@ export declare class VoiceCallsService implements OnModuleInit {
     canCall(): Promise<boolean>;
     private base;
     streamUrl(): string;
+    liveStreamUrl(): string;
+    fromNumber(): Promise<string | null>;
     statusUrl(): string;
     sign(claims: Omit<VoiceTokenClaims, 'typ'>, ttlSeconds?: number): string;
     verify(token: string | null | undefined): VoiceTokenClaims | null;

@@ -11,6 +11,7 @@ class LiveRecording {
     logger = new common_1.Logger('LiveRecording');
     stream = null;
     bytes = 0;
+    startedAt = null;
     closed = null;
     done;
     ended;
@@ -20,6 +21,9 @@ class LiveRecording {
         this.ended = new Promise((resolve) => {
             this.done = resolve;
         });
+    }
+    markStart() {
+        this.startedAt ??= Date.now();
     }
     get hasData() {
         return this.bytes > 0;

@@ -15,6 +15,8 @@ export class LiveRecording {
   private readonly logger = new Logger('LiveRecording');
   private stream: WriteStream | null = null;
   private bytes = 0;
+  /** 2026-12-11: when the browser said `rec-start` — the video's zero, for a call's audio. */
+  startedAt: number | null = null;
   private closed: Promise<void> | null = null;
   private done!: () => void;
   /** Resolves on the browser's `rec-end` (or when the file is closed). */
@@ -27,6 +29,11 @@ export class LiveRecording {
     this.ended = new Promise<void>((resolve) => {
       this.done = resolve;
     });
+  }
+
+  /** The browser started recording (its first `rec-start`). */
+  markStart(): void {
+    this.startedAt ??= Date.now();
   }
 
   get hasData(): boolean {

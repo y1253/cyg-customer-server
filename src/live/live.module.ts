@@ -3,6 +3,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { OpenAiClient } from '../ai/openai.client';
 import { AssistantModule } from '../assistant/assistant.module';
 import { CustomerAuthModule } from '../customer-auth/customer-auth.module';
+import { MessagingModule } from '../messaging/messaging.module';
 import { VoiceModule } from '../voice/voice.module';
 import { LiveController } from './live.controller';
 import { LiveGateway } from './live.gateway';
@@ -17,6 +18,8 @@ import { LiveService } from './live.service';
   imports: [
     AssistantModule,
     CustomerAuthModule,
+    // 2026-12-11: the phone call beside the shared screen (SignalWire).
+    MessagingModule,
     VoiceModule,
     // Only to verify the customer token on the websocket (the secret is passed per call).
     JwtModule.register({}),

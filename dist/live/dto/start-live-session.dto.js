@@ -12,12 +12,20 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.StartLiveSessionDto = void 0;
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
+const live_util_1 = require("../live.util");
 class StartLiveSessionDto {
+    voice;
     sdp;
     bookId;
 }
 exports.StartLiveSessionDto = StartLiveSessionDto;
 __decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsIn)(live_util_1.LIVE_VOICES),
+    __metadata("design:type", String)
+], StartLiveSessionDto.prototype, "voice", void 0);
+__decorate([
+    (0, class_validator_1.ValidateIf)((o) => o.voice !== 'PHONE'),
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.IsNotEmpty)(),
     (0, class_validator_1.MaxLength)(20_000),

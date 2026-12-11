@@ -18,6 +18,7 @@ class LiveRun {
     recordingPath;
     host;
     opening;
+    voice;
     logger = new common_1.Logger(`LiveRun`);
     startedAt = Date.now();
     transcript = [];
@@ -33,7 +34,10 @@ class LiveRun {
     wantResponse = null;
     timers = [];
     recording;
-    constructor(id, customerId, scope, callId, model, recordingPath, host, opening) {
+    callSid = null;
+    phone = null;
+    early = [];
+    constructor(id, customerId, scope, callId, model, recordingPath, host, opening, voice = 'WEB') {
         this.id = id;
         this.customerId = customerId;
         this.scope = scope;
@@ -42,6 +46,7 @@ class LiveRun {
         this.recordingPath = recordingPath;
         this.host = host;
         this.opening = opening;
+        this.voice = voice;
         this.recording = new live_recording_1.LiveRecording(id, recordingPath);
     }
     get elapsed() {
@@ -50,14 +55,20 @@ class LiveRun {
     get hasRecording() {
         return this.recording.hasData;
     }
-    connect(key, connect) {
-        const url = `wss://api.openai.com/v1/realtime?call_id=${encodeURIComponent(this.callId)}`;
+    connect(key, connect, session) {
+        const url = this.voice === 'PHONE'
+            ? `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(this.model)}`
+            : `wss://api.openai.com/v1/realtime?call_id=${encodeURIComponent(this.callId)}`;
         const headers = { Authorization: `Bearer ${key}` };
         this.ws = connect ? connect(url, headers) : new ws_1.default(url, { headers });
         this.ws.on('open', () => {
+            if (session)
+                this.send({ type: 'session.update', session });
+            for (const audio of this.early.splice(0))
+                this.send({ type: 'input_audio_buffer.append', audio });
             if (this.browserReady)
                 this.greet();
-            else
+            else if (this.voice === 'WEB')
                 this.timers.push(setTimeout(() => this.greet(), 8_000));
         });
         this.ws.on('message', (raw) => {
@@ -71,6 +82,16 @@ class LiveRun {
         this.timers.push(setTimeout(() => this.respond({
             instructions: 'Tell the customer, briefly, that the live session ends in two minutes, and offer to file what they asked for now.',
         }), max - live_util_1.LIVE_WARN_BEFORE_MS), setTimeout(() => this.host.ended(this, 'time limit'), max));
+    }
+    attachPhone(line) {
+        this.phone = line;
+        line.onAudio = (audio) => {
+            if (this.ws?.readyState === ws_1.default.OPEN)
+                this.send({ type: 'input_audio_buffer.append', audio });
+            else if (this.early.length < 500)
+                this.early.push(audio);
+        };
+        this.greet();
     }
     greeted = false;
     browserReady = false;
@@ -118,6 +139,7 @@ class LiveRun {
         for (const t of this.timers)
             clearTimeout(t);
         this.timers = [];
+        this.phone?.close();
         try {
             this.ws?.close();
         }
@@ -175,6 +197,14 @@ class LiveRun {
             return;
         }
         switch (ev.type) {
+            case 'response.output_audio.delta':
+            case 'response.audio.delta':
+                if (typeof ev.delta === 'string')
+                    this.phone?.play(ev.delta);
+                return;
+            case 'input_audio_buffer.speech_started':
+                this.phone?.clear();
+                return;
             case 'input_audio_buffer.committed':
                 this.addScreen();
                 this.respond();

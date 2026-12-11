@@ -9,8 +9,9 @@ import {
   CustomerAuthService,
   type CustomerJwtPayload,
 } from '../customer-auth/customer-auth.service';
+import { LivePhoneLine } from './live-phone';
 import { LiveService, type LiveSocket } from './live.service';
-import { LIVE_WS_PATH } from './live.util';
+import { LIVE_PHONE_PATH, LIVE_WS_PATH } from './live.util';
 
 /** A socket that has not said who it is by then is closed. */
 const AUTH_TIMEOUT_MS = 10_000;
@@ -24,6 +25,9 @@ const MAX_FRAME_BYTES = 8 * 1024 * 1024;
  * checked like `CustomerJwtStrategy` (a browser cannot set headers on a websocket, and a
  * token in the URL would land in nginx's log). It carries live assistance: the pointer,
  * pictures of the tab, the recording, and the agent's commands back.
+ *
+ * 2026-12-11: also SignalWire's media stream of a session's phone call (`/api/live/phone`);
+ * who may stream is decided by the token in its `start` event (`LiveService.phoneStarted`).
  */
 @Injectable()
 export class LiveGateway implements OnModuleDestroy {
@@ -32,6 +36,7 @@ export class LiveGateway implements OnModuleDestroy {
     noServer: true,
     maxPayload: MAX_FRAME_BYTES,
   });
+  private readonly phones = new WebSocketServer({ noServer: true });
   private ping: NodeJS.Timeout | null = null;
 
   constructor(
@@ -46,6 +51,12 @@ export class LiveGateway implements OnModuleDestroy {
       'upgrade',
       (req: IncomingMessage, socket: Duplex, head: Buffer) => {
         const path = (req.url ?? '').split('?')[0];
+        if (path === LIVE_PHONE_PATH) {
+          this.phones.handleUpgrade(req, socket, head, (ws) =>
+            this.acceptPhone(ws),
+          );
+          return;
+        }
         if (path !== LIVE_WS_PATH) return;
         this.wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws));
       },
@@ -55,6 +66,18 @@ export class LiveGateway implements OnModuleDestroy {
       for (const c of this.wss.clients) c.ping();
     }, 30_000);
     this.logger.log(`live socket on ${LIVE_WS_PATH}`);
+  }
+
+  /** A phone stream: closed unless its `start` event comes in time with a session's token. */
+  private acceptPhone(ws: WebSocket): void {
+    const line = new LivePhoneLine(ws);
+    const timer = setTimeout(() => {
+      if (line.startedAt === null) line.close();
+    }, AUTH_TIMEOUT_MS);
+    line.onStart = (token) => {
+      clearTimeout(timer);
+      this.live.phoneStarted(line, token);
+    };
   }
 
   private accept(ws: WebSocket): void {
@@ -132,7 +155,9 @@ export class LiveGateway implements OnModuleDestroy {
   onModuleDestroy(): void {
     if (this.ping) clearInterval(this.ping);
     for (const c of this.wss.clients) c.terminate();
+    for (const c of this.phones.clients) c.terminate();
     this.wss.close();
+    this.phones.close();
   }
 }
 

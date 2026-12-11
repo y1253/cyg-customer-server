@@ -13,6 +13,7 @@ import {
   SUMMARY_MAX,
   type FeatureType,
 } from '../../feature-requests/feature-requests.store';
+import { LIVE_VOICES, type LiveVoice } from '../live.util';
 
 const trim = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
@@ -39,4 +40,14 @@ export class StartRecordingDto {
   @IsInt()
   @Min(1)
   bookId?: number;
+
+  /** 2026-12-11: PHONE = we call them and the phone records their voice. */
+  @IsOptional()
+  @IsIn(LIVE_VOICES)
+  voice?: LiveVoice;
+
+  /** The site's language — what the phone says "Recording started" in. */
+  @IsOptional()
+  @IsIn(['en', 'fr'])
+  lang?: string;
 }

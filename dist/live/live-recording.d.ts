@@ -6,10 +6,12 @@ export declare class LiveRecording {
     private readonly logger;
     private stream;
     private bytes;
+    startedAt: number | null;
     private closed;
     private done;
     readonly ended: Promise<void>;
     constructor(sessionId: number, path: string);
+    markStart(): void;
     get hasData(): boolean;
     write(chunk: Buffer): void;
     end(): Promise<void>;

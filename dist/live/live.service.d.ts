@@ -1,15 +1,20 @@
 import { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import type WebSocket from 'ws';
 import { OpenAiClient } from '../ai/openai.client';
 import { AiUsageService } from '../ai-usage/ai-usage.service';
 import { AssistantService } from '../assistant/assistant.service';
+import { CommUsageService } from '../comm-usage/comm-usage.service';
 import { type FeatureType } from '../feature-requests/feature-requests.store';
 import { RequestFilerService } from '../feature-requests/request-filer.service';
+import { SignalWireClient } from '../messaging/signalwire.client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ObjectStorageService } from '../storage/object-storage.service';
 import { VoiceCallsService } from '../voice/voice-calls.service';
+import { LivePhoneLine } from './live-phone';
 import { LiveRun, type LiveRunHost } from './live-run';
+import { type LiveVoice } from './live.util';
 type Json = Record<string, unknown>;
 export interface LiveSocket {
     ws: WebSocket;
@@ -25,13 +30,18 @@ export declare class LiveService implements LiveRunHost, OnModuleInit, OnModuleD
     private readonly usageService;
     private readonly voice;
     private readonly filer;
+    private readonly signalwire;
+    private readonly jwt;
+    private readonly commUsage?;
     private readonly logger;
     private readonly sockets;
     private readonly runs;
     private readonly finishing;
     private readonly recordings;
+    private readonly calls;
+    private statusSub;
     private readonly pending;
-    constructor(prisma: PrismaService, config: ConfigService, assistant: AssistantService, openai: OpenAiClient, storage: ObjectStorageService, usageService: AiUsageService, voice: VoiceCallsService, filer: RequestFilerService);
+    constructor(prisma: PrismaService, config: ConfigService, assistant: AssistantService, openai: OpenAiClient, storage: ObjectStorageService, usageService: AiUsageService, voice: VoiceCallsService, filer: RequestFilerService, signalwire: SignalWireClient, jwt: JwtService, commUsage?: CommUsageService | undefined);
     onModuleInit(): Promise<void>;
     onModuleDestroy(): void;
     private get key();
@@ -47,15 +57,25 @@ export declare class LiveService implements LiveRunHost, OnModuleInit, OnModuleD
     usage(run: LiveRun, kind: 'realtime' | 'transcribe', usage: unknown): void;
     ended(run: LiveRun, reason: string): void;
     start(customerId: number, input: {
-        sdp: string;
+        sdp?: string;
         bookId?: number;
+        voice?: LiveVoice;
     }): Promise<{
         sessionId: number;
-        sdp: string;
+        sdp: string | null;
     }>;
+    private liveGuards;
+    private startByPhone;
+    private phoneGuards;
+    private dial;
+    private endCall;
+    private verifyPhone;
+    phoneStarted(line: LivePhoneLine, token: string | null): void;
+    private onCallStatus;
     stop(customerId: number, sessionId: number): void;
     private hangUp;
     private finish;
+    private callAudio;
     private makeVideo;
     private fileWithPieces;
     private cutPiece;
@@ -66,6 +86,8 @@ export declare class LiveService implements LiveRunHost, OnModuleInit, OnModuleD
         summary?: string;
         details?: string;
         bookId?: number;
+        voice?: LiveVoice;
+        lang?: string;
     }): Promise<{
         sessionId: number;
         maxMinutes: number;

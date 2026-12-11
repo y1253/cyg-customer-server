@@ -31,7 +31,7 @@ export class LiveController {
   start(
     @Req() req: AuthedRequest,
     @Body() dto: StartLiveSessionDto,
-  ): Promise<{ sessionId: number; sdp: string }> {
+  ): Promise<{ sessionId: number; sdp: string | null }> {
     return this.live.start(req.user.customerId, dto);
   }
 

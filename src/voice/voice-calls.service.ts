@@ -119,6 +119,15 @@ export class VoiceCallsService implements OnModuleInit {
   private readonly jwt: JwtService;
   /** A schedule call that ended without the customer — `SchedulesService` falls back. */
   readonly outboundMissed$ = new Subject<OutboundMissed>();
+  /**
+   * 2026-12-11: a status report for a call that is no `AiCall` — a live assistance / screen
+   * recording call (`LiveService` places those and listens here).
+   */
+  readonly otherCallStatus$ = new Subject<{
+    callSid: string;
+    status: ReturnType<typeof callStatusOf>;
+    durationSec: number | null;
+  }>();
   /** step12c: call_person calls by call sid, until their outcome is reported (in memory). */
   private readonly personCalls = new Map<string, PersonCall>();
 
@@ -507,6 +516,27 @@ export class VoiceCallsService implements OnModuleInit {
     );
   }
 
+  /**
+   * 2026-12-11: where SignalWire streams a live assistance / screen recording call
+   * (`LiveGateway`'s `/api/live/phone`), beside the voice stream.
+   */
+  liveStreamUrl(): string {
+    const voice = this.config.get<string>('VOICE_STREAM_URL')?.trim();
+    return voice
+      ? voice.replace(/\/api\/voice\/stream\/?$/, '/api/live/phone')
+      : `${this.base().replace(/^http/, 'ws')}/api/live/phone`;
+  }
+
+  /** The number our calls come from: the oldest receipt number still held, else null. */
+  async fromNumber(): Promise<string | null> {
+    const row = await this.prisma.intakeNumber.findFirst({
+      where: { releasedAt: null },
+      orderBy: { createdAt: 'asc' },
+      select: { phoneNumber: true },
+    });
+    return row?.phoneNumber ?? null;
+  }
+
   /** The URL SignalWire reports an outbound call's progress to (signed). */
   statusUrl(): string {
     return `${this.base()}/api/voice/status`;
@@ -756,12 +786,9 @@ export class VoiceCallsService implements OnModuleInit {
       return { error: 'Phone calls are not set up.' };
     const planNo = await this.planRefusal(input.scope.customerId);
     if (planNo) return { error: planNo };
-    const from = await this.prisma.intakeNumber.findFirst({
-      where: { releasedAt: null },
-      orderBy: { createdAt: 'asc' },
-      select: { phoneNumber: true },
-    });
-    if (!from) return { error: 'No receipt number to call from.' };
+    const fromNumber = await this.fromNumber();
+    if (!fromNumber) return { error: 'No receipt number to call from.' };
+    const from = { phoneNumber: fromNumber };
     const claims: Omit<VoiceTokenClaims, 'typ'> = {
       sub: input.scope.customerId,
       peer: to,
@@ -829,7 +856,14 @@ export class VoiceCallsService implements OnModuleInit {
     durationSec: number | null,
   ): Promise<void> {
     const call = await this.prisma.aiCall.findUnique({ where: { callSid } });
-    if (!call) return;
+    if (!call) {
+      this.otherCallStatus$.next({
+        callSid,
+        status: callStatusOf(rawStatus),
+        durationSec,
+      });
+      return;
+    }
     const status = callStatusOf(rawStatus);
     const terminal =
       status === 'COMPLETED' || status === 'NO_ANSWER' || status === 'FAILED';

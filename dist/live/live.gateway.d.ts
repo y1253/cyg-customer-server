@@ -11,9 +11,11 @@ export declare class LiveGateway implements OnModuleDestroy {
     private readonly config;
     private readonly logger;
     private readonly wss;
+    private readonly phones;
     private ping;
     constructor(live: LiveService, auth: CustomerAuthService, jwt: JwtService, config: ConfigService);
     attach(server: Server): void;
+    private acceptPhone;
     private accept;
     private verify;
     onModuleDestroy(): void;

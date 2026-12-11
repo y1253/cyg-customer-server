@@ -1,4 +1,6 @@
+import { type LiveVoice } from '../live.util';
 export declare class StartLiveSessionDto {
-    sdp: string;
+    voice?: LiveVoice;
+    sdp?: string;
     bookId?: number;
 }

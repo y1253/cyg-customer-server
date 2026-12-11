@@ -19,6 +19,7 @@ import {
   type PointerState,
   type TranscriptLine,
 } from './live.util';
+import type { LivePhoneLine } from './live-phone';
 import { LiveRecording } from './live-recording';
 
 type Json = Record<string, unknown>;
@@ -43,6 +44,9 @@ export interface LiveRunHost {
  * One live session on the server: the SIDEBAND websocket into the customer's OpenAI Realtime
  * call (the browser carries the audio over WebRTC), the transcript, what the browser last
  * showed (page, pointer, picture) and the recording being written to disk.
+ *
+ * 2026-12-11, `voice: 'PHONE'`: no WebRTC — the run opens its own Realtime websocket
+ * (`?model=`, μ-law) and relays the audio of the phone call we placed (`LivePhoneLine`).
  *
  * Each turn: OpenAI commits what the customer said (`create_response: false`), the run adds
  * the screen as it is now (`contextNote` + the picture when it changed) and only then asks
@@ -71,16 +75,23 @@ export class LiveRun {
   private wantResponse: Json | null = null;
   private timers: NodeJS.Timeout[] = [];
   readonly recording: LiveRecording;
+  /** PHONE: the call's sid (set once placed) and its stream (set once answered). */
+  callSid: string | null = null;
+  phone: LivePhoneLine | null = null;
+  /** PHONE: the customer's voice that arrived before the Realtime socket opened. */
+  private early: string[] = [];
 
   constructor(
     readonly id: number,
     readonly customerId: number,
     readonly scope: BookScope,
+    /** WEB: OpenAI's call id (the sideband joins it). PHONE: ''. */
     readonly callId: string,
     readonly model: string,
     readonly recordingPath: string,
     private readonly host: LiveRunHost,
     private readonly opening: string,
+    readonly voice: 'WEB' | 'PHONE' = 'WEB',
   ) {
     this.recording = new LiveRecording(id, recordingPath);
   }
@@ -94,18 +105,30 @@ export class LiveRun {
     return this.recording.hasData;
   }
 
-  /** Joins the call over the sideband. */
+  /**
+   * WEB: joins the call over the sideband. PHONE: opens the Realtime session itself and
+   * sends `session` (μ-law) first; the greeting waits for the phone to be answered.
+   */
   connect(
     key: string,
     connect?: (url: string, headers: Json) => WebSocket,
+    session?: Json,
   ): void {
-    const url = `wss://api.openai.com/v1/realtime?call_id=${encodeURIComponent(this.callId)}`;
+    const url =
+      this.voice === 'PHONE'
+        ? `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(this.model)}`
+        : `wss://api.openai.com/v1/realtime?call_id=${encodeURIComponent(this.callId)}`;
     const headers = { Authorization: `Bearer ${key}` };
     this.ws = connect ? connect(url, headers) : new WebSocket(url, { headers });
     // The greeting waits for the browser's audio to connect (`greet`), else it is lost.
     this.ws.on('open', () => {
+      if (session) this.send({ type: 'session.update', session });
+      for (const audio of this.early.splice(0))
+        this.send({ type: 'input_audio_buffer.append', audio });
       if (this.browserReady) this.greet();
-      else this.timers.push(setTimeout(() => this.greet(), 8_000));
+      // A phone rings up to 30 s: only its answer (`attachPhone`) greets.
+      else if (this.voice === 'WEB')
+        this.timers.push(setTimeout(() => this.greet(), 8_000));
     });
     this.ws.on('message', (raw) => {
       void this.onEvent(String(raw as Buffer)).catch((err: unknown) =>
@@ -130,6 +153,19 @@ export class LiveRun {
       ),
       setTimeout(() => this.host.ended(this, 'time limit'), max),
     );
+  }
+
+  // ---- the phone (PHONE) ---------------------------------------------------------------------
+
+  /** The customer answered: their voice goes to OpenAI, and the agent says hello. */
+  attachPhone(line: LivePhoneLine): void {
+    this.phone = line;
+    line.onAudio = (audio) => {
+      if (this.ws?.readyState === WebSocket.OPEN)
+        this.send({ type: 'input_audio_buffer.append', audio });
+      else if (this.early.length < 500) this.early.push(audio);
+    };
+    this.greet();
   }
 
   // ---- from the browser ------------------------------------------------------------------
@@ -191,11 +227,12 @@ export class LiveRun {
 
   // ---- the call ----------------------------------------------------------------------------
 
-  /** Ends the sideband (the browser closes its own peer connection). */
+  /** Ends the sideband (the browser closes its own peer connection) and the phone stream. */
   close(): void {
     this.ending = true;
     for (const t of this.timers) clearTimeout(t);
     this.timers = [];
+    this.phone?.close();
     try {
       this.ws?.close();
     } catch {
@@ -257,6 +294,15 @@ export class LiveRun {
       return;
     }
     switch (ev.type) {
+      case 'response.output_audio.delta':
+      case 'response.audio.delta':
+        // PHONE: the agent's voice goes down the call (WEB: WebRTC carries it).
+        if (typeof ev.delta === 'string') this.phone?.play(ev.delta);
+        return;
+      case 'input_audio_buffer.speech_started':
+        // Barge-in on the phone: stop what is playing (OpenAI cancels the answer itself).
+        this.phone?.clear();
+        return;
       case 'input_audio_buffer.committed':
         // The customer finished a turn: show the screen, then answer.
         this.addScreen();

@@ -8,6 +8,9 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
@@ -16,6 +19,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.LiveService = void 0;
 const common_1 = require("@nestjs/common");
 const config_1 = require("@nestjs/config");
+const jwt_1 = require("@nestjs/jwt");
 const child_process_1 = require("child_process");
 const crypto_1 = require("crypto");
 const fs_1 = require("fs");
@@ -29,8 +33,10 @@ const assistant_service_1 = require("../assistant/assistant.service");
 const change_feed_1 = require("../assistant/change-feed");
 const strong_ai_guide_1 = require("../assistant/strong-ai-guide");
 const books_1 = require("../bookkeeping/books");
+const comm_usage_service_1 = require("../comm-usage/comm-usage.service");
 const feature_requests_store_1 = require("../feature-requests/feature-requests.store");
 const request_filer_service_1 = require("../feature-requests/request-filer.service");
+const signalwire_client_1 = require("../messaging/signalwire.client");
 const prisma_service_1 = require("../prisma/prisma.service");
 const object_storage_service_1 = require("../storage/object-storage.service");
 const voice_calls_service_1 = require("../voice/voice-calls.service");
@@ -50,13 +56,18 @@ let LiveService = LiveService_1 = class LiveService {
     usageService;
     voice;
     filer;
+    signalwire;
+    jwt;
+    commUsage;
     logger = new common_1.Logger(LiveService_1.name);
     sockets = new Map();
     runs = new Map();
     finishing = new Map();
     recordings = new Map();
+    calls = new Map();
+    statusSub = null;
     pending = new Map();
-    constructor(prisma, config, assistant, openai, storage, usageService, voice, filer) {
+    constructor(prisma, config, assistant, openai, storage, usageService, voice, filer, signalwire, jwt, commUsage) {
         this.prisma = prisma;
         this.config = config;
         this.assistant = assistant;
@@ -65,8 +76,12 @@ let LiveService = LiveService_1 = class LiveService {
         this.usageService = usageService;
         this.voice = voice;
         this.filer = filer;
+        this.signalwire = signalwire;
+        this.jwt = jwt;
+        this.commUsage = commUsage;
     }
     async onModuleInit() {
+        this.statusSub = this.voice.otherCallStatus$.subscribe((s) => this.onCallStatus(s.callSid, s.status, s.durationSec));
         await this.prisma.liveSession
             .updateMany({
             where: { status: { in: ['ACTIVE', 'PROCESSING'] } },
@@ -79,6 +94,7 @@ let LiveService = LiveService_1 = class LiveService {
             .catch(() => undefined);
     }
     onModuleDestroy() {
+        this.statusSub?.unsubscribe();
         for (const run of this.runs.values())
             run.close();
         for (const rec of this.recordings.values())
@@ -123,8 +139,10 @@ let LiveService = LiveService_1 = class LiveService {
         const sessionId = Number(msg.sessionId);
         const rec = this.recordings.get(sessionId);
         if (rec && rec.customerId === s.customerId) {
-            if (msg.type === 'rec-start' && !rec.ending)
+            if (msg.type === 'rec-start' && !rec.ending) {
                 s.recordingFor = rec.id;
+                rec.recording.markStart();
+            }
             else if (msg.type === 'rec-end')
                 void rec.recording.end();
             else if (msg.type === 'stop')
@@ -161,6 +179,7 @@ let LiveService = LiveService_1 = class LiveService {
                 return;
             case 'rec-start':
                 s.recordingFor = run.id;
+                run.recording.markStart();
                 return;
             case 'rec-end':
                 void run.endRecording();
@@ -329,7 +348,10 @@ let LiveService = LiveService_1 = class LiveService {
         this.runs.delete(run.id);
         this.finishing.set(run.id, run);
         run.close();
-        void this.hangUp(run.callId);
+        if (run.voice === 'PHONE')
+            this.endCall(run.callSid, run.phone);
+        else
+            void this.hangUp(run.callId);
         this.broadcast(run.customerId, {
             type: 'ended',
             sessionId: run.id,
@@ -341,20 +363,16 @@ let LiveService = LiveService_1 = class LiveService {
             .finally(() => this.finishing.delete(run.id));
     }
     async start(customerId, input) {
-        const key = this.key;
-        if (!this.assistant.enabled || !key)
-            throw new common_1.ServiceUnavailableException('Live assistance is not available right now.');
-        if (await this.assistant.isOverLimit(customerId))
-            throw new common_1.HttpException('You reached today’s limit of AI help. Try again tomorrow.', common_1.HttpStatus.TOO_MANY_REQUESTS);
-        if (this.activeRecording(customerId))
-            throw new common_1.ConflictException('Stop your screen recording first, then start live assistance.');
+        if (input.voice === 'PHONE')
+            return this.startByPhone(customerId, input);
+        if (!input.sdp)
+            throw new common_1.BadRequestException('The browser sent no audio offer.');
+        const sdp = input.sdp;
+        const { key, scope } = await this.liveGuards(customerId, input.bookId);
         for (const run of [...this.runs.values()]) {
             if (run.customerId === customerId)
                 this.ended(run, 'a new session started');
         }
-        const scope = input.bookId
-            ? await (0, books_1.ownBook)(this.prisma, customerId, input.bookId)
-            : await (0, books_1.ensureDefaultBook)(this.prisma, customerId);
         const [customer, book, settings] = await Promise.all([
             this.prisma.customer.findUnique({
                 where: { id: customerId },
@@ -384,7 +402,7 @@ let LiveService = LiveService_1 = class LiveService {
             bookName: book?.name ?? null,
         });
         const form = new FormData();
-        form.set('sdp', input.sdp);
+        form.set('sdp', sdp);
         form.set('session', JSON.stringify((0, live_util_1.liveSessionConfig)({
             model,
             instructions,
@@ -431,6 +449,234 @@ let LiveService = LiveService_1 = class LiveService {
         this.logger.log(`session ${row.id} started for customer ${customerId} (${callId})`);
         return { sessionId: row.id, sdp: answer };
     }
+    async liveGuards(customerId, bookId) {
+        const key = this.key;
+        if (!this.assistant.enabled || !key)
+            throw new common_1.ServiceUnavailableException('Live assistance is not available right now.');
+        if (await this.assistant.isOverLimit(customerId))
+            throw new common_1.HttpException('You reached today’s limit of AI help. Try again tomorrow.', common_1.HttpStatus.TOO_MANY_REQUESTS);
+        if (this.activeRecording(customerId))
+            throw new common_1.ConflictException('Stop your screen recording first, then start live assistance.');
+        const scope = bookId
+            ? await (0, books_1.ownBook)(this.prisma, customerId, bookId)
+            : await (0, books_1.ensureDefaultBook)(this.prisma, customerId);
+        return { key, scope };
+    }
+    async startByPhone(customerId, input) {
+        const { key, scope } = await this.liveGuards(customerId, input.bookId);
+        const line = await this.phoneGuards(customerId);
+        for (const run of [...this.runs.values()]) {
+            if (run.customerId === customerId)
+                this.ended(run, 'a new session started');
+        }
+        const [customer, book, settings] = await Promise.all([
+            this.prisma.customer.findUnique({
+                where: { id: customerId },
+                select: { name: true },
+            }),
+            this.prisma.book.findUnique({
+                where: { id: scope.bookId },
+                select: { name: true },
+            }),
+            this.voice.settings(),
+        ]);
+        const model = this.config.get('OPENAI_REALTIME_MODEL')?.trim() ||
+            voice_util_1.DEFAULT_REALTIME_MODEL;
+        const row = await this.prisma.liveSession.create({
+            data: {
+                customerId,
+                bookId: scope.bookId,
+                companyId: scope.companyId,
+                voiceChannel: 'PHONE',
+                voiceProvider: 'SIGNALWIRE+OPENAI',
+                voiceModel: model,
+                phoneNumber: line.to,
+            },
+        });
+        const first = (customer?.name ?? '').trim().split(/\s+/)[0] || 'them';
+        const run = new live_run_1.LiveRun(row.id, customerId, scope, '', model, (0, path_1.join)((0, os_1.tmpdir)(), `cyg-live-${row.id}.webm`), this, `Greet ${first} by first name in one short sentence, say this is CYG Finance's live assistant calling, that you can see their screen now, and ask what they would like to show you.`, 'PHONE');
+        this.runs.set(row.id, run);
+        run.connect(key, undefined, (0, live_util_1.liveSessionConfig)({
+            model,
+            instructions: (0, live_util_1.liveInstructions)({
+                customerName: customer?.name ?? '',
+                language: (0, voice_util_1.languageName)(settings.language),
+                bookName: book?.name ?? null,
+                phone: true,
+            }),
+            voice: settings.voice,
+            tools: live_util_1.LIVE_TOOLS,
+            phone: true,
+        }));
+        try {
+            run.callSid = await this.dial(row.id, scope, line, (token) => (0, voice_util_1.connectStreamLaml)(this.voice.liveStreamUrl(), { token }));
+        }
+        catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.logger.warn(`session ${row.id}: call not placed — ${message}`);
+            this.runs.delete(row.id);
+            run.close();
+            await this.prisma.liveSession.update({
+                where: { id: row.id },
+                data: {
+                    status: 'FAILED',
+                    endedAt: new Date(),
+                    error: message.slice(0, 512),
+                },
+            });
+            throw new common_1.BadGatewayException('We could not call your phone. Try again.');
+        }
+        this.logger.log(`session ${row.id} started for customer ${customerId} by phone (${run.callSid})`);
+        return { sessionId: row.id, sdp: null };
+    }
+    async phoneGuards(customerId) {
+        const customer = await this.prisma.customer.findFirst({
+            where: { id: customerId, deletedAt: null },
+            select: { phoneE164: true },
+        });
+        if (!customer?.phoneE164)
+            throw new common_1.BadRequestException('Add your phone number first.');
+        if (!(await this.voice.canCall()))
+            throw new common_1.ServiceUnavailableException('Phone calls are not available right now. Use this computer instead.');
+        if (await this.voice.planRefusal(customerId))
+            throw new common_1.HttpException('Phone calls are not included in your plan right now. Use this computer instead.', common_1.HttpStatus.FORBIDDEN);
+        const from = await this.voice.fromNumber();
+        if (!from)
+            throw new common_1.ServiceUnavailableException('Phone calls are not available right now. Use this computer instead.');
+        return { to: customer.phoneE164, from };
+    }
+    async dial(sessionId, scope, line, laml) {
+        const token = this.jwt.sign({ typ: live_util_1.LIVE_PHONE_TOKEN_TYPE, sub: scope.customerId, sid: sessionId }, {
+            secret: this.config.getOrThrow('CUSTOMER_JWT_SECRET'),
+            expiresIn: 600,
+        });
+        const callSid = await this.signalwire.createCall({
+            to: line.to,
+            from: line.from,
+            laml: laml(token),
+            statusCallback: this.voice.statusUrl(),
+            record: false,
+            timeoutSec: live_util_1.LIVE_RING_SECONDS,
+        });
+        this.calls.set(callSid, sessionId);
+        await this.prisma.liveSession.update({
+            where: { id: sessionId },
+            data: { callSid },
+        });
+        this.commUsage?.callStarted({
+            customerId: scope.customerId,
+            bookId: scope.bookId,
+            companyId: scope.companyId,
+            callSid,
+            direction: 'OUT',
+            purpose: this.recordings.has(sessionId) ? 'LIVE_RECORD' : 'LIVE',
+            from: line.from,
+            to: line.to,
+        });
+        this.broadcast(scope.customerId, {
+            type: 'phone',
+            sessionId,
+            state: 'ringing',
+        });
+        return callSid;
+    }
+    endCall(callSid, line) {
+        line?.close();
+        if (!callSid)
+            return;
+        void this.signalwire.hangup(callSid);
+        if (line?.startedAt)
+            this.commUsage?.callEnded(callSid, {
+                durationSec: Math.round((Date.now() - line.startedAt) / 1000),
+                recorded: false,
+            });
+    }
+    verifyPhone(token) {
+        if (!token)
+            return null;
+        try {
+            const c = this.jwt.verify(token, {
+                secret: this.config.getOrThrow('CUSTOMER_JWT_SECRET'),
+            });
+            return c.typ === live_util_1.LIVE_PHONE_TOKEN_TYPE &&
+                typeof c.sub === 'number' &&
+                typeof c.sid === 'number'
+                ? c
+                : null;
+        }
+        catch {
+            return null;
+        }
+    }
+    phoneStarted(line, token) {
+        const claims = this.verifyPhone(token);
+        const run = claims ? this.runs.get(claims.sid) : undefined;
+        if (claims &&
+            run &&
+            run.customerId === claims.sub &&
+            run.voice === 'PHONE' &&
+            !run.phone) {
+            line.onStop = () => this.ended(run, 'they hung up');
+            run.attachPhone(line);
+            this.broadcast(run.customerId, {
+                type: 'phone',
+                sessionId: run.id,
+                state: 'answered',
+            });
+            return;
+        }
+        const rec = claims ? this.recordings.get(claims.sid) : undefined;
+        if (claims &&
+            rec &&
+            rec.customerId === claims.sub &&
+            rec.voice === 'PHONE' &&
+            !rec.phone &&
+            !rec.ending) {
+            rec.phone = line;
+            line.onStop = () => this.endRecording(rec, 'they hung up');
+            this.broadcast(rec.customerId, {
+                type: 'phone',
+                sessionId: rec.id,
+                state: 'answered',
+            });
+            return;
+        }
+        line.close();
+        if (line.callSid)
+            void this.signalwire.hangup(line.callSid);
+    }
+    onCallStatus(callSid, status, durationSec) {
+        if (status !== 'COMPLETED' && status !== 'NO_ANSWER' && status !== 'FAILED')
+            return;
+        const sessionId = this.calls.get(callSid);
+        if (sessionId === undefined)
+            return;
+        this.calls.delete(callSid);
+        if (durationSec !== null)
+            this.commUsage?.callEnded(callSid, { durationSec, recorded: false });
+        const run = this.runs.get(sessionId);
+        if (run) {
+            if (!run.phone)
+                this.broadcast(run.customerId, {
+                    type: 'phone',
+                    sessionId,
+                    state: 'no-answer',
+                });
+            this.ended(run, run.phone ? 'they hung up' : 'no-answer');
+            return;
+        }
+        const rec = this.recordings.get(sessionId);
+        if (!rec || rec.ending)
+            return;
+        if (rec.phone)
+            this.endRecording(rec, 'they hung up');
+        else
+            this.broadcast(rec.customerId, {
+                type: 'phone',
+                sessionId,
+                state: 'no-answer',
+            });
+    }
     stop(customerId, sessionId) {
         const rec = this.recordings.get(sessionId);
         if (rec && rec.customerId === customerId) {
@@ -466,9 +712,10 @@ let LiveService = LiveService_1 = class LiveService {
         await run.waitForRecording();
         let videoError = null;
         let video = null;
+        const audio = await this.callAudio(run.id, run.phone, run.recordingPath, run.recording.startedAt);
         if (run.hasRecording) {
             try {
-                video = await this.makeVideo(run.recordingPath, run.customerId, run.id);
+                video = await this.makeVideo(run.recordingPath, run.customerId, run.id, audio);
             }
             catch (err) {
                 videoError = err instanceof Error ? err.message : String(err);
@@ -479,6 +726,8 @@ let LiveService = LiveService_1 = class LiveService {
             videoError = 'No recording reached the server.';
         }
         await fs_1.promises.rm(run.recordingPath, { force: true }).catch(() => undefined);
+        if (audio)
+            await fs_1.promises.rm(audio.path, { force: true }).catch(() => undefined);
         try {
             const writeUp = await this.summarize(run);
             const items = writeUp?.requests.slice() ?? [];
@@ -512,10 +761,21 @@ let LiveService = LiveService_1 = class LiveService {
                 await fs_1.promises.rm(video.path, { force: true }).catch(() => undefined);
         }
     }
-    async makeVideo(recordingPath, customerId, sessionId) {
+    async callAudio(sessionId, line, recordingPath, recordingStartedAt) {
+        if (!line)
+            return null;
+        try {
+            return await line.writeWav(recordingPath.replace(/\.webm$/, '.wav'), recordingStartedAt);
+        }
+        catch (err) {
+            this.logger.warn(`session ${sessionId}: call audio not written — ${err instanceof Error ? err.message : String(err)}`);
+            return null;
+        }
+    }
+    async makeVideo(recordingPath, customerId, sessionId, audio = null) {
         const out = recordingPath.replace(/\.webm$/, '.mp4');
         try {
-            await runFfmpeg((0, live_util_1.ffmpegArgs)(recordingPath, out));
+            await runFfmpeg((0, live_util_1.ffmpegArgs)(recordingPath, out, audio));
             const { size } = await fs_1.promises.stat(out);
             if (!size)
                 throw new Error('ffmpeg wrote an empty video');
@@ -663,11 +923,13 @@ let LiveService = LiveService_1 = class LiveService {
         for (const run of this.runs.values())
             if (run.customerId === customerId)
                 throw new common_1.ConflictException('Stop live assistance first, then record your screen.');
+        if (!(await (0, feature_requests_store_1.mayAddRequest)(this.prisma, customerId)))
+            throw new common_1.HttpException(`You can send up to ${feature_requests_store_1.TYPED_PER_DAY} requests a day. Please try again tomorrow.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
+        const voice = input.voice === 'PHONE' ? 'PHONE' : 'WEB';
+        const line = voice === 'PHONE' ? await this.phoneGuards(customerId) : null;
         const old = this.activeRecording(customerId);
         if (old)
             this.endRecording(old, 'a new recording started');
-        if (!(await (0, feature_requests_store_1.mayAddRequest)(this.prisma, customerId)))
-            throw new common_1.HttpException(`You can send up to ${feature_requests_store_1.TYPED_PER_DAY} requests a day. Please try again tomorrow.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
         const scope = input.bookId
             ? await (0, books_1.ownBook)(this.prisma, customerId, input.bookId)
             : await (0, books_1.ensureDefaultBook)(this.prisma, customerId);
@@ -677,8 +939,9 @@ let LiveService = LiveService_1 = class LiveService {
                 bookId: scope.bookId,
                 companyId: scope.companyId,
                 mode: 'RECORD',
-                voiceChannel: 'WEB',
-                voiceProvider: 'NONE',
+                voiceChannel: voice,
+                voiceProvider: voice === 'PHONE' ? 'SIGNALWIRE' : 'NONE',
+                phoneNumber: line?.to ?? null,
             },
         });
         const rec = {
@@ -692,9 +955,32 @@ let LiveService = LiveService_1 = class LiveService {
             recording: new live_recording_1.LiveRecording(row.id, (0, path_1.join)((0, os_1.tmpdir)(), `cyg-live-${row.id}.webm`)),
             timer: setTimeout(() => this.endRecording(rec, `the ${live_util_1.LIVE_MAX_MINUTES}-minute limit`), live_util_1.LIVE_MAX_MINUTES * 60_000),
             ending: false,
+            voice,
+            callSid: null,
+            phone: null,
         };
         this.recordings.set(row.id, rec);
-        this.logger.log(`recording ${row.id} started for customer ${customerId}`);
+        if (line) {
+            try {
+                rec.callSid = await this.dial(row.id, scope, line, (token) => (0, live_util_1.recordingCallLaml)(this.voice.liveStreamUrl(), token, input.lang));
+            }
+            catch (err) {
+                const message = err instanceof Error ? err.message : String(err);
+                this.logger.warn(`recording ${row.id}: call not placed — ${message}`);
+                clearTimeout(rec.timer);
+                this.recordings.delete(row.id);
+                await this.prisma.liveSession.update({
+                    where: { id: row.id },
+                    data: {
+                        status: 'FAILED',
+                        endedAt: new Date(),
+                        error: message.slice(0, 512),
+                    },
+                });
+                throw new common_1.BadGatewayException('We could not call your phone. Try again.');
+            }
+        }
+        this.logger.log(`recording ${row.id} started for customer ${customerId}${line ? ` by phone (${rec.callSid})` : ''}`);
         return { sessionId: row.id, maxMinutes: live_util_1.LIVE_MAX_MINUTES };
     }
     endRecording(rec, reason) {
@@ -702,6 +988,8 @@ let LiveService = LiveService_1 = class LiveService {
             return;
         rec.ending = true;
         clearTimeout(rec.timer);
+        if (rec.voice === 'PHONE')
+            this.endCall(rec.callSid, rec.phone);
         this.broadcast(rec.customerId, {
             type: 'ended',
             sessionId: rec.id,
@@ -724,21 +1012,30 @@ let LiveService = LiveService_1 = class LiveService {
         let video = null;
         let error = null;
         let lines = [];
+        const audio = await this.callAudio(rec.id, rec.phone, path, rec.recording.startedAt);
         try {
             if (rec.recording.hasData) {
                 try {
-                    video = await this.makeVideo(path, rec.customerId, rec.id);
+                    video = await this.makeVideo(path, rec.customerId, rec.id, audio);
                 }
                 catch (err) {
                     error = err instanceof Error ? err.message : String(err);
                     this.logger.warn(`recording ${rec.id}: no video — ${error}`);
                 }
-                lines = await this.transcribeRecording(rec, path);
+                lines = !audio
+                    ? rec.voice === 'PHONE'
+                        ? []
+                        : await this.transcribeRecording(rec, path)
+                    : video
+                        ? await this.transcribeRecording(rec, video.path)
+                        : await this.transcribeRecording(rec, audio.path, audio.offsetSec);
             }
             else {
                 error = 'No recording reached the server.';
             }
             await fs_1.promises.rm(path, { force: true }).catch(() => undefined);
+            if (audio)
+                await fs_1.promises.rm(audio.path, { force: true }).catch(() => undefined);
             const writeUp = await this.recordingWriteUp(rec, lines);
             let items = writeUp?.requests ?? [];
             if (!items.length)
@@ -780,8 +1077,14 @@ let LiveService = LiveService_1 = class LiveService {
                 await fs_1.promises.rm(video.path, { force: true }).catch(() => undefined);
         }
     }
-    async transcribeRecording(rec, path) {
-        const out = path.replace(/\.webm$/, '.m4a');
+    async transcribeRecording(rec, path, shiftSec = 0) {
+        const out = path.replace(/\.\w+$/, '-voice.m4a');
+        const shift = (lines) => shiftSec
+            ? lines.map((l) => ({
+                ...l,
+                t: Math.max(0, Math.round(l.t + shiftSec)),
+            }))
+            : lines;
         try {
             await runFfmpeg((0, live_util_1.audioArgs)(path, out));
             const { size } = await fs_1.promises.stat(out);
@@ -798,7 +1101,7 @@ let LiveService = LiveService_1 = class LiveService {
                     const timed = await this.openai.transcribeTimed(audio, 'recording.m4a', 'audio/mp4');
                     const lines = (0, session_requests_util_1.timedLines)(timed.segments);
                     if (lines.length)
-                        return lines;
+                        return shift(lines);
                     if (timed.text)
                         return [{ t: 0, who: 'USER', text: timed.text }];
                 }
@@ -856,6 +1159,7 @@ let LiveService = LiveService_1 = class LiveService {
 exports.LiveService = LiveService;
 exports.LiveService = LiveService = LiveService_1 = __decorate([
     (0, common_1.Injectable)(),
+    __param(10, (0, common_1.Optional)()),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         config_1.ConfigService,
         assistant_service_1.AssistantService,
@@ -863,7 +1167,10 @@ exports.LiveService = LiveService = LiveService_1 = __decorate([
         object_storage_service_1.ObjectStorageService,
         ai_usage_service_1.AiUsageService,
         voice_calls_service_1.VoiceCallsService,
-        request_filer_service_1.RequestFilerService])
+        request_filer_service_1.RequestFilerService,
+        signalwire_client_1.SignalWireClient,
+        jwt_1.JwtService,
+        comm_usage_service_1.CommUsageService])
 ], LiveService);
 function runFfmpeg(args) {
     const bin = ffmpeg_static_1.default;

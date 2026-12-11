@@ -1,5 +1,8 @@
 import type { ToolDefinition } from '../ai/openai.client';
-import { REALTIME_TRANSCRIBE_MODEL } from '../voice/voice.util';
+import {
+  connectStreamLaml,
+  REALTIME_TRANSCRIBE_MODEL,
+} from '../voice/voice.util';
 
 /**
  * 2026-12-08 — live assistance: the customer shares the cygfinance.com tab with the AI agent
@@ -8,6 +11,16 @@ import { REALTIME_TRANSCRIBE_MODEL } from '../voice/voice.util';
 
 /** The browser's own websocket to this server (opened when the dashboard loads). */
 export const LIVE_WS_PATH = '/api/live/ws';
+/** 2026-12-11: SignalWire's media stream of a live / recording call by phone. */
+export const LIVE_PHONE_PATH = '/api/live/phone';
+/** The claim on a live phone call's stream token. */
+export const LIVE_PHONE_TOKEN_TYPE = 'live-phone';
+/** How long the customer's phone rings before the call is given up. */
+export const LIVE_RING_SECONDS = 30;
+
+/** How the customer talks: the browser's mic (default) or a phone call we place. */
+export const LIVE_VOICES = ['WEB', 'PHONE'] as const;
+export type LiveVoice = (typeof LIVE_VOICES)[number];
 
 /** A session ends itself after this long (the agent warns 2 minutes before). */
 export const LIVE_MAX_MINUTES = 30;
@@ -354,10 +367,15 @@ export function liveInstructions(input: {
   customerName: string;
   language: string;
   bookName: string | null;
+  /** 2026-12-11: the voice is a phone call we placed, not the browser. */
+  phone?: boolean;
 }): string {
   const first = input.customerName.trim().split(/\s+/)[0] || 'the customer';
   return [
     `You are CYG Finance's live assistant on cygfinance.com, talking by VOICE with ${first}, a customer, while they share their browser tab with you. You hear them, you see their screen (pictures of the tab) and where their mouse is, and you can show them things by moving your own pointer on their page.`,
+    input.phone
+      ? 'You are talking ON A PHONE CALL: CYG Finance called them so they can talk on the phone while their screen stays shared in the browser.'
+      : '',
     `Speak ${input.language} unless they speak another language in whole sentences — then use theirs. Keep answers short and spoken: one or two sentences, then let them talk.`,
     input.bookName ? `They are working in the book "${input.bookName}".` : '',
     'WHY THEY ARE HERE: to show you a problem, ask whether something exists or how to do it, ask what to do next, or explain a new feature they want. Your job:',
@@ -564,7 +582,10 @@ export function liveSessionConfig(input: {
   instructions: string;
   voice: string;
   tools: readonly ToolDefinition[];
+  /** 2026-12-11: a phone call (μ-law both ways through SignalWire), not WebRTC. */
+  phone?: boolean;
 }) {
+  const format = input.phone ? { format: { type: 'audio/pcmu' } } : {};
   return {
     type: 'realtime',
     model: input.model,
@@ -572,6 +593,7 @@ export function liveSessionConfig(input: {
     output_modalities: ['audio'],
     audio: {
       input: {
+        ...format,
         transcription: { model: REALTIME_TRANSCRIBE_MODEL },
         noise_reduction: { type: 'near_field' },
         turn_detection: {
@@ -581,7 +603,7 @@ export function liveSessionConfig(input: {
           interrupt_response: true,
         },
       },
-      output: { voice: input.voice },
+      output: { ...format, voice: input.voice },
     },
     tools: input.tools.map((t) => ({
       type: 'function',
@@ -599,8 +621,37 @@ export function callIdFromLocation(location: string | null): string | null {
   return id && /^[\w-]{4,64}$/.test(id) ? id : null;
 }
 
-/** ffmpeg arguments: the browser's webm (VP8/VP9 + Opus) → an mp4 every browser plays. */
-export function ffmpegArgs(input: string, output: string): string[] {
+/** 2026-12-11: a phone call's audio (a stereo μ-law WAV) and where it starts in the video. */
+export interface CallAudio {
+  path: string;
+  /** Seconds from the recording's start to the call's first sample (may be negative). */
+  offsetSec: number;
+}
+
+/**
+ * ffmpeg arguments: the browser's webm (VP8/VP9 + Opus) → an mp4 every browser plays. With
+ * `audio` (a call by phone, 2026-12-11) the voice comes from the call's WAV instead — both
+ * sides summed to mono, shifted to where the call started in the video.
+ */
+export function ffmpegArgs(
+  input: string,
+  output: string,
+  audio?: CallAudio | null,
+): string[] {
+  const call = audio
+    ? [
+        '-itsoffset',
+        audio.offsetSec.toFixed(3),
+        '-i',
+        audio.path,
+        '-map',
+        '0:v:0',
+        '-map',
+        '1:a:0',
+        '-af',
+        'pan=mono|c0=c0+c1',
+      ]
+    : [];
   return [
     '-hide_banner',
     '-loglevel',
@@ -610,6 +661,7 @@ export function ffmpegArgs(input: string, output: string): string[] {
     '+genpts',
     '-i',
     input,
+    ...call,
     '-vf',
     "scale='trunc(min(1600,iw)/2)*2':-2,fps=15",
     '-c:v',
@@ -667,3 +719,35 @@ export const TRANSCRIBE_MAX_BYTES = 24 * 1024 * 1024;
 export function recordingRequestText(details: string, max: number): string {
   return (details.trim() || 'Screen recording').slice(0, max);
 }
+
+/** What the phone says when a screen recording's call is answered (the customer's language). */
+const RECORDING_SAY: Record<string, { text: string; language: string }> = {
+  en: {
+    text: 'Recording started. Talk whenever you are ready. Hang up, or press Stop on your screen, when you are done.',
+    language: 'en-US',
+  },
+  fr: {
+    text: "L'enregistrement a commencé. Parlez quand vous êtes prêt. Raccrochez, ou appuyez sur Arrêter à l'écran, quand vous avez terminé.",
+    language: 'fr-CA',
+  },
+};
+
+/**
+ * 2026-12-11: the LaML of a screen recording's call — says "Recording started", then streams
+ * the customer's voice to `url` (the token rides in a `<Parameter>`, never in the URL).
+ */
+export function recordingCallLaml(
+  url: string,
+  token: string,
+  lang: string | null | undefined,
+): string {
+  const say = RECORDING_SAY[lang ?? ''] ?? RECORDING_SAY.en;
+  const stream = connectStreamLaml(url, { token });
+  return stream.replace(
+    '<Response>',
+    `<Response><Say language="${say.language}">${xmlText(say.text)}</Say>`,
+  );
+}
+
+const xmlText = (t: string) =>
+  t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

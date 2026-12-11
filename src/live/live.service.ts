@@ -1,5 +1,6 @@
 import {
   BadGatewayException,
+  BadRequestException,
   ConflictException,
   HttpException,
   HttpStatus,
@@ -7,15 +8,18 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import { spawn } from 'child_process';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import ffmpegPath from 'ffmpeg-static';
+import type { Subscription } from 'rxjs';
 import type WebSocket from 'ws';
 import { OpenAiClient } from '../ai/openai.client';
 import { withAiUsage } from '../ai/ai-usage.context';
@@ -25,6 +29,7 @@ import { changeFeed } from '../assistant/change-feed';
 import { STRONG_APP_GUIDE } from '../assistant/strong-ai-guide';
 import { ensureDefaultBook, ownBook } from '../bookkeeping/books';
 import type { BookScope } from '../bookkeeping/scope';
+import { CommUsageService } from '../comm-usage/comm-usage.service';
 import {
   cleanSummary,
   cleanType,
@@ -34,14 +39,21 @@ import {
   type FeatureType,
 } from '../feature-requests/feature-requests.store';
 import { RequestFilerService } from '../feature-requests/request-filer.service';
+import { SignalWireClient } from '../messaging/signalwire.client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ObjectStorageService } from '../storage/object-storage.service';
 import { VoiceCallsService } from '../voice/voice-calls.service';
-import { DEFAULT_REALTIME_MODEL, languageName } from '../voice/voice.util';
+import {
+  connectStreamLaml,
+  DEFAULT_REALTIME_MODEL,
+  languageName,
+} from '../voice/voice.util';
+import { LivePhoneLine } from './live-phone';
 import { LiveRecording } from './live-recording';
 import { LiveRun, type LiveRunHost } from './live-run';
 import {
   audioArgs,
+  type CallAudio,
   callIdFromLocation,
   clock,
   ffmpegArgs,
@@ -50,9 +62,13 @@ import {
   liveInstructions,
   liveSessionConfig,
   LIVE_MAX_MINUTES,
+  LIVE_PHONE_TOKEN_TYPE,
+  LIVE_RING_SECONDS,
   liveVideoKey,
+  type LiveVoice,
   nextSteps,
   type BookFacts,
+  recordingCallLaml,
   recordingRequestText,
   TRANSCRIBE_MAX_BYTES,
   transcriptForSummary,
@@ -111,6 +127,17 @@ interface RecordSession {
   recording: LiveRecording;
   timer: NodeJS.Timeout;
   ending: boolean;
+  /** 2026-12-11: PHONE = the voice comes from a call we placed (its sid, its stream). */
+  voice: LiveVoice;
+  callSid: string | null;
+  phone: LivePhoneLine | null;
+}
+
+/** The claims of a live phone call's stream token. */
+interface LivePhoneClaims {
+  typ: string;
+  sub: number;
+  sid: number;
 }
 
 /**
@@ -128,6 +155,9 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
   private readonly finishing = new Map<number, LiveRun>();
   /** Screen recordings (no AI), from the start until their video is saved. */
   private readonly recordings = new Map<number, RecordSession>();
+  /** 2026-12-11: the calls placed for sessions (call sid → session id), until they end. */
+  private readonly calls = new Map<string, number>();
+  private statusSub: Subscription | null = null;
   private readonly pending = new Map<
     string,
     {
@@ -147,10 +177,17 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
     private readonly voice: VoiceCallsService,
     /** step8: files each request of a session (or joins the same open one). */
     private readonly filer: RequestFilerService,
+    /** 2026-12-11: the phone call beside the shared screen. */
+    private readonly signalwire: SignalWireClient,
+    private readonly jwt: JwtService,
+    @Optional() private readonly commUsage?: CommUsageService,
   ) {}
 
   /** A session cut off by a restart can never be finished: its call and recording are gone. */
   async onModuleInit(): Promise<void> {
+    this.statusSub = this.voice.otherCallStatus$.subscribe((s) =>
+      this.onCallStatus(s.callSid, s.status, s.durationSec),
+    );
     await this.prisma.liveSession
       .updateMany({
         where: { status: { in: ['ACTIVE', 'PROCESSING'] } },
@@ -164,6 +201,7 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
+    this.statusSub?.unsubscribe();
     for (const run of this.runs.values()) run.close();
     for (const rec of this.recordings.values()) clearTimeout(rec.timer);
   }
@@ -216,8 +254,10 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
     const sessionId = Number(msg.sessionId);
     const rec = this.recordings.get(sessionId);
     if (rec && rec.customerId === s.customerId) {
-      if (msg.type === 'rec-start' && !rec.ending) s.recordingFor = rec.id;
-      else if (msg.type === 'rec-end') void rec.recording.end();
+      if (msg.type === 'rec-start' && !rec.ending) {
+        s.recordingFor = rec.id;
+        rec.recording.markStart();
+      } else if (msg.type === 'rec-end') void rec.recording.end();
       else if (msg.type === 'stop') this.endRecording(rec, 'they stopped it');
       return;
     }
@@ -249,6 +289,7 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
         return;
       case 'rec-start':
         s.recordingFor = run.id;
+        run.recording.markStart();
         return;
       case 'rec-end':
         void run.endRecording();
@@ -445,7 +486,8 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
     this.runs.delete(run.id);
     this.finishing.set(run.id, run);
     run.close();
-    void this.hangUp(run.callId);
+    if (run.voice === 'PHONE') this.endCall(run.callSid, run.phone);
+    else void this.hangUp(run.callId);
     this.broadcast(run.customerId, {
       type: 'ended',
       sessionId: run.id,
@@ -465,31 +507,19 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
 
   async start(
     customerId: number,
-    input: { sdp: string; bookId?: number },
-  ): Promise<{ sessionId: number; sdp: string }> {
-    const key = this.key;
-    if (!this.assistant.enabled || !key)
-      throw new ServiceUnavailableException(
-        'Live assistance is not available right now.',
-      );
-    if (await this.assistant.isOverLimit(customerId))
-      throw new HttpException(
-        'You reached today’s limit of AI help. Try again tomorrow.',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    if (this.activeRecording(customerId))
-      throw new ConflictException(
-        'Stop your screen recording first, then start live assistance.',
-      );
+    input: { sdp?: string; bookId?: number; voice?: LiveVoice },
+  ): Promise<{ sessionId: number; sdp: string | null }> {
+    if (input.voice === 'PHONE') return this.startByPhone(customerId, input);
+    if (!input.sdp)
+      throw new BadRequestException('The browser sent no audio offer.');
+    const sdp = input.sdp;
+    const { key, scope } = await this.liveGuards(customerId, input.bookId);
     // One session per customer: a new one (a reload, a second tab) ends the old.
     for (const run of [...this.runs.values()]) {
       if (run.customerId === customerId)
         this.ended(run, 'a new session started');
     }
 
-    const scope: BookScope = input.bookId
-      ? await ownBook(this.prisma, customerId, input.bookId)
-      : await ensureDefaultBook(this.prisma, customerId);
     const [customer, book, settings] = await Promise.all([
       this.prisma.customer.findUnique({
         where: { id: customerId },
@@ -521,7 +551,7 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
       bookName: book?.name ?? null,
     });
     const form = new FormData();
-    form.set('sdp', input.sdp);
+    form.set('sdp', sdp);
     form.set(
       'session',
       JSON.stringify(
@@ -586,6 +616,310 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
     return { sessionId: row.id, sdp: answer };
   }
 
+  /** The guards of a live session (both voices), and the book it is on. */
+  private async liveGuards(
+    customerId: number,
+    bookId: number | undefined,
+  ): Promise<{ key: string; scope: BookScope }> {
+    const key = this.key;
+    if (!this.assistant.enabled || !key)
+      throw new ServiceUnavailableException(
+        'Live assistance is not available right now.',
+      );
+    if (await this.assistant.isOverLimit(customerId))
+      throw new HttpException(
+        'You reached today’s limit of AI help. Try again tomorrow.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    if (this.activeRecording(customerId))
+      throw new ConflictException(
+        'Stop your screen recording first, then start live assistance.',
+      );
+    const scope: BookScope = bookId
+      ? await ownBook(this.prisma, customerId, bookId)
+      : await ensureDefaultBook(this.prisma, customerId);
+    return { key, scope };
+  }
+
+  /**
+   * 2026-12-11: live assistance with the voice on the PHONE — the browser shares the tab (no
+   * mic, no WebRTC); the run opens its own Realtime session and we call the customer. The
+   * agent greets them when they answer (`phoneStarted`).
+   */
+  private async startByPhone(
+    customerId: number,
+    input: { bookId?: number },
+  ): Promise<{ sessionId: number; sdp: null }> {
+    const { key, scope } = await this.liveGuards(customerId, input.bookId);
+    const line = await this.phoneGuards(customerId);
+    for (const run of [...this.runs.values()]) {
+      if (run.customerId === customerId)
+        this.ended(run, 'a new session started');
+    }
+    const [customer, book, settings] = await Promise.all([
+      this.prisma.customer.findUnique({
+        where: { id: customerId },
+        select: { name: true },
+      }),
+      this.prisma.book.findUnique({
+        where: { id: scope.bookId },
+        select: { name: true },
+      }),
+      this.voice.settings(),
+    ]);
+    const model =
+      this.config.get<string>('OPENAI_REALTIME_MODEL')?.trim() ||
+      DEFAULT_REALTIME_MODEL;
+    const row = await this.prisma.liveSession.create({
+      data: {
+        customerId,
+        bookId: scope.bookId,
+        companyId: scope.companyId,
+        voiceChannel: 'PHONE',
+        voiceProvider: 'SIGNALWIRE+OPENAI',
+        voiceModel: model,
+        phoneNumber: line.to,
+      },
+    });
+    const first = (customer?.name ?? '').trim().split(/\s+/)[0] || 'them';
+    const run = new LiveRun(
+      row.id,
+      customerId,
+      scope,
+      '',
+      model,
+      join(tmpdir(), `cyg-live-${row.id}.webm`),
+      this,
+      `Greet ${first} by first name in one short sentence, say this is CYG Finance's live assistant calling, that you can see their screen now, and ask what they would like to show you.`,
+      'PHONE',
+    );
+    this.runs.set(row.id, run);
+    run.connect(
+      key,
+      undefined,
+      liveSessionConfig({
+        model,
+        instructions: liveInstructions({
+          customerName: customer?.name ?? '',
+          language: languageName(settings.language),
+          bookName: book?.name ?? null,
+          phone: true,
+        }),
+        voice: settings.voice,
+        tools: LIVE_TOOLS,
+        phone: true,
+      }),
+    );
+    try {
+      run.callSid = await this.dial(row.id, scope, line, (token) =>
+        connectStreamLaml(this.voice.liveStreamUrl(), { token }),
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`session ${row.id}: call not placed — ${message}`);
+      this.runs.delete(row.id);
+      run.close();
+      await this.prisma.liveSession.update({
+        where: { id: row.id },
+        data: {
+          status: 'FAILED',
+          endedAt: new Date(),
+          error: message.slice(0, 512),
+        },
+      });
+      throw new BadGatewayException('We could not call your phone. Try again.');
+    }
+    this.logger.log(
+      `session ${row.id} started for customer ${customerId} by phone (${run.callSid})`,
+    );
+    return { sessionId: row.id, sdp: null };
+  }
+
+  /** Can we call this customer now? Their number and ours, else why not (for them to read). */
+  private async phoneGuards(
+    customerId: number,
+  ): Promise<{ to: string; from: string }> {
+    const customer = await this.prisma.customer.findFirst({
+      where: { id: customerId, deletedAt: null },
+      select: { phoneE164: true },
+    });
+    if (!customer?.phoneE164)
+      throw new BadRequestException('Add your phone number first.');
+    if (!(await this.voice.canCall()))
+      throw new ServiceUnavailableException(
+        'Phone calls are not available right now. Use this computer instead.',
+      );
+    if (await this.voice.planRefusal(customerId))
+      throw new HttpException(
+        'Phone calls are not included in your plan right now. Use this computer instead.',
+        HttpStatus.FORBIDDEN,
+      );
+    const from = await this.voice.fromNumber();
+    if (!from)
+      throw new ServiceUnavailableException(
+        'Phone calls are not available right now. Use this computer instead.',
+      );
+    return { to: customer.phoneE164, from };
+  }
+
+  /** Places a session's call (its stream token in the LaML) and keeps its cost row. */
+  private async dial(
+    sessionId: number,
+    scope: BookScope,
+    line: { to: string; from: string },
+    laml: (token: string) => string,
+  ): Promise<string> {
+    const token = this.jwt.sign(
+      { typ: LIVE_PHONE_TOKEN_TYPE, sub: scope.customerId, sid: sessionId },
+      {
+        secret: this.config.getOrThrow<string>('CUSTOMER_JWT_SECRET'),
+        // Long enough to ring, be answered and (a recording) say its line.
+        expiresIn: 600,
+      },
+    );
+    const callSid = await this.signalwire.createCall({
+      to: line.to,
+      from: line.from,
+      laml: laml(token),
+      statusCallback: this.voice.statusUrl(),
+      // We record the call ourselves (`LivePhoneLine`), into the session's video.
+      record: false,
+      timeoutSec: LIVE_RING_SECONDS,
+    });
+    this.calls.set(callSid, sessionId);
+    await this.prisma.liveSession.update({
+      where: { id: sessionId },
+      data: { callSid },
+    });
+    this.commUsage?.callStarted({
+      customerId: scope.customerId,
+      bookId: scope.bookId,
+      companyId: scope.companyId,
+      callSid,
+      direction: 'OUT',
+      purpose: this.recordings.has(sessionId) ? 'LIVE_RECORD' : 'LIVE',
+      from: line.from,
+      to: line.to,
+    });
+    this.broadcast(scope.customerId, {
+      type: 'phone',
+      sessionId,
+      state: 'ringing',
+    });
+    return callSid;
+  }
+
+  /** Hangs a session's call up (it may already be over) and counts its length. */
+  private endCall(callSid: string | null, line: LivePhoneLine | null): void {
+    line?.close();
+    if (!callSid) return;
+    void this.signalwire.hangup(callSid);
+    if (line?.startedAt)
+      this.commUsage?.callEnded(callSid, {
+        durationSec: Math.round((Date.now() - line.startedAt) / 1000),
+        recorded: false,
+      });
+  }
+
+  private verifyPhone(token: string | null): LivePhoneClaims | null {
+    if (!token) return null;
+    try {
+      const c = this.jwt.verify<LivePhoneClaims>(token, {
+        secret: this.config.getOrThrow<string>('CUSTOMER_JWT_SECRET'),
+      });
+      return c.typ === LIVE_PHONE_TOKEN_TYPE &&
+        typeof c.sub === 'number' &&
+        typeof c.sid === 'number'
+        ? c
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * SignalWire's stream of a session's call started (they answered): live assistance relays
+   * it to the agent, a recording only keeps it. Anything else is hung up.
+   */
+  phoneStarted(line: LivePhoneLine, token: string | null): void {
+    const claims = this.verifyPhone(token);
+    const run = claims ? this.runs.get(claims.sid) : undefined;
+    if (
+      claims &&
+      run &&
+      run.customerId === claims.sub &&
+      run.voice === 'PHONE' &&
+      !run.phone
+    ) {
+      line.onStop = () => this.ended(run, 'they hung up');
+      run.attachPhone(line);
+      this.broadcast(run.customerId, {
+        type: 'phone',
+        sessionId: run.id,
+        state: 'answered',
+      });
+      return;
+    }
+    const rec = claims ? this.recordings.get(claims.sid) : undefined;
+    if (
+      claims &&
+      rec &&
+      rec.customerId === claims.sub &&
+      rec.voice === 'PHONE' &&
+      !rec.phone &&
+      !rec.ending
+    ) {
+      rec.phone = line;
+      line.onStop = () => this.endRecording(rec, 'they hung up');
+      this.broadcast(rec.customerId, {
+        type: 'phone',
+        sessionId: rec.id,
+        state: 'answered',
+      });
+      return;
+    }
+    line.close();
+    if (line.callSid) void this.signalwire.hangup(line.callSid);
+  }
+
+  /**
+   * SignalWire's report of a session's call. Not answered: live assistance ends (there is no
+   * voice); a recording goes on without one. Its length is counted either way.
+   */
+  private onCallStatus(
+    callSid: string,
+    status: string,
+    durationSec: number | null,
+  ): void {
+    if (status !== 'COMPLETED' && status !== 'NO_ANSWER' && status !== 'FAILED')
+      return;
+    const sessionId = this.calls.get(callSid);
+    if (sessionId === undefined) return;
+    this.calls.delete(callSid);
+    if (durationSec !== null)
+      this.commUsage?.callEnded(callSid, { durationSec, recorded: false });
+    const run = this.runs.get(sessionId);
+    if (run) {
+      if (!run.phone)
+        this.broadcast(run.customerId, {
+          type: 'phone',
+          sessionId,
+          state: 'no-answer',
+        });
+      this.ended(run, run.phone ? 'they hung up' : 'no-answer');
+      return;
+    }
+    const rec = this.recordings.get(sessionId);
+    if (!rec || rec.ending) return;
+    if (rec.phone) this.endRecording(rec, 'they hung up');
+    else
+      this.broadcast(rec.customerId, {
+        type: 'phone',
+        sessionId,
+        state: 'no-answer',
+      });
+  }
+
   stop(customerId: number, sessionId: number): void {
     const rec = this.recordings.get(sessionId);
     if (rec && rec.customerId === customerId) {
@@ -629,9 +963,20 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
 
     let videoError: string | null = null;
     let video: SessionVideo | null = null;
+    const audio = await this.callAudio(
+      run.id,
+      run.phone,
+      run.recordingPath,
+      run.recording.startedAt,
+    );
     if (run.hasRecording) {
       try {
-        video = await this.makeVideo(run.recordingPath, run.customerId, run.id);
+        video = await this.makeVideo(
+          run.recordingPath,
+          run.customerId,
+          run.id,
+          audio,
+        );
       } catch (err) {
         videoError = err instanceof Error ? err.message : String(err);
         this.logger.warn(`session ${run.id}: no video — ${videoError}`);
@@ -640,6 +985,7 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
       videoError = 'No recording reached the server.';
     }
     await fs.rm(run.recordingPath, { force: true }).catch(() => undefined);
+    if (audio) await fs.rm(audio.path, { force: true }).catch(() => undefined);
 
     try {
       const writeUp = await this.summarize(run);
@@ -682,15 +1028,40 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** The session's mp4, in R2 AND kept on disk (`path`) to cut the pieces from — the caller removes it. */
+  /** 2026-12-11: a session's phone call written as a WAV beside its recording (null = none). */
+  private async callAudio(
+    sessionId: number,
+    line: LivePhoneLine | null,
+    recordingPath: string,
+    recordingStartedAt: number | null,
+  ): Promise<CallAudio | null> {
+    if (!line) return null;
+    try {
+      return await line.writeWav(
+        recordingPath.replace(/\.webm$/, '.wav'),
+        recordingStartedAt,
+      );
+    } catch (err) {
+      this.logger.warn(
+        `session ${sessionId}: call audio not written — ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * The session's mp4, in R2 AND kept on disk (`path`) to cut the pieces from — the caller
+   * removes it. `audio` = the phone call's voices (2026-12-11), in place of the webm's.
+   */
   private async makeVideo(
     recordingPath: string,
     customerId: number,
     sessionId: number,
+    audio: CallAudio | null = null,
   ): Promise<SessionVideo> {
     const out = recordingPath.replace(/\.webm$/, '.mp4');
     try {
-      await runFfmpeg(ffmpegArgs(recordingPath, out));
+      await runFfmpeg(ffmpegArgs(recordingPath, out, audio));
       const { size } = await fs.stat(out);
       if (!size) throw new Error('ffmpeg wrote an empty video');
       const key = liveVideoKey(customerId, sessionId);
@@ -878,6 +1249,10 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
       summary?: string;
       details?: string;
       bookId?: number;
+      /** 2026-12-11: PHONE = call them; the phone says "Recording started" and listens. */
+      voice?: LiveVoice;
+      /** The language the phone speaks (the site's: en / fr). */
+      lang?: string;
     },
   ): Promise<{ sessionId: number; maxMinutes: number }> {
     for (const run of this.runs.values())
@@ -885,13 +1260,15 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
         throw new ConflictException(
           'Stop live assistance first, then record your screen.',
         );
-    const old = this.activeRecording(customerId);
-    if (old) this.endRecording(old, 'a new recording started');
     if (!(await mayAddRequest(this.prisma, customerId)))
       throw new HttpException(
         `You can send up to ${TYPED_PER_DAY} requests a day. Please try again tomorrow.`,
         HttpStatus.TOO_MANY_REQUESTS,
       );
+    const voice: LiveVoice = input.voice === 'PHONE' ? 'PHONE' : 'WEB';
+    const line = voice === 'PHONE' ? await this.phoneGuards(customerId) : null;
+    const old = this.activeRecording(customerId);
+    if (old) this.endRecording(old, 'a new recording started');
     const scope: BookScope = input.bookId
       ? await ownBook(this.prisma, customerId, input.bookId)
       : await ensureDefaultBook(this.prisma, customerId);
@@ -901,8 +1278,9 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
         bookId: scope.bookId,
         companyId: scope.companyId,
         mode: 'RECORD',
-        voiceChannel: 'WEB',
-        voiceProvider: 'NONE',
+        voiceChannel: voice,
+        voiceProvider: voice === 'PHONE' ? 'SIGNALWIRE' : 'NONE',
+        phoneNumber: line?.to ?? null,
       },
     });
     const rec: RecordSession = {
@@ -922,9 +1300,37 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
         LIVE_MAX_MINUTES * 60_000,
       ),
       ending: false,
+      voice,
+      callSid: null,
+      phone: null,
     };
     this.recordings.set(row.id, rec);
-    this.logger.log(`recording ${row.id} started for customer ${customerId}`);
+    if (line) {
+      try {
+        rec.callSid = await this.dial(row.id, scope, line, (token) =>
+          recordingCallLaml(this.voice.liveStreamUrl(), token, input.lang),
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`recording ${row.id}: call not placed — ${message}`);
+        clearTimeout(rec.timer);
+        this.recordings.delete(row.id);
+        await this.prisma.liveSession.update({
+          where: { id: row.id },
+          data: {
+            status: 'FAILED',
+            endedAt: new Date(),
+            error: message.slice(0, 512),
+          },
+        });
+        throw new BadGatewayException(
+          'We could not call your phone. Try again.',
+        );
+      }
+    }
+    this.logger.log(
+      `recording ${row.id} started for customer ${customerId}${line ? ` by phone (${rec.callSid})` : ''}`,
+    );
     return { sessionId: row.id, maxMinutes: LIVE_MAX_MINUTES };
   }
 
@@ -932,6 +1338,7 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
     if (rec.ending) return;
     rec.ending = true;
     clearTimeout(rec.timer);
+    if (rec.voice === 'PHONE') this.endCall(rec.callSid, rec.phone);
     this.broadcast(rec.customerId, {
       type: 'ended',
       sessionId: rec.id,
@@ -968,19 +1375,36 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
     let video: SessionVideo | null = null;
     let error: string | null = null;
     let lines: TranscriptLine[] = [];
+    const audio = await this.callAudio(
+      rec.id,
+      rec.phone,
+      path,
+      rec.recording.startedAt,
+    );
     try {
       if (rec.recording.hasData) {
         try {
-          video = await this.makeVideo(path, rec.customerId, rec.id);
+          video = await this.makeVideo(path, rec.customerId, rec.id, audio);
         } catch (err) {
           error = err instanceof Error ? err.message : String(err);
           this.logger.warn(`recording ${rec.id}: no video — ${error}`);
         }
-        lines = await this.transcribeRecording(rec, path);
+        // By phone the voice is in the call's audio: the mp4 has it on the video's clock;
+        // with no video, the WAV itself, shifted onto that clock. A call never answered left
+        // only silence (which the transcriber may "hear" words in).
+        lines = !audio
+          ? rec.voice === 'PHONE'
+            ? []
+            : await this.transcribeRecording(rec, path)
+          : video
+            ? await this.transcribeRecording(rec, video.path)
+            : await this.transcribeRecording(rec, audio.path, audio.offsetSec);
       } else {
         error = 'No recording reached the server.';
       }
       await fs.rm(path, { force: true }).catch(() => undefined);
+      if (audio)
+        await fs.rm(audio.path, { force: true }).catch(() => undefined);
 
       // The customer sees the AI's write-up, never the raw transcript (staff have that).
       const writeUp = await this.recordingWriteUp(rec, lines);
@@ -1035,8 +1459,17 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
   private async transcribeRecording(
     rec: RecordSession,
     path: string,
+    /** Seconds added to every line (a call's WAV starts later than the video). */
+    shiftSec = 0,
   ): Promise<TranscriptLine[]> {
-    const out = path.replace(/\.webm$/, '.m4a');
+    const out = path.replace(/\.\w+$/, '-voice.m4a');
+    const shift = (lines: TranscriptLine[]) =>
+      shiftSec
+        ? lines.map((l) => ({
+            ...l,
+            t: Math.max(0, Math.round(l.t + shiftSec)),
+          }))
+        : lines;
     try {
       await runFfmpeg(audioArgs(path, out));
       const { size } = await fs.stat(out);
@@ -1057,7 +1490,7 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
               'audio/mp4',
             );
             const lines = timedLines(timed.segments);
-            if (lines.length) return lines;
+            if (lines.length) return shift(lines);
             if (timed.text) return [{ t: 0, who: 'USER' as const, text: timed.text }];
           } catch (err) {
             this.logger.warn(

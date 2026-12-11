@@ -11,7 +11,7 @@ export declare class LiveController {
     constructor(live: LiveService);
     start(req: AuthedRequest, dto: StartLiveSessionDto): Promise<{
         sessionId: number;
-        sdp: string;
+        sdp: string | null;
     }>;
     record(req: AuthedRequest, dto: StartRecordingDto): Promise<{
         sessionId: number;

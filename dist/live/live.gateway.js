@@ -16,6 +16,7 @@ const config_1 = require("@nestjs/config");
 const jwt_1 = require("@nestjs/jwt");
 const ws_1 = require("ws");
 const customer_auth_service_1 = require("../customer-auth/customer-auth.service");
+const live_phone_1 = require("./live-phone");
 const live_service_1 = require("./live.service");
 const live_util_1 = require("./live.util");
 const AUTH_TIMEOUT_MS = 10_000;
@@ -30,6 +31,7 @@ let LiveGateway = LiveGateway_1 = class LiveGateway {
         noServer: true,
         maxPayload: MAX_FRAME_BYTES,
     });
+    phones = new ws_1.WebSocketServer({ noServer: true });
     ping = null;
     constructor(live, auth, jwt, config) {
         this.live = live;
@@ -40,6 +42,10 @@ let LiveGateway = LiveGateway_1 = class LiveGateway {
     attach(server) {
         server.on('upgrade', (req, socket, head) => {
             const path = (req.url ?? '').split('?')[0];
+            if (path === live_util_1.LIVE_PHONE_PATH) {
+                this.phones.handleUpgrade(req, socket, head, (ws) => this.acceptPhone(ws));
+                return;
+            }
             if (path !== live_util_1.LIVE_WS_PATH)
                 return;
             this.wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws));
@@ -49,6 +55,17 @@ let LiveGateway = LiveGateway_1 = class LiveGateway {
                 c.ping();
         }, 30_000);
         this.logger.log(`live socket on ${live_util_1.LIVE_WS_PATH}`);
+    }
+    acceptPhone(ws) {
+        const line = new live_phone_1.LivePhoneLine(ws);
+        const timer = setTimeout(() => {
+            if (line.startedAt === null)
+                line.close();
+        }, AUTH_TIMEOUT_MS);
+        line.onStart = (token) => {
+            clearTimeout(timer);
+            this.live.phoneStarted(line, token);
+        };
     }
     accept(ws) {
         let client = null;
@@ -121,7 +138,10 @@ let LiveGateway = LiveGateway_1 = class LiveGateway {
             clearInterval(this.ping);
         for (const c of this.wss.clients)
             c.terminate();
+        for (const c of this.phones.clients)
+            c.terminate();
         this.wss.close();
+        this.phones.close();
     }
 };
 exports.LiveGateway = LiveGateway;
