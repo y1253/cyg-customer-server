@@ -24,7 +24,12 @@ export declare class LiveRun {
     readonly transcript: TranscriptLine[];
     page: PageSnapshot | null;
     pointer: PointerState | null;
-    featureRequestId: number | null;
+    readonly filed: Array<{
+        id: number;
+        t: number;
+        type: 'BUG' | 'FEATURE';
+        summary: string;
+    }>;
     ending: boolean;
     private ws;
     private frame;

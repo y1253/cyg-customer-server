@@ -478,4 +478,78 @@ export class OpenAiClient {
     }
     return (data?.text ?? '').trim();
   }
+
+  /**
+   * step8 (2026-12-10): speech to text WITH times — `whisper-1`, `verbose_json`, one segment
+   * per phrase (`start` / `end` in seconds), so a screen recording holding several requests
+   * can be cut into one piece per request. The gpt-4o transcribe models give no times.
+   */
+  async transcribeTimed(
+    audio: Buffer,
+    filename: string,
+    mimeType: string,
+    timeoutMs = 180_000,
+  ): Promise<{
+    text: string;
+    segments: Array<{ start: number; end: number; text: string }>;
+  }> {
+    const key = this.config.get<string>('OPENAI_API_KEY')?.trim();
+    if (!key) throw new BadGatewayException('The AI service is not configured');
+    const model = 'whisper-1';
+    const form = new FormData();
+    form.append(
+      'file',
+      new Blob([new Uint8Array(audio)], { type: mimeType }),
+      filename,
+    );
+    form.append('model', model);
+    form.append('response_format', 'verbose_json');
+    form.append('timestamp_granularities[]', 'segment');
+
+    const started = Date.now();
+    let res: Response;
+    try {
+      res = await fetch(TRANSCRIBE_URL, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}` },
+        body: form,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.name : 'error';
+      this.logger.warn(
+        `openai ${model} transcribe FAILED ${reason} ${Date.now() - started}ms`,
+      );
+      throw new BadGatewayException('The AI service could not be reached');
+    }
+    const data = (await res.json().catch(() => null)) as {
+      text?: string;
+      usage?: unknown;
+      segments?: Array<{ start?: number; end?: number; text?: string }>;
+      error?: { message?: string };
+    } | null;
+    this.logger.log(
+      `openai ${model} transcribe ${res.status} ${Date.now() - started}ms`,
+    );
+    this.usage?.record(
+      model,
+      'transcribe',
+      data?.usage,
+      Date.now() - started,
+      'TRANSCRIBE',
+    );
+    if (!res.ok) {
+      throw new BadGatewayException(
+        data?.error?.message ?? `The AI service answered ${res.status}`,
+      );
+    }
+    const segments = (data?.segments ?? [])
+      .map((s) => ({
+        start: Number(s.start) || 0,
+        end: Number(s.end) || Number(s.start) || 0,
+        text: (s.text ?? '').trim(),
+      }))
+      .filter((s) => s.text);
+    return { text: (data?.text ?? '').trim(), segments };
+  }
 }

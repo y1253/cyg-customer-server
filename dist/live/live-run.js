@@ -23,7 +23,7 @@ class LiveRun {
     transcript = [];
     page = null;
     pointer = null;
-    featureRequestId = null;
+    filed = [];
     ending = false;
     ws = null;
     frame = null;

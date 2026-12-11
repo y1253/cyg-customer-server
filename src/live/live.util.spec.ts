@@ -13,8 +13,6 @@ import {
   navigablePath,
   nextSteps,
   liveInstructions,
-  parseSummary,
-  parseRecordingRequest,
   parseTranscript,
   recordingRequestText,
   transcriptForSummary,
@@ -114,18 +112,6 @@ describe('live.util', () => {
     expect(JSON.stringify(s)).not.toContain('pcmu');
   });
 
-  it('parses the summary and its request', () => {
-    expect(
-      parseSummary(
-        '{"summary":" Showed the ledger. ","request":{"summary":"Bulk edit","request":"Edit many rows"}}',
-      ),
-    ).toEqual({
-      summary: 'Showed the ledger.',
-      request: { summary: 'Bulk edit', request: 'Edit many rows' },
-    });
-    expect(parseSummary('{"summary":"x","request":null}')?.request).toBeNull();
-    expect(parseSummary('nope')).toBeNull();
-  });
 });
 
 describe('nextSteps', () => {
@@ -228,13 +214,4 @@ describe('screen recordings (2026-12-09)', () => {
     expect(recordingRequestText('abcdef', 3)).toBe('abc');
   });
 
-  it('reads the AI’s write-up, or null', () => {
-    expect(
-      parseRecordingRequest(
-        '{"summary":" Save spins ","request":" Saving a name never ends. "}',
-      ),
-    ).toEqual({ summary: 'Save spins', request: 'Saving a name never ends.' });
-    expect(parseRecordingRequest('{"summary":"x","request":""}')).toBeNull();
-    expect(parseRecordingRequest('nope')).toBeNull();
-  });
 });

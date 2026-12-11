@@ -43,10 +43,8 @@ import { CommunicationsHistory } from './communications-history.service';
 import { CustomerOutbox, type OutboxChannel } from './customer-outbox.service';
 import { AiContactsService } from '../ai-contacts/ai-contacts.service';
 import { toE164 } from '../customer-auth/phone-number.util';
-import {
-  cleanType,
-  saveFeatureRequest,
-} from '../feature-requests/feature-requests.store';
+import { cleanType } from '../feature-requests/feature-requests.store';
+import { RequestFilerService } from '../feature-requests/request-filer.service';
 
 /** step12c: texts the AI may send to other people per customer per day. */
 function textsToOthersPerDay(): number {
@@ -984,6 +982,11 @@ export class AssistantTools {
   @Inject(SubNamesService)
   private readonly subNames?: SubNamesService;
 
+  /** step8 (2026-12-10): files a request — or links the customer to the same open one. */
+  @Optional()
+  @Inject(RequestFilerService)
+  private readonly requestFiler?: RequestFilerService;
+
   private readonly logger = new Logger(AssistantTools.name);
 
   /** step12: set by `StrongAiService` (it depends on this class, so not injected here). */
@@ -1441,7 +1444,8 @@ export class AssistantTools {
       case 'request_feature': {
         const request = s(a.request);
         if (!request) throw new Error('say what the customer asked for');
-        const saved = await saveFeatureRequest(this.prisma, {
+        if (!this.requestFiler) throw new Error('requests are not available');
+        const saved = await this.requestFiler.file({
           scope,
           conversationId: ctx.conversation?.id ?? null,
           channel: ctx.conversation?.channel ?? 'BOT',
@@ -1453,8 +1457,8 @@ export class AssistantTools {
         return done(`Saved your request: ${saved.summary}`, {
           ok: true,
           requestId: saved.id,
-          result:
-            'Tell the customer we noted it, the team will look at it, and they can follow it under "Building together" on the website. Do not promise it will be built.',
+          alreadyAskedByOthers: saved.joined,
+          result: `${saved.joined ? 'Others already asked for the same thing — say we added them to it, so it counts for more. ' : ''}Tell the customer we noted it, the team will look at it, and they can follow it — and see its place in line — under "Building together" on the website. Do not promise it will be built.`,
         });
       }
       case 'send_text': {

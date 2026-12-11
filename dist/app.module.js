@@ -22,6 +22,7 @@ const comm_usage_module_1 = require("./comm-usage/comm-usage.module");
 const contact_module_1 = require("./contact/contact.module");
 const customer_auth_module_1 = require("./customer-auth/customer-auth.module");
 const feature_requests_module_1 = require("./feature-requests/feature-requests.module");
+const request_filing_module_1 = require("./feature-requests/request-filing.module");
 const mail_module_1 = require("./mail/mail.module");
 const prisma_module_1 = require("./prisma/prisma.module");
 const schedules_module_1 = require("./schedules/schedules.module");
@@ -53,6 +54,7 @@ exports.AppModule = AppModule = __decorate([
             bank_feeds_module_1.BankFeedsModule,
             schedules_module_1.SchedulesModule,
             feature_requests_module_1.FeatureRequestsModule,
+            request_filing_module_1.RequestFilingModule,
             sales_module_1.SalesModule,
             voice_module_1.VoiceModule,
             live_module_1.LiveModule,

@@ -310,6 +310,46 @@ let OpenAiClient = OpenAiClient_1 = class OpenAiClient {
         }
         return (data?.text ?? '').trim();
     }
+    async transcribeTimed(audio, filename, mimeType, timeoutMs = 180_000) {
+        const key = this.config.get('OPENAI_API_KEY')?.trim();
+        if (!key)
+            throw new common_1.BadGatewayException('The AI service is not configured');
+        const model = 'whisper-1';
+        const form = new FormData();
+        form.append('file', new Blob([new Uint8Array(audio)], { type: mimeType }), filename);
+        form.append('model', model);
+        form.append('response_format', 'verbose_json');
+        form.append('timestamp_granularities[]', 'segment');
+        const started = Date.now();
+        let res;
+        try {
+            res = await fetch(TRANSCRIBE_URL, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${key}` },
+                body: form,
+                signal: AbortSignal.timeout(timeoutMs),
+            });
+        }
+        catch (err) {
+            const reason = err instanceof Error ? err.name : 'error';
+            this.logger.warn(`openai ${model} transcribe FAILED ${reason} ${Date.now() - started}ms`);
+            throw new common_1.BadGatewayException('The AI service could not be reached');
+        }
+        const data = (await res.json().catch(() => null));
+        this.logger.log(`openai ${model} transcribe ${res.status} ${Date.now() - started}ms`);
+        this.usage?.record(model, 'transcribe', data?.usage, Date.now() - started, 'TRANSCRIBE');
+        if (!res.ok) {
+            throw new common_1.BadGatewayException(data?.error?.message ?? `The AI service answered ${res.status}`);
+        }
+        const segments = (data?.segments ?? [])
+            .map((s) => ({
+            start: Number(s.start) || 0,
+            end: Number(s.end) || Number(s.start) || 0,
+            text: (s.text ?? '').trim(),
+        }))
+            .filter((s) => s.text);
+        return { text: (data?.text ?? '').trim(), segments };
+    }
 };
 exports.OpenAiClient = OpenAiClient;
 exports.OpenAiClient = OpenAiClient = OpenAiClient_1 = __decorate([

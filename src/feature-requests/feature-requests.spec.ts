@@ -6,28 +6,11 @@ import {
   DEDUPE_MS,
   doneTarget,
   featureDoneText,
-  saveFeatureRequest,
-  saveTypedRequest,
+  mayAddRequest,
   SUMMARY_MAX,
   TYPED_PER_DAY,
 } from './feature-requests.store';
-
-const scope = { customerId: 7, bookId: 3, companyId: null };
-
-function prismaMock(recent: { id: number; summary: string } | null) {
-  const findFirst = jest
-    .fn<Promise<typeof recent>, [{ where: Record<string, unknown> }]>()
-    .mockResolvedValue(recent);
-  const create = jest
-    .fn()
-    .mockImplementation(({ data }: { data: { summary: string } }) =>
-      Promise.resolve({ id: 99, summary: data.summary }),
-    );
-  const prisma = {
-    featureRequest: { findFirst, create },
-  } as unknown as PrismaService;
-  return { prisma, findFirst, create };
-}
+import { RequestFilerService } from './request-filer.service';
 
 describe('request_feature tool (step12e)', () => {
   it('is offered on every channel and counted as a write', () => {
@@ -38,49 +21,178 @@ describe('request_feature tool (step12e)', () => {
   });
 });
 
-describe('saveFeatureRequest', () => {
-  const input = {
-    scope,
-    conversationId: 12,
-    channel: 'BOT',
-    messageId: 40,
-    request: 'Can you file my GST return for me?',
-    summary: 'File GST returns',
-  };
+const scope = { customerId: 7, bookId: 3, companyId: null };
 
-  it('creates a row with the customer, book and conversation', async () => {
-    const { prisma, create } = prismaMock(null);
-    const saved = await saveFeatureRequest(prisma, input);
-    expect(saved).toEqual({ id: 99, summary: 'File GST returns' });
-    const [arg] = create.mock.calls[0] as [{ data: Record<string, unknown> }];
-    expect(arg.data).toMatchObject({
-      customerId: 7,
-      bookId: 3,
-      conversationId: 12,
-      messageId: 40,
-      channel: 'BOT',
+/** A filer over a fake Prisma: `open` = the open requests the AI is shown. */
+function filerMock(opts: {
+  recent?: { featureRequestId: number } | null;
+  open?: Array<{ id: number; summary: string; request: string }>;
+  aiAnswer?: string;
+  linked?: boolean;
+}) {
+  const created: Array<Record<string, unknown>> = [];
+  const links: Array<Record<string, unknown>> = [];
+  const prisma = {
+    featureRequestCustomer: {
+      findFirst: jest.fn().mockResolvedValue(opts.recent ?? null),
+      findUnique: jest
+        .fn()
+        .mockResolvedValue(opts.linked ? { featureRequestId: 4 } : null),
+      create: jest.fn(({ data }: { data: Record<string, unknown> }) => {
+        links.push(data);
+        return Promise.resolve({});
+      }),
+    },
+    featureRequest: {
+      findMany: jest.fn().mockResolvedValue(opts.open ?? []),
+      create: jest.fn(({ data }: { data: Record<string, unknown> }) => {
+        created.push(data);
+        return Promise.resolve({ id: 99 });
+      }),
+      findUniqueOrThrow: jest.fn(({ where }: { where: { id: number } }) =>
+        Promise.resolve({
+          summary: where.id === 99 ? 'New one' : 'Existing',
+          customers: [{ customerId: 7 }, { customerId: 8 }],
+        }),
+      ),
+    },
+    requestVideo: {
+      create: jest.fn().mockResolvedValue({ id: 31 }),
+    },
+  };
+  const openai = {
+    configured: true,
+    chat: jest.fn().mockResolvedValue(opts.aiAnswer ?? '{"matchId":null,"reason":""}'),
+  };
+  const queue = {
+    enqueue: jest.fn().mockResolvedValue(undefined),
+    recompute: jest.fn().mockResolvedValue(undefined),
+  };
+  const filer = new RequestFilerService(
+    prisma as unknown as PrismaService,
+    openai as never,
+    { get: () => undefined } as never,
+    queue as never,
+  );
+  return { filer, prisma, openai, queue, created, links };
+}
+
+const input = {
+  scope,
+  conversationId: 12,
+  channel: 'BOT',
+  messageId: 40,
+  type: 'BUG' as const,
+  request: 'When I press Save on the ledger nothing happens',
+  summary: 'Ledger save does nothing',
+};
+
+describe('RequestFilerService (step8)', () => {
+  it('no open request alike → a new request, its first link, queued', async () => {
+    const { filer, created, queue, openai } = filerMock({});
+    const saved = await filer.file(input);
+    expect(saved).toEqual({ id: 99, summary: 'New one', joined: false, videoId: null });
+    expect(openai.chat).not.toHaveBeenCalled(); // nothing to compare with
+    expect(created[0]).toMatchObject({
+      type: 'BUG',
+      summary: 'Ledger save does nothing',
+      customers: {
+        create: expect.objectContaining({
+          customerId: 7,
+          bookId: 3,
+          conversationId: 12,
+          messageId: 40,
+          channel: 'BOT',
+        }),
+      },
     });
+    expect(queue.enqueue).toHaveBeenCalledWith(99, 'BUG');
+    expect(queue.recompute).toHaveBeenCalled();
   });
 
-  it('returns the OPEN request from the same conversation instead of a second one', async () => {
-    const { prisma, findFirst, create } = prismaMock({ id: 5, summary: 'x' });
-    const now = new Date('2026-10-23T12:00:00Z');
-    expect(await saveFeatureRequest(prisma, input, now)).toEqual({
-      id: 5,
-      summary: 'x',
+  it('the AI finds the same open request → the customer joins it, with the video', async () => {
+    const { filer, created, links, prisma, queue } = filerMock({
+      open: [{ id: 4, summary: 'Save broken', request: 'x' }],
+      aiAnswer: '{"matchId":4,"reason":"same"}',
     });
-    expect(create).not.toHaveBeenCalled();
-    const { where } = findFirst.mock.calls[0][0];
-    expect(where).toMatchObject({ conversationId: 12, status: 'OPEN' });
-    expect(where.createdAt).toEqual({
-      gte: new Date(now.getTime() - DEDUPE_MS),
+    const saved = await filer.file({
+      ...input,
+      video: { liveSessionId: 5, startSec: 12.4, endSec: 40 },
     });
+    expect(saved).toEqual({ id: 4, summary: 'Existing', joined: true, videoId: 31 });
+    expect(created).toHaveLength(0);
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    expect(links[0]).toMatchObject({ featureRequestId: 4, customerId: 7 });
+    expect(prisma.requestVideo.create).toHaveBeenCalledWith({
+      data: {
+        featureRequestId: 4,
+        liveSessionId: 5,
+        customerId: 7,
+        startSec: 12,
+        endSec: 40,
+      },
+      select: { id: true },
+    });
+    // Only open requests of the same type are compared.
+    expect(prisma.featureRequest.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { type: 'BUG', status: { in: ['OPEN', 'VIEWED', 'PLANNED'] } },
+      }),
+    );
+  });
+
+  it('a customer already on it is not linked twice', async () => {
+    const { filer, links } = filerMock({
+      open: [{ id: 4, summary: 'Save broken', request: 'x' }],
+      aiAnswer: '{"matchId":4,"reason":"same"}',
+      linked: true,
+    });
+    expect((await filer.file(input)).id).toBe(4);
+    expect(links).toHaveLength(0);
+  });
+
+  it('an id the AI made up, or an AI failure, files a new request', async () => {
+    const made = filerMock({
+      open: [{ id: 4, summary: 'Save broken', request: 'x' }],
+      aiAnswer: '{"matchId":77,"reason":""}',
+    });
+    expect((await made.filer.file(input)).id).toBe(99);
+    const failed = filerMock({ open: [{ id: 4, summary: 's', request: 'x' }] });
+    failed.openai.chat.mockRejectedValue(new Error('down'));
+    expect((await failed.filer.file(input)).id).toBe(99);
+  });
+
+  it('the same conversation within minutes is the same request (no AI call)', async () => {
+    const now = new Date('2026-12-10T12:00:00Z');
+    const { filer, prisma, openai, created } = filerMock({
+      recent: { featureRequestId: 4 },
+      linked: true,
+    });
+    const saved = await filer.file(input, now);
+    expect(saved.id).toBe(4);
+    expect(saved.joined).toBe(false);
+    expect(openai.chat).not.toHaveBeenCalled();
+    expect(created).toHaveLength(0);
+    const { where } = prisma.featureRequestCustomer.findFirst.mock.calls[0][0] as {
+      where: { createdAt: unknown };
+    };
+    expect(where.createdAt).toEqual({ gte: new Date(now.getTime() - DEDUPE_MS) });
   });
 
   it('falls back to the request text when the title is blank', async () => {
-    const { prisma } = prismaMock(null);
-    const saved = await saveFeatureRequest(prisma, { ...input, summary: '  ' });
-    expect(saved.summary).toBe('Can you file my GST return for me?');
+    const { filer, created } = filerMock({});
+    await filer.file({ ...input, summary: '  ' });
+    expect(created[0].summary).toBe(input.request);
+  });
+});
+
+describe('mayAddRequest', () => {
+  it('counts the customer’s typed and recorded links of the last day', async () => {
+    const count = jest.fn().mockResolvedValue(TYPED_PER_DAY);
+    const prisma = { featureRequestCustomer: { count } } as unknown as PrismaService;
+    expect(await mayAddRequest(prisma, 7)).toBe(false);
+    const [arg] = count.mock.calls[0] as [{ where: { channel: unknown; customerId: number } }];
+    expect(arg.where).toMatchObject({ customerId: 7, channel: { in: ['FORM', 'RECORD'] } });
   });
 });
 
@@ -123,64 +235,5 @@ describe('feature request helpers', () => {
         to: null,
       }),
     ).toBeNull();
-  });
-});
-
-describe('saveTypedRequest (My requests page)', () => {
-  function typedMock(count: number) {
-    const create = jest
-      .fn()
-      .mockImplementation(({ data }: { data: Record<string, unknown> }) =>
-        Promise.resolve({ id: 5, ...data }),
-      );
-    const prisma = {
-      featureRequest: { count: jest.fn().mockResolvedValue(count), create },
-    } as unknown as PrismaService;
-    return { prisma, create };
-  }
-
-  it('saves a FORM request with no book or conversation', async () => {
-    const { prisma, create } = typedMock(0);
-    await saveTypedRequest(prisma, 7, {
-      summary: '  Payroll   for my staff ',
-      request: 'Run payroll every two weeks',
-    });
-    const [arg] = create.mock.calls[0] as [{ data: Record<string, unknown> }];
-    expect(arg.data).toEqual({
-      customerId: 7,
-      channel: 'FORM',
-      type: 'FEATURE',
-      summary: 'Payroll for my staff',
-      request: 'Run payroll every two weeks',
-    });
-  });
-
-  it('uses the summary as the request when no details are given', async () => {
-    const { prisma, create } = typedMock(0);
-    await saveTypedRequest(prisma, 7, { summary: 'Invoices', request: '  ' });
-    const [arg] = create.mock.calls[0] as [{ data: Record<string, unknown> }];
-    expect(arg.data.request).toBe('Invoices');
-  });
-
-  it('saves the type it is given (the bug button)', async () => {
-    const { prisma, create } = typedMock(0);
-    await saveTypedRequest(prisma, 7, { summary: 'Save fails', type: 'BUG' });
-    const [arg] = create.mock.calls[0] as [{ data: Record<string, unknown> }];
-    expect(arg.data.type).toBe('BUG');
-  });
-
-  it('counts typed and recorded requests toward the daily limit', async () => {
-    const { prisma } = typedMock(0);
-    await saveTypedRequest(prisma, 7, { summary: 'x' });
-    const count = (prisma.featureRequest.count as jest.Mock).mock.calls[0] as [
-      { where: { channel: unknown } },
-    ];
-    expect(count[0].where.channel).toEqual({ in: ['FORM', 'RECORD'] });
-  });
-
-  it('refuses past the daily limit', async () => {
-    const { prisma, create } = typedMock(TYPED_PER_DAY);
-    expect(await saveTypedRequest(prisma, 7, { summary: 'x' })).toBeNull();
-    expect(create).not.toHaveBeenCalled();
   });
 });

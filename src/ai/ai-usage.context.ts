@@ -23,6 +23,8 @@ export type AiFeature =
   | 'SALES'
   /** 2026-12-08: live assistance (the shared tab + voice) and its summary. */
   | 'LIVE'
+  /** step8 (2026-12-10): is a new request the same as an open one? */
+  | 'REQUESTS'
   | 'OTHER';
 
 export interface AiUsageContext {

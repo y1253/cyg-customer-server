@@ -14,12 +14,19 @@ jest.mock('../bookkeeping/books', () => ({
 /** 2026-12-09: screen recordings from the bug button — no AI, the socket carries the video. */
 describe('LiveService screen recordings', () => {
   function setup(requestsToday = 0) {
+    const filer = {
+      file: jest.fn().mockResolvedValue({
+        id: 55,
+        summary: 'Save spins',
+        joined: false,
+        videoId: 31,
+      }),
+    };
     const prisma = {
-      featureRequest: {
+      featureRequestCustomer: {
         count: jest.fn().mockResolvedValue(requestsToday),
-        create: jest.fn().mockResolvedValue({ id: 55 }),
-        update: jest.fn().mockResolvedValue({}),
       },
+      requestVideo: { update: jest.fn().mockResolvedValue({}) },
       liveSession: {
         create: jest.fn().mockResolvedValue({ id: 9 }),
         update: jest.fn().mockResolvedValue({}),
@@ -33,6 +40,7 @@ describe('LiveService screen recordings', () => {
       {} as never,
       {} as never,
       {} as never,
+      filer as never,
     );
     services.push(service);
     const sent: string[] = [];
@@ -42,10 +50,9 @@ describe('LiveService screen recordings', () => {
       recordingFor: null,
     };
     service.addSocket(socket);
-    return { service, prisma, socket, sent };
+    return { service, prisma, socket, sent, filer };
   }
 
-  const flush = () => new Promise((r) => setTimeout(r, 0));
   const services: LiveService[] = [];
 
   afterEach(() => {
@@ -66,7 +73,7 @@ describe('LiveService screen recordings', () => {
     const write = jest
       .spyOn(LiveRecording.prototype, 'write')
       .mockImplementation(() => undefined);
-    const { service, prisma, socket, sent } = setup();
+    const { service, prisma, socket, sent, filer } = setup();
     const { sessionId } = await service.startRecording(7, {
       type: 'BUG',
       summary: 'Save spins',
@@ -89,18 +96,30 @@ describe('LiveService screen recordings', () => {
 
     service.onMessage(socket, { type: 'rec-end', sessionId: 9 });
     service.stop(7, 9);
-    await flush();
-    await flush();
+    // The recording is finished in the background: wait for its last write.
+    for (let i = 0; i < 200 && !prisma.requestVideo.update.mock.calls.length; i++)
+      await new Promise((r) => setTimeout(r, 10));
     expect(sent.some((t) => t.includes('"ended"'))).toBe(true);
-    expect(prisma.featureRequest.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
+    // Shown as "Writing up…" while it is processed (no request row yet).
+    expect(prisma.liveSession.update).toHaveBeenCalledWith({
+      where: { id: 9 },
+      data: expect.objectContaining({ status: 'PROCESSING' }),
+    });
+    // Nothing reached the disk (the write is mocked) and nothing was said: ONE request from
+    // what they typed, through the filer, with the whole (missing) video as its piece.
+    expect(filer.file).toHaveBeenCalledWith(
+      expect.objectContaining({
         channel: 'RECORD',
         type: 'BUG',
         summary: 'Save spins',
         request: 'On the ledger',
-        bookId: 3,
+        scope: { customerId: 7, bookId: 3, companyId: null },
+        video: expect.objectContaining({ liveSessionId: 9, startSec: 0 }),
       }),
-      select: { id: true },
+    );
+    expect(prisma.requestVideo.update).toHaveBeenCalledWith({
+      where: { id: 31 },
+      data: expect.objectContaining({ status: 'FAILED' }),
     });
   });
 

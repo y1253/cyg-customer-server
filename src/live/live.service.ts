@@ -30,10 +30,10 @@ import {
   cleanType,
   mayAddRequest,
   REQUEST_MAX,
-  saveFeatureRequest,
   TYPED_PER_DAY,
   type FeatureType,
 } from '../feature-requests/feature-requests.store';
+import { RequestFilerService } from '../feature-requests/request-filer.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ObjectStorageService } from '../storage/object-storage.service';
 import { VoiceCallsService } from '../voice/voice-calls.service';
@@ -43,6 +43,7 @@ import { LiveRun, type LiveRunHost } from './live-run';
 import {
   audioArgs,
   callIdFromLocation,
+  clock,
   ffmpegArgs,
   guideHits,
   LIVE_TOOLS,
@@ -51,18 +52,35 @@ import {
   LIVE_MAX_MINUTES,
   liveVideoKey,
   nextSteps,
-  parseSummary,
-  parseRecordingRequest,
   type BookFacts,
-  RECORDING_REQUEST_SCHEMA,
-  RECORDING_REQUEST_SYSTEM,
   recordingRequestText,
-  SUMMARY_SCHEMA,
-  SUMMARY_SYSTEM,
   TRANSCRIBE_MAX_BYTES,
   transcriptForSummary,
   transcriptText,
+  type TranscriptLine,
 } from './live.util';
+import {
+  parseWriteUp,
+  pieceArgs,
+  pieceAroundFiling,
+  pieceVideoKey,
+  RECORDING_REQUESTS_SCHEMA,
+  RECORDING_REQUESTS_SYSTEM,
+  SESSION_SUMMARY_SCHEMA,
+  SESSION_SUMMARY_SYSTEM,
+  sessionPieces,
+  timedLines,
+  type Piece,
+  type SessionRequest,
+  type SessionWriteUp,
+} from './session-requests.util';
+
+/** A session's mp4: in R2 (`key`) and still on disk (`path`) while its pieces are cut. */
+interface SessionVideo {
+  key: string;
+  bytes: number;
+  path: string;
+}
 
 const CALLS_URL = 'https://api.openai.com/v1/realtime/calls';
 
@@ -127,6 +145,8 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
     private readonly storage: ObjectStorageService,
     private readonly usageService: AiUsageService,
     private readonly voice: VoiceCallsService,
+    /** step8: files each request of a session (or joins the same open one). */
+    private readonly filer: RequestFilerService,
   ) {}
 
   /** A session cut off by a restart can never be finished: its call and recording are gone. */
@@ -376,24 +396,29 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
       const request = str(args.request).trim().slice(0, REQUEST_MAX);
       if (!summary && !request)
         return JSON.stringify({ error: 'Say what they want.' });
-      const id = await this.fileRequest(
-        run.id,
-        run.scope,
+      // step8: each ask is its own request (its video piece is cut when the session ends).
+      const type = cleanType(args.type);
+      const filed = await this.filer.file({
+        scope: run.scope,
+        channel: 'LIVE',
+        conversationId: null,
+        messageId: null,
+        type,
         summary,
         request,
-        run.featureRequestId,
-        cleanType(args.type),
-      );
-      run.featureRequestId = id;
+      });
+      if (!run.filed.some((f) => f.id === filed.id))
+        run.filed.push({ id: filed.id, t: run.elapsed, type, summary: filed.summary });
       run.note(
         'ACTION',
-        `filed the request “${summary || request.slice(0, 80)}”`,
+        `filed the request “${summary || request.slice(0, 80)}”${filed.joined ? ' (others asked for it too)' : ''}`,
       );
       changeFeed.bump(run.customerId);
       return JSON.stringify({
         ok: true,
-        requestId: id,
-        note: 'Saved. They can follow it under Building together; the team will watch this session.',
+        requestId: filed.id,
+        alreadyAskedByOthers: filed.joined,
+        note: `Saved${filed.joined ? ' — others already asked for the same, so they were added to it' : ''}. They can follow it, and its place in line, under Building together; the team will watch this part of the session.`,
       });
     }
     return JSON.stringify({ error: `unknown tool ${name}` });
@@ -584,7 +609,10 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
 
   // ---- after the session ------------------------------------------------------------------
 
-  /** The video (ffmpeg → R2), then the summary and a request, then DONE. */
+  /**
+   * The video (ffmpeg → R2), then the summary with every request asked in it — each filed (or
+   * joined to the same open one) with its own piece of the video — then DONE.
+   */
   private async finish(run: LiveRun): Promise<void> {
     const durationSec = run.elapsed;
     await this.prisma.liveSession.update({
@@ -594,14 +622,13 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
         endedAt: new Date(),
         durationSec,
         transcript: transcriptText(run.transcript),
-        featureRequestId: run.featureRequestId,
       },
     });
     changeFeed.bump(run.customerId);
     await run.waitForRecording();
 
     let videoError: string | null = null;
-    let video: { key: string; bytes: number } | null = null;
+    let video: SessionVideo | null = null;
     if (run.hasRecording) {
       try {
         video = await this.makeVideo(run.recordingPath, run.customerId, run.id);
@@ -614,42 +641,53 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
     }
     await fs.rm(run.recordingPath, { force: true }).catch(() => undefined);
 
-    const summary = await this.summarize(run);
-    let requestId = run.featureRequestId;
-    if (!requestId && summary?.request) {
-      requestId = await this.fileRequest(
-        run.id,
-        run.scope,
-        cleanSummary(summary.request.summary),
-        summary.request.request.slice(0, REQUEST_MAX),
-        null,
-      ).catch(() => null);
+    try {
+      const writeUp = await this.summarize(run);
+      const items: SessionRequest[] = writeUp?.requests.slice() ?? [];
+      // A request the agent filed that the summary did not place: the minutes before it.
+      for (const f of run.filed)
+        if (!items.some((i) => i.filedId === f.id))
+          items.push({
+            filedId: f.id,
+            type: f.type,
+            summary: f.summary,
+            request: '',
+            ...pieceAroundFiling(f.t, durationSec),
+          });
+      const filed = await this.fileWithPieces(
+        { id: run.id, customerId: run.customerId, scope: run.scope, channel: 'LIVE' },
+        durationSec,
+        video,
+        items,
+      );
+      await this.prisma.liveSession.update({
+        where: { id: run.id },
+        data: {
+          status: video || run.transcript.length ? 'DONE' : 'FAILED',
+          videoKey: video?.key ?? null,
+          videoBytes: video?.bytes ?? null,
+          videoMime: video ? 'video/mp4' : null,
+          summary:
+            writeUp?.summary ||
+            (run.transcript.length ? null : 'Nothing was said in this session.'),
+          error: videoError?.slice(0, 512) ?? null,
+        },
+      });
+      changeFeed.bump(run.customerId);
+      this.logger.log(
+        `session ${run.id} saved: video ${video ? `${Math.round(video.bytes / 1024)} kB` : 'none'}, requests ${filed.join(', ') || 'none'}`,
+      );
+    } finally {
+      if (video) await fs.rm(video.path, { force: true }).catch(() => undefined);
     }
-    await this.prisma.liveSession.update({
-      where: { id: run.id },
-      data: {
-        status: video || run.transcript.length ? 'DONE' : 'FAILED',
-        videoKey: video?.key ?? null,
-        videoBytes: video?.bytes ?? null,
-        videoMime: video ? 'video/mp4' : null,
-        summary:
-          summary?.summary ??
-          (run.transcript.length ? null : 'Nothing was said in this session.'),
-        featureRequestId: requestId,
-        error: videoError?.slice(0, 512) ?? null,
-      },
-    });
-    changeFeed.bump(run.customerId);
-    this.logger.log(
-      `session ${run.id} saved: video ${video ? `${Math.round(video.bytes / 1024)} kB` : 'none'}, request ${requestId ?? 'none'}`,
-    );
   }
 
+  /** The session's mp4, in R2 AND kept on disk (`path`) to cut the pieces from — the caller removes it. */
   private async makeVideo(
     recordingPath: string,
     customerId: number,
     sessionId: number,
-  ): Promise<{ key: string; bytes: number }> {
+  ): Promise<SessionVideo> {
     const out = recordingPath.replace(/\.webm$/, '.mp4');
     try {
       await runFfmpeg(ffmpegArgs(recordingPath, out));
@@ -657,16 +695,133 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
       if (!size) throw new Error('ffmpeg wrote an empty video');
       const key = liveVideoKey(customerId, sessionId);
       await this.storage.putFile(key, out, 'video/mp4');
-      return { key, bytes: size };
+      return { key, bytes: size, path: out };
+    } catch (err) {
+      await fs.rm(out, { force: true }).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  /**
+   * step8: files every request of a session (a filed one only gets its piece; a new one goes
+   * through the filer, so it may join someone else's) and cuts one video piece each. Returns
+   * the request ids.
+   */
+  private async fileWithPieces(
+    session: {
+      id: number;
+      customerId: number;
+      scope: BookScope;
+      channel: 'LIVE' | 'RECORD';
+    },
+    durationSec: number | null,
+    video: SessionVideo | null,
+    items: SessionRequest[],
+  ): Promise<number[]> {
+    const pieces = sessionPieces(items, durationSec);
+    const made: Array<{ videoId: number; requestId: number; piece: Piece }> = [];
+    for (const [i, item] of items.entries()) {
+      const piece = pieces[i];
+      try {
+        if (item.filedId !== null) {
+          const v = await this.prisma.requestVideo.create({
+            data: {
+              featureRequestId: item.filedId,
+              liveSessionId: session.id,
+              customerId: session.customerId,
+              startSec: piece.start,
+              endSec: piece.end,
+            },
+            select: { id: true },
+          });
+          made.push({ videoId: v.id, requestId: item.filedId, piece });
+        } else {
+          const f = await this.filer.file({
+            scope: session.scope,
+            channel: session.channel,
+            conversationId: null,
+            messageId: null,
+            type: item.type,
+            summary: item.summary,
+            request: item.request.slice(0, REQUEST_MAX),
+            video: {
+              liveSessionId: session.id,
+              startSec: piece.start,
+              endSec: piece.end,
+            },
+          });
+          if (f.videoId !== null)
+            made.push({ videoId: f.videoId, requestId: f.id, piece });
+        }
+      } catch (err) {
+        this.logger.warn(
+          `session ${session.id}: request “${item.summary}” not filed — ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    for (const m of made) await this.cutPiece(session, video, m);
+    return [...new Set(made.map((m) => m.requestId))];
+  }
+
+  /** One request's piece: the whole video's key, or a cut of it. Never throws. */
+  private async cutPiece(
+    session: { id: number; customerId: number },
+    video: SessionVideo | null,
+    m: { videoId: number; requestId: number; piece: Piece },
+  ): Promise<void> {
+    const fail = (error: string) =>
+      this.prisma.requestVideo
+        .update({
+          where: { id: m.videoId },
+          data: { status: 'FAILED', error: error.slice(0, 512) },
+        })
+        .catch(() => undefined);
+    if (!video) {
+      await fail('No video was made of this session.');
+      return;
+    }
+    if (m.piece.whole) {
+      await this.prisma.requestVideo.update({
+        where: { id: m.videoId },
+        data: {
+          status: 'DONE',
+          videoKey: video.key,
+          videoBytes: video.bytes,
+          startSec: 0,
+          endSec: m.piece.end || null,
+        },
+      });
+      return;
+    }
+    const out = video.path.replace(/\.mp4$/, `-r${m.requestId}-${m.videoId}.mp4`);
+    try {
+      await runFfmpeg(pieceArgs(video.path, out, m.piece.start, m.piece.end));
+      const { size } = await fs.stat(out);
+      if (!size) throw new Error('ffmpeg wrote an empty piece');
+      const key = pieceVideoKey(session.customerId, session.id, m.requestId);
+      await this.storage.putFile(key, out, 'video/mp4');
+      await this.prisma.requestVideo.update({
+        where: { id: m.videoId },
+        data: { status: 'DONE', videoKey: key, videoBytes: size },
+      });
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`session ${session.id}: piece ${m.videoId} not cut — ${error}`);
+      await fail(error);
     } finally {
       await fs.rm(out, { force: true }).catch(() => undefined);
     }
   }
 
-  private async summarize(run: LiveRun) {
+  private async summarize(run: LiveRun): Promise<SessionWriteUp | null> {
     if (!run.transcript.some((l) => l.who === 'USER')) return null;
     const model =
       this.config.get<string>('OPENAI_ASSISTANT_MODEL')?.trim() || 'gpt-4.1';
+    const filed = run.filed.length
+      ? `FILED REQUESTS (by the agent during the session)\n${run.filed
+          .map((f) => `#${f.id} at [${clock(f.t)}] · ${f.type} · ${f.summary}`)
+          .join('\n')}\n\n`
+      : '';
     try {
       const raw = await withAiUsage(
         {
@@ -678,11 +833,11 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
         () =>
           this.openai.chat({
             model,
-            system: SUMMARY_SYSTEM,
-            user: `${run.featureRequestId ? 'The agent already filed a request in this session — set "request" to null.\n\n' : ''}TRANSCRIPT\n${transcriptForSummary(run.transcript).slice(-60_000)}`,
+            system: SESSION_SUMMARY_SYSTEM,
+            user: `${filed}TRANSCRIPT\n${transcriptForSummary(run.transcript).slice(-60_000)}`,
             jsonSchema: {
-              name: SUMMARY_SCHEMA.name,
-              schema: SUMMARY_SCHEMA.schema as unknown as Record<
+              name: SESSION_SUMMARY_SCHEMA.name,
+              schema: SESSION_SUMMARY_SCHEMA.schema as unknown as Record<
                 string,
                 unknown
               >,
@@ -691,49 +846,16 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
             timeoutMs: 90_000,
           }),
       );
-      return parseSummary(raw);
+      return parseWriteUp(
+        raw,
+        run.filed.map((f) => f.id),
+      );
     } catch (err) {
       this.logger.warn(
         `session ${run.id}: no summary — ${err instanceof Error ? err.message : String(err)}`,
       );
       return null;
     }
-  }
-
-  /** Files (or, the second time in a session, updates) the session's request. */
-  private async fileRequest(
-    sessionId: number,
-    scope: BookScope,
-    summary: string,
-    request: string,
-    existing: number | null,
-    type: FeatureType = 'FEATURE',
-  ): Promise<number> {
-    if (existing) {
-      await this.prisma.featureRequest.update({
-        where: { id: existing },
-        data: {
-          summary: summary || undefined,
-          request: request || undefined,
-          type,
-        },
-      });
-      return existing;
-    }
-    const saved = await saveFeatureRequest(this.prisma, {
-      scope,
-      conversationId: null,
-      channel: 'LIVE',
-      messageId: null,
-      request: request || summary,
-      summary: summary || request,
-      type,
-    });
-    await this.prisma.liveSession.update({
-      where: { id: sessionId },
-      data: { featureRequestId: saved.id },
-    });
-    return saved.id;
   }
 
   // ---- screen recordings from the bug button (2026-12-09) ---------------------------------
@@ -828,122 +950,143 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * The request is filed at once (the badge and the list show it while the video is made),
-   * then the video (ffmpeg → R2), what they said (transcribed) and, when they typed no
-   * title, the AI's title.
+   * step8: the session shows on Building together as "Writing up your request…" while
+   * PROCESSING; then the video (ffmpeg → R2), what they said WITH times, and the AI's
+   * write-up of every request in it — each filed (or joined to the same open one) with its own
+   * piece of the video. Nothing said / the AI failed → one request from what they typed.
    */
   private async finishRecording(rec: RecordSession): Promise<void> {
     const durationSec = Math.round((Date.now() - rec.startedAt) / 1000);
-    const request = await this.prisma.featureRequest.create({
-      data: {
-        customerId: rec.customerId,
-        bookId: rec.scope.bookId,
-        companyId: rec.scope.companyId,
-        channel: 'RECORD',
-        type: rec.type,
-        summary: rec.summary || 'Screen recording',
-        request: recordingRequestText(rec.details, REQUEST_MAX),
-      },
-      select: { id: true },
-    });
     await this.prisma.liveSession.update({
       where: { id: rec.id },
-      data: {
-        status: 'PROCESSING',
-        endedAt: new Date(),
-        durationSec,
-        featureRequestId: request.id,
-      },
+      data: { status: 'PROCESSING', endedAt: new Date(), durationSec },
     });
     changeFeed.bump(rec.customerId);
     await rec.recording.waitForEnd();
 
     const path = rec.recording.path;
-    let video: { key: string; bytes: number } | null = null;
+    let video: SessionVideo | null = null;
     let error: string | null = null;
-    let said = '';
-    if (rec.recording.hasData) {
-      try {
-        video = await this.makeVideo(path, rec.customerId, rec.id);
-      } catch (err) {
-        error = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`recording ${rec.id}: no video — ${error}`);
+    let lines: TranscriptLine[] = [];
+    try {
+      if (rec.recording.hasData) {
+        try {
+          video = await this.makeVideo(path, rec.customerId, rec.id);
+        } catch (err) {
+          error = err instanceof Error ? err.message : String(err);
+          this.logger.warn(`recording ${rec.id}: no video — ${error}`);
+        }
+        lines = await this.transcribeRecording(rec, path);
+      } else {
+        error = 'No recording reached the server.';
       }
-      said = await this.transcribeRecording(rec, path);
-    } else {
-      error = 'No recording reached the server.';
-    }
-    await fs.rm(path, { force: true }).catch(() => undefined);
+      await fs.rm(path, { force: true }).catch(() => undefined);
 
-    // The customer sees the AI's write-up, never the raw transcript (staff have that).
-    const written = await this.recordingRequest(rec, said);
-    if (written)
-      await this.prisma.featureRequest.update({
-        where: { id: request.id },
+      // The customer sees the AI's write-up, never the raw transcript (staff have that).
+      const writeUp = await this.recordingWriteUp(rec, lines);
+      let items: SessionRequest[] = writeUp?.requests ?? [];
+      if (!items.length)
+        items = [
+          {
+            filedId: null,
+            type: rec.type,
+            summary: rec.summary || 'Screen recording',
+            request: recordingRequestText(rec.details, REQUEST_MAX),
+            startSec: 0,
+            endSec: durationSec,
+          },
+        ];
+      else if (items.length === 1)
+        // One request: the type they picked, and a title they typed, win.
+        items = [
+          {
+            ...items[0],
+            type: rec.type,
+            summary: rec.summary || items[0].summary || 'Screen recording',
+          },
+        ];
+      const filed = await this.fileWithPieces(
+        { id: rec.id, customerId: rec.customerId, scope: rec.scope, channel: 'RECORD' },
+        durationSec,
+        video,
+        items,
+      );
+      await this.prisma.liveSession.update({
+        where: { id: rec.id },
         data: {
-          summary:
-            !rec.summary && written.summary
-              ? cleanSummary(written.summary)
-              : undefined,
-          request: written.request.slice(0, REQUEST_MAX),
+          status: video ? 'DONE' : 'FAILED',
+          videoKey: video?.key ?? null,
+          videoBytes: video?.bytes ?? null,
+          videoMime: video ? 'video/mp4' : null,
+          transcript: lines.length ? transcriptText(lines) : null,
+          error: error?.slice(0, 512) ?? null,
         },
       });
-    await this.prisma.liveSession.update({
-      where: { id: rec.id },
-      data: {
-        status: video ? 'DONE' : 'FAILED',
-        videoKey: video?.key ?? null,
-        videoBytes: video?.bytes ?? null,
-        videoMime: video ? 'video/mp4' : null,
-        transcript: said
-          ? transcriptText([{ t: 0, who: 'USER', text: said }])
-          : null,
-        error: error?.slice(0, 512) ?? null,
-      },
-    });
-    changeFeed.bump(rec.customerId);
-    this.logger.log(
-      `recording ${rec.id} saved: video ${video ? `${Math.round(video.bytes / 1024)} kB` : 'none'}, ${said.length} chars said, request ${request.id}`,
-    );
+      changeFeed.bump(rec.customerId);
+      this.logger.log(
+        `recording ${rec.id} saved: video ${video ? `${Math.round(video.bytes / 1024)} kB` : 'none'}, ${lines.length} lines said, requests ${filed.join(', ') || 'none'}`,
+      );
+    } finally {
+      if (video) await fs.rm(video.path, { force: true }).catch(() => undefined);
+    }
   }
 
-  /** What the customer said while recording ('' = nothing, or it could not be read). */
+  /** What the customer said while recording, phrase by phrase with its time ([] = nothing). */
   private async transcribeRecording(
     rec: RecordSession,
     path: string,
-  ): Promise<string> {
+  ): Promise<TranscriptLine[]> {
     const out = path.replace(/\.webm$/, '.m4a');
     try {
       await runFfmpeg(audioArgs(path, out));
       const { size } = await fs.stat(out);
-      if (!size || size > TRANSCRIBE_MAX_BYTES) return '';
+      if (!size || size > TRANSCRIBE_MAX_BYTES) return [];
       const audio = await fs.readFile(out);
-      const text = await withAiUsage(
+      return await withAiUsage(
         {
           customerId: rec.customerId,
           bookId: rec.scope.bookId,
           companyId: rec.scope.companyId,
           feature: 'LIVE',
         },
-        () => this.openai.transcribe(audio, 'recording.m4a', 'audio/mp4'),
+        async () => {
+          try {
+            const timed = await this.openai.transcribeTimed(
+              audio,
+              'recording.m4a',
+              'audio/mp4',
+            );
+            const lines = timedLines(timed.segments);
+            if (lines.length) return lines;
+            if (timed.text) return [{ t: 0, who: 'USER' as const, text: timed.text }];
+          } catch (err) {
+            this.logger.warn(
+              `recording ${rec.id}: no timed transcript — ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+          // No times: one line, so a recording still becomes ONE request.
+          const text = (
+            await this.openai.transcribe(audio, 'recording.m4a', 'audio/mp4')
+          ).trim();
+          return text ? [{ t: 0, who: 'USER' as const, text }] : [];
+        },
       );
-      return text.trim();
     } catch (err) {
       this.logger.warn(
         `recording ${rec.id}: not transcribed — ${err instanceof Error ? err.message : String(err)}`,
       );
-      return '';
+      return [];
     } finally {
       await fs.rm(out, { force: true }).catch(() => undefined);
     }
   }
 
-  /** What they said, written up as their request (title + text) by the AI. */
-  private async recordingRequest(
+  /** What they said, written up as their request(s), each with its part of the video. */
+  private async recordingWriteUp(
     rec: RecordSession,
-    said: string,
-  ): Promise<{ summary: string; request: string } | null> {
-    if (!said) return null;
+    lines: TranscriptLine[],
+  ): Promise<SessionWriteUp | null> {
+    if (!lines.length) return null;
     const model =
       this.config.get<string>('OPENAI_ASSISTANT_MODEL')?.trim() || 'gpt-4.1';
     try {
@@ -957,27 +1100,27 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
         () =>
           this.openai.chat({
             model,
-            system: RECORDING_REQUEST_SYSTEM,
+            system: RECORDING_REQUESTS_SYSTEM,
             user: [
-              `It is a ${rec.type === 'BUG' ? 'bug report' : 'feature request'}.`,
+              `They chose: ${rec.type === 'BUG' ? 'report a bug' : 'suggest a feature'}.`,
               rec.summary ? `TITLE THEY TYPED\n${rec.summary}` : '',
               rec.details ? `DETAILS THEY TYPED\n${rec.details}` : '',
-              `WHAT THEY SAID\n${said.slice(0, 20_000)}`,
+              `WHAT THEY SAID\n${transcriptForSummary(lines).slice(0, 40_000)}`,
             ]
               .filter(Boolean)
               .join('\n\n'),
             jsonSchema: {
-              name: RECORDING_REQUEST_SCHEMA.name,
-              schema: RECORDING_REQUEST_SCHEMA.schema as unknown as Record<
+              name: RECORDING_REQUESTS_SCHEMA.name,
+              schema: RECORDING_REQUESTS_SCHEMA.schema as unknown as Record<
                 string,
                 unknown
               >,
             },
             temperature: 0.2,
-            timeoutMs: 60_000,
+            timeoutMs: 90_000,
           }),
       );
-      return parseRecordingRequest(raw);
+      return parseWriteUp(raw);
     } catch (err) {
       this.logger.warn(
         `recording ${rec.id}: not written up — ${err instanceof Error ? err.message : String(err)}`,

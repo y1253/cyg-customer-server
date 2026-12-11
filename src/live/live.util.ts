@@ -366,7 +366,7 @@ export function liveInstructions(input: {
     '1. Understand. Ask what they want to show you, look at the screen (see_screen when you need the details), and when they say "this" or "here" use what their mouse is on.',
     '2. When it already exists, SHOW them: navigate to the page, scroll to it, point_at / highlight the button. Use lookup_help to check how the app works before you answer; never invent a feature.',
     '3. When something looks wrong, check it: look at the screen, lookup_help, the read tools. Say plainly whether it is how the app works or looks like a bug.',
-    '4. When they want something the app cannot do, or found a real bug: ask enough to understand it, then call request_feature ONCE with a clear summary and their words. Tell them they can follow it under Building together.',
+    '4. When they want something the app cannot do, or found a real bug: ask enough to understand it, then call request_feature with a clear summary and their words — once per separate bug or wish. Tell them they can follow it, and its place in line, under Building together.',
     // 2026-12-08 part 3 (session #4: "Let me take you there now", "Just a moment", "should I
     // scroll down?" — the customer wants it done, not announced).
     'ACT, DON\'T ANNOUNCE: when you are going to use a tool, call it straight away with NO words before it. Never say "let me", "I\'m going to", "one moment", "I\'ll scroll" or "let\'s head there". Never ask whether you should look, scroll, open a page, search or click when that is what they want — just do it. After the tools, say ONE short sentence about what is on their screen now or what happened.',
@@ -497,7 +497,7 @@ export const LOOKUP_HELP_TOOL: ToolDefinition = {
 export const LIVE_REQUEST_FEATURE_TOOL: ToolDefinition = {
   name: 'request_feature',
   description:
-    'File what the customer wants that the app cannot do yet, or a real bug they showed you. Once per session (a second call updates it). The team will watch this session’s video with it.',
+    'File what the customer wants that the app cannot do yet, or a real bug they showed you. Once per ask — a DIFFERENT bug or wish is its own call. If others already asked for the same, the customer is added to theirs. The team will watch this part of the session’s video with it.',
   parameters: {
     type: 'object',
     properties: {
@@ -633,63 +633,6 @@ export function ffmpegArgs(input: string, output: string): string[] {
 export const liveVideoKey = (customerId: number, sessionId: number) =>
   `live/${customerId}/${sessionId}.mp4`;
 
-/** What the summary model returns. */
-export interface LiveSummary {
-  summary: string;
-  request: { summary: string; request: string } | null;
-}
-
-export const SUMMARY_SCHEMA = {
-  name: 'live_session_summary',
-  schema: {
-    type: 'object',
-    properties: {
-      summary: {
-        type: 'string',
-        description:
-          'A clear summary for the team: what the customer showed and asked, what the agent showed or answered, and how it ended. 2–6 short sentences.',
-      },
-      request: {
-        type: ['object', 'null'],
-        description:
-          'A new feature the customer wants, or a bug they showed — null when there is none (a question answered, a feature that already exists).',
-        properties: {
-          summary: { type: 'string' },
-          request: { type: 'string' },
-        },
-        required: ['summary', 'request'],
-        additionalProperties: false,
-      },
-    },
-    required: ['summary', 'request'],
-    additionalProperties: false,
-  },
-} as const;
-
-export const SUMMARY_SYSTEM =
-  'You summarise a recorded live-assistance session between a customer of CYG Finance (a bookkeeping web app) and its AI assistant, who could see the customer’s screen. Write for the staff who will watch the video. Be concrete: name the pages and buttons. Never add what is not in the transcript.';
-
-export function parseSummary(raw: string): LiveSummary | null {
-  try {
-    const v = JSON.parse(raw) as Partial<LiveSummary>;
-    if (typeof v.summary !== 'string' || !v.summary.trim()) return null;
-    const r = v.request;
-    return {
-      summary: v.summary.trim(),
-      request:
-        r &&
-        typeof r === 'object' &&
-        typeof r.summary === 'string' &&
-        r.summary.trim() &&
-        typeof r.request === 'string'
-          ? { summary: r.summary.trim(), request: r.request.trim() }
-          : null,
-    };
-  } catch {
-    return null;
-  }
-}
-
 // ---- screen recordings from the bug button (2026-12-09) ----------------------------------
 
 /** ffmpeg: the recording's voice alone, small enough to transcribe (mono 16 kHz AAC, ~7 MB / 30 min). */
@@ -723,42 +666,4 @@ export const TRANSCRIBE_MAX_BYTES = 24 * 1024 * 1024;
  */
 export function recordingRequestText(details: string, max: number): string {
   return (details.trim() || 'Screen recording').slice(0, max);
-}
-
-export const RECORDING_REQUEST_SYSTEM = [
-  'A customer of CYG Finance (a bookkeeping web app) recorded their screen while explaining a bug they found or a feature they want.',
-  'From what they typed and what they said, write the request for the team, as the customer would have written it themselves:',
-  '- summary: a short title, at most 12 words.',
-  '- request: the request in clear sentences, in the language they spoke — what they want or what goes wrong, where in the app, the steps they took and what they expected, when they said it.',
-  'Use only what they typed or said; never add details, causes or fixes of your own. Leave out filler, greetings and repetition.',
-].join('\n');
-
-export const RECORDING_REQUEST_SCHEMA = {
-  name: 'recording_request',
-  schema: {
-    type: 'object',
-    properties: {
-      summary: { type: 'string', description: 'The title, at most 12 words.' },
-      request: {
-        type: 'string',
-        description: 'The request in clear sentences, only what they said.',
-      },
-    },
-    required: ['summary', 'request'],
-    additionalProperties: false,
-  },
-} as const;
-
-/** The AI's write-up of a recording, or null when it gave none. */
-export function parseRecordingRequest(
-  raw: string,
-): { summary: string; request: string } | null {
-  try {
-    const v = JSON.parse(raw) as { summary?: unknown; request?: unknown };
-    const summary = typeof v.summary === 'string' ? v.summary.trim() : '';
-    const request = typeof v.request === 'string' ? v.request.trim() : '';
-    return request ? { summary, request } : null;
-  } catch {
-    return null;
-  }
 }

@@ -79,4 +79,12 @@ export declare class OpenAiClient {
     chatMessages(req: AgentRequest): Promise<AgentReply>;
     responsesAgent(req: AgentRequest): Promise<AgentReply>;
     transcribe(audio: Buffer, filename: string, mimeType: string, timeoutMs?: number): Promise<string>;
+    transcribeTimed(audio: Buffer, filename: string, mimeType: string, timeoutMs?: number): Promise<{
+        text: string;
+        segments: Array<{
+            start: number;
+            end: number;
+            text: string;
+        }>;
+    }>;
 }

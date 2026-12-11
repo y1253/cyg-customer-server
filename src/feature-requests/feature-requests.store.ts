@@ -1,6 +1,4 @@
-import type { FeatureRequest } from '@prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
-import type { BookScope } from '../bookkeeping/scope';
 
 /**
  * step12e: a feature request's status — staff set it in the internal app. Shown as
@@ -31,7 +29,7 @@ export const INCOMPLETE_STATUSES: readonly string[] = [
   'PLANNED',
 ];
 
-/** The same ask twice in one conversation this soon is one request, not two. */
+/** The same ask twice in one conversation this soon is one request, not two (`RequestFilerService`). */
 export const DEDUPE_MS = 10 * 60_000;
 
 export const SUMMARY_MAX = 200;
@@ -49,56 +47,6 @@ export function featureDoneText(summary: string, note: string | null): string {
   return `Good news from CYG Finance — what you asked for is now available: ${summary}.${extra ? ` ${extra}` : ''}`;
 }
 
-export interface SaveFeatureRequestInput {
-  scope: BookScope;
-  conversationId: number | null;
-  channel: string;
-  messageId: number | null;
-  request: string;
-  summary: string;
-  /** BUG | FEATURE — default FEATURE. */
-  type?: FeatureType;
-}
-
-/**
- * The assistant's `request_feature`: one row per ask. An OPEN request from the same
- * conversation in the last `DEDUPE_MS` is returned instead of adding a second one (the
- * agent may call the tool again while the customer explains more).
- */
-export async function saveFeatureRequest(
-  prisma: PrismaService,
-  input: SaveFeatureRequestInput,
-  now: Date = new Date(),
-): Promise<{ id: number; summary: string }> {
-  if (input.conversationId !== null) {
-    const recent = await prisma.featureRequest.findFirst({
-      where: {
-        customerId: input.scope.customerId,
-        conversationId: input.conversationId,
-        status: 'OPEN',
-        createdAt: { gte: new Date(now.getTime() - DEDUPE_MS) },
-      },
-      orderBy: { id: 'desc' },
-      select: { id: true, summary: true },
-    });
-    if (recent) return recent;
-  }
-  return prisma.featureRequest.create({
-    data: {
-      customerId: input.scope.customerId,
-      bookId: input.scope.bookId,
-      companyId: input.scope.companyId,
-      conversationId: input.conversationId,
-      messageId: input.messageId,
-      channel: input.channel.slice(0, 12),
-      type: input.type ?? 'FEATURE',
-      request: input.request.trim().slice(0, REQUEST_MAX),
-      summary: cleanSummary(input.summary) || cleanSummary(input.request),
-    },
-    select: { id: true, summary: true },
-  });
-}
-
 /**
  * Requests a customer may type on the My requests page (or record with the bug button —
  * both count) per `TYPED_WINDOW_MS`.
@@ -112,7 +60,8 @@ export async function mayAddRequest(
   customerId: number,
   now: Date = new Date(),
 ): Promise<boolean> {
-  const recent = await prisma.featureRequest.count({
+  // step8: counted on the customer's links (a request they joined counts too).
+  const recent = await prisma.featureRequestCustomer.count({
     where: {
       customerId,
       channel: { in: ['FORM', 'RECORD'] },
@@ -120,29 +69,6 @@ export async function mayAddRequest(
     },
   });
   return recent < TYPED_PER_DAY;
-}
-
-/**
- * A request typed on the My requests page or the bug button: channel FORM, no book or
- * conversation. null = the customer already sent `TYPED_PER_DAY` in the last day.
- */
-export async function saveTypedRequest(
-  prisma: PrismaService,
-  customerId: number,
-  input: { summary: string; request?: string; type?: FeatureType },
-  now: Date = new Date(),
-): Promise<FeatureRequest | null> {
-  if (!(await mayAddRequest(prisma, customerId, now))) return null;
-  const summary = cleanSummary(input.summary);
-  return prisma.featureRequest.create({
-    data: {
-      customerId,
-      channel: 'FORM',
-      type: input.type ?? 'FEATURE',
-      request: (input.request?.trim() || summary).slice(0, REQUEST_MAX),
-      summary,
-    },
-  });
 }
 
 export type DoneChannel = 'SMS' | 'EMAIL';

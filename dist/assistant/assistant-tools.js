@@ -45,6 +45,7 @@ const customer_outbox_service_1 = require("./customer-outbox.service");
 const ai_contacts_service_1 = require("../ai-contacts/ai-contacts.service");
 const phone_number_util_1 = require("../customer-auth/phone-number.util");
 const feature_requests_store_1 = require("../feature-requests/feature-requests.store");
+const request_filer_service_1 = require("../feature-requests/request-filer.service");
 function textsToOthersPerDay() {
     const n = Number(process.env.AI_TEXTS_TO_OTHERS_PER_DAY);
     return Number.isFinite(n) && n >= 0 ? n : 10;
@@ -717,6 +718,7 @@ let AssistantTools = AssistantTools_1 = class AssistantTools {
     }
     errorsService;
     subNames;
+    requestFiler;
     logger = new common_1.Logger(AssistantTools_1.name);
     issueHandler = null;
     setIssueHandler(handler) {
@@ -1098,7 +1100,9 @@ let AssistantTools = AssistantTools_1 = class AssistantTools {
                 const request = s(a.request);
                 if (!request)
                     throw new Error('say what the customer asked for');
-                const saved = await (0, feature_requests_store_1.saveFeatureRequest)(this.prisma, {
+                if (!this.requestFiler)
+                    throw new Error('requests are not available');
+                const saved = await this.requestFiler.file({
                     scope,
                     conversationId: ctx.conversation?.id ?? null,
                     channel: ctx.conversation?.channel ?? 'BOT',
@@ -1110,7 +1114,8 @@ let AssistantTools = AssistantTools_1 = class AssistantTools {
                 return done(`Saved your request: ${saved.summary}`, {
                     ok: true,
                     requestId: saved.id,
-                    result: 'Tell the customer we noted it, the team will look at it, and they can follow it under "Building together" on the website. Do not promise it will be built.',
+                    alreadyAskedByOthers: saved.joined,
+                    result: `${saved.joined ? 'Others already asked for the same thing — say we added them to it, so it counts for more. ' : ''}Tell the customer we noted it, the team will look at it, and they can follow it — and see its place in line — under "Building together" on the website. Do not promise it will be built.`,
                 });
             }
             case 'send_text': {
@@ -1618,6 +1623,11 @@ __decorate([
     (0, common_1.Inject)(sub_names_service_1.SubNamesService),
     __metadata("design:type", sub_names_service_1.SubNamesService)
 ], AssistantTools.prototype, "subNames", void 0);
+__decorate([
+    (0, common_1.Optional)(),
+    (0, common_1.Inject)(request_filer_service_1.RequestFilerService),
+    __metadata("design:type", request_filer_service_1.RequestFilerService)
+], AssistantTools.prototype, "requestFiler", void 0);
 exports.AssistantTools = AssistantTools = AssistantTools_1 = __decorate([
     (0, common_1.Injectable)(),
     __param(12, (0, common_1.Optional)()),

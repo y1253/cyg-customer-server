@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.RECORDING_REQUEST_SCHEMA = exports.RECORDING_REQUEST_SYSTEM = exports.TRANSCRIBE_MAX_BYTES = exports.SUMMARY_SYSTEM = exports.SUMMARY_SCHEMA = exports.liveVideoKey = exports.LIVE_TOOLS = exports.BROWSER_TOOLS = exports.END_SESSION_TOOL = exports.LIVE_REQUEST_FEATURE_TOOL = exports.LOOKUP_HELP_TOOL = exports.BOOK_STATUS_TOOL = exports.TYPE_TEXT_TOOL = exports.CLICK_TOOL = exports.NAVIGATE_TOOL = exports.SCROLL_TOOL = exports.HIGHLIGHT_TOOL = exports.POINT_AT_TOOL = exports.SEE_SCREEN_TOOL = exports.HOW_A_BOOK_IS_DONE = exports.NAVIGABLE = exports.FRAME_MAX_CHARS = exports.FRAME_RESEND_MS = exports.COMMAND_TIMEOUT_MS = exports.LIVE_WARN_BEFORE_MS = exports.LIVE_MAX_MINUTES = exports.LIVE_WS_PATH = void 0;
+exports.TRANSCRIBE_MAX_BYTES = exports.liveVideoKey = exports.LIVE_TOOLS = exports.BROWSER_TOOLS = exports.END_SESSION_TOOL = exports.LIVE_REQUEST_FEATURE_TOOL = exports.LOOKUP_HELP_TOOL = exports.BOOK_STATUS_TOOL = exports.TYPE_TEXT_TOOL = exports.CLICK_TOOL = exports.NAVIGATE_TOOL = exports.SCROLL_TOOL = exports.HIGHLIGHT_TOOL = exports.POINT_AT_TOOL = exports.SEE_SCREEN_TOOL = exports.HOW_A_BOOK_IS_DONE = exports.NAVIGABLE = exports.FRAME_MAX_CHARS = exports.FRAME_RESEND_MS = exports.COMMAND_TIMEOUT_MS = exports.LIVE_WARN_BEFORE_MS = exports.LIVE_MAX_MINUTES = exports.LIVE_WS_PATH = void 0;
 exports.transcriptText = transcriptText;
 exports.parseTranscript = parseTranscript;
 exports.transcriptForSummary = transcriptForSummary;
@@ -18,10 +18,8 @@ exports.liveInstructions = liveInstructions;
 exports.liveSessionConfig = liveSessionConfig;
 exports.callIdFromLocation = callIdFromLocation;
 exports.ffmpegArgs = ffmpegArgs;
-exports.parseSummary = parseSummary;
 exports.audioArgs = audioArgs;
 exports.recordingRequestText = recordingRequestText;
-exports.parseRecordingRequest = parseRecordingRequest;
 const voice_util_1 = require("../voice/voice.util");
 exports.LIVE_WS_PATH = '/api/live/ws';
 exports.LIVE_MAX_MINUTES = 30;
@@ -271,7 +269,7 @@ function liveInstructions(input) {
         '1. Understand. Ask what they want to show you, look at the screen (see_screen when you need the details), and when they say "this" or "here" use what their mouse is on.',
         '2. When it already exists, SHOW them: navigate to the page, scroll to it, point_at / highlight the button. Use lookup_help to check how the app works before you answer; never invent a feature.',
         '3. When something looks wrong, check it: look at the screen, lookup_help, the read tools. Say plainly whether it is how the app works or looks like a bug.',
-        '4. When they want something the app cannot do, or found a real bug: ask enough to understand it, then call request_feature ONCE with a clear summary and their words. Tell them they can follow it under Building together.',
+        '4. When they want something the app cannot do, or found a real bug: ask enough to understand it, then call request_feature with a clear summary and their words — once per separate bug or wish. Tell them they can follow it, and its place in line, under Building together.',
         'ACT, DON\'T ANNOUNCE: when you are going to use a tool, call it straight away with NO words before it. Never say "let me", "I\'m going to", "one moment", "I\'ll scroll" or "let\'s head there". Never ask whether you should look, scroll, open a page, search or click when that is what they want — just do it. After the tools, say ONE short sentence about what is on their screen now or what happened.',
         'TAKING OVER: every tool runs at once — you may click and type anything the customer wants, without asking first. Never click delete, remove or disconnect unless they asked for exactly that. Sign out, password fields, the plan and payment are for the customer alone (the browser refuses them).',
         'ELEMENTS: use only ids from the NEWEST list (see_screen, navigate, click and type_text all return the page as it is now), and always give the element\'s text as listed in `label` — a wrong pair is refused. Typing into a search or pick field (a category, a name) only FILTERS: type_text returns the options, then click the one you want (or the "+ Add …" option). Nothing is chosen until you click it.',
@@ -375,7 +373,7 @@ exports.LOOKUP_HELP_TOOL = {
 };
 exports.LIVE_REQUEST_FEATURE_TOOL = {
     name: 'request_feature',
-    description: 'File what the customer wants that the app cannot do yet, or a real bug they showed you. Once per session (a second call updates it). The team will watch this session’s video with it.',
+    description: 'File what the customer wants that the app cannot do yet, or a real bug they showed you. Once per ask — a DIFFERENT bug or wish is its own call. If others already asked for the same, the customer is added to theirs. The team will watch this part of the session’s video with it.',
     parameters: {
         type: 'object',
         properties: {
@@ -487,52 +485,6 @@ function ffmpegArgs(input, output) {
 }
 const liveVideoKey = (customerId, sessionId) => `live/${customerId}/${sessionId}.mp4`;
 exports.liveVideoKey = liveVideoKey;
-exports.SUMMARY_SCHEMA = {
-    name: 'live_session_summary',
-    schema: {
-        type: 'object',
-        properties: {
-            summary: {
-                type: 'string',
-                description: 'A clear summary for the team: what the customer showed and asked, what the agent showed or answered, and how it ended. 2–6 short sentences.',
-            },
-            request: {
-                type: ['object', 'null'],
-                description: 'A new feature the customer wants, or a bug they showed — null when there is none (a question answered, a feature that already exists).',
-                properties: {
-                    summary: { type: 'string' },
-                    request: { type: 'string' },
-                },
-                required: ['summary', 'request'],
-                additionalProperties: false,
-            },
-        },
-        required: ['summary', 'request'],
-        additionalProperties: false,
-    },
-};
-exports.SUMMARY_SYSTEM = 'You summarise a recorded live-assistance session between a customer of CYG Finance (a bookkeeping web app) and its AI assistant, who could see the customer’s screen. Write for the staff who will watch the video. Be concrete: name the pages and buttons. Never add what is not in the transcript.';
-function parseSummary(raw) {
-    try {
-        const v = JSON.parse(raw);
-        if (typeof v.summary !== 'string' || !v.summary.trim())
-            return null;
-        const r = v.request;
-        return {
-            summary: v.summary.trim(),
-            request: r &&
-                typeof r === 'object' &&
-                typeof r.summary === 'string' &&
-                r.summary.trim() &&
-                typeof r.request === 'string'
-                ? { summary: r.summary.trim(), request: r.request.trim() }
-                : null,
-        };
-    }
-    catch {
-        return null;
-    }
-}
 function audioArgs(input, output) {
     return [
         '-hide_banner',
@@ -556,38 +508,5 @@ function audioArgs(input, output) {
 exports.TRANSCRIBE_MAX_BYTES = 24 * 1024 * 1024;
 function recordingRequestText(details, max) {
     return (details.trim() || 'Screen recording').slice(0, max);
-}
-exports.RECORDING_REQUEST_SYSTEM = [
-    'A customer of CYG Finance (a bookkeeping web app) recorded their screen while explaining a bug they found or a feature they want.',
-    'From what they typed and what they said, write the request for the team, as the customer would have written it themselves:',
-    '- summary: a short title, at most 12 words.',
-    '- request: the request in clear sentences, in the language they spoke — what they want or what goes wrong, where in the app, the steps they took and what they expected, when they said it.',
-    'Use only what they typed or said; never add details, causes or fixes of your own. Leave out filler, greetings and repetition.',
-].join('\n');
-exports.RECORDING_REQUEST_SCHEMA = {
-    name: 'recording_request',
-    schema: {
-        type: 'object',
-        properties: {
-            summary: { type: 'string', description: 'The title, at most 12 words.' },
-            request: {
-                type: 'string',
-                description: 'The request in clear sentences, only what they said.',
-            },
-        },
-        required: ['summary', 'request'],
-        additionalProperties: false,
-    },
-};
-function parseRecordingRequest(raw) {
-    try {
-        const v = JSON.parse(raw);
-        const summary = typeof v.summary === 'string' ? v.summary.trim() : '';
-        const request = typeof v.request === 'string' ? v.request.trim() : '';
-        return request ? { summary, request } : null;
-    }
-    catch {
-        return null;
-    }
 }
 //# sourceMappingURL=live.util.js.map

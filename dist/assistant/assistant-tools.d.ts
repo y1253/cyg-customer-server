@@ -97,6 +97,7 @@ export declare class AssistantTools {
     private get statementErrors();
     private readonly errorsService?;
     private readonly subNames?;
+    private readonly requestFiler?;
     private readonly logger;
     private issueHandler;
     setIssueHandler(handler: IssueHandler): void;

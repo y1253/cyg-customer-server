@@ -54,7 +54,13 @@ export class LiveRun {
   readonly transcript: TranscriptLine[] = [];
   page: PageSnapshot | null = null;
   pointer: PointerState | null = null;
-  featureRequestId: number | null = null;
+  /** step8: the requests the agent filed in this session, and when (seconds from the start). */
+  readonly filed: Array<{
+    id: number;
+    t: number;
+    type: 'BUG' | 'FEATURE';
+    summary: string;
+  }> = [];
   ending = false;
 
   private ws: WebSocket | null = null;
