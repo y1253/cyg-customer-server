@@ -646,6 +646,7 @@ export class FeatureRequestsService {
          WHERE fr.status IN (${Prisma.join([...MESSAGE_STATUSES])})
            AND (frc.notifiedStatus IS NULL OR frc.notifiedStatus <> fr.status)
            AND frc.notifyError IS NULL
+           AND frc.customerId IS NOT NULL
          ORDER BY frc.id ASC
          LIMIT ${BATCH}`;
       for (const d of due) {
@@ -693,8 +694,11 @@ export class FeatureRequestsService {
     }>,
     status: string,
   ): Promise<string | null> {
+    // 2026-12-13: a staff member's link (internal app) is never messaged.
+    const customerId = l.customerId;
+    if (customerId === null) return 'A staff request is never messaged.';
     const customer = await this.prisma.customer.findFirst({
-      where: { id: l.customerId, deletedAt: null },
+      where: { id: customerId, deletedAt: null },
       select: { id: true },
     });
     if (!customer) return 'The customer account no longer exists.';
@@ -710,7 +714,7 @@ export class FeatureRequestsService {
         peer: conversation?.peer ?? null,
       },
       this.messenger.smsConfigured,
-      await this.schedules.delivery(l.customerId, true),
+      await this.schedules.delivery(customerId, true),
     );
     if (!target) return 'No email address or phone number to send to.';
     const text = featureStatusText(
@@ -724,7 +728,7 @@ export class FeatureRequestsService {
         to: target.to,
         body: text,
         meta: {
-          customerId: l.customerId,
+          customerId,
           bookId: l.bookId,
           companyId: l.companyId,
           purpose: 'FEATURE_DONE',
@@ -735,7 +739,7 @@ export class FeatureRequestsService {
       if (l.bookId !== null) {
         await this.schedules.logText(
           {
-            customerId: l.customerId,
+            customerId,
             bookId: l.bookId,
             companyId: l.companyId,
           },

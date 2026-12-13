@@ -447,6 +447,7 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
          WHERE fr.status IN (${client_1.Prisma.join([...feature_requests_store_1.MESSAGE_STATUSES])})
            AND (frc.notifiedStatus IS NULL OR frc.notifiedStatus <> fr.status)
            AND frc.notifyError IS NULL
+           AND frc.customerId IS NOT NULL
          ORDER BY frc.id ASC
          LIMIT ${BATCH}`;
             for (const d of due) {
@@ -486,8 +487,11 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
         }
     }
     async notify(l, status) {
+        const customerId = l.customerId;
+        if (customerId === null)
+            return 'A staff request is never messaged.';
         const customer = await this.prisma.customer.findFirst({
-            where: { id: l.customerId, deletedAt: null },
+            where: { id: customerId, deletedAt: null },
             select: { id: true },
         });
         if (!customer)
@@ -501,7 +505,7 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
         const target = (0, feature_requests_store_1.statusTarget)({
             channel: conversation?.channel ?? 'BOT',
             peer: conversation?.peer ?? null,
-        }, this.messenger.smsConfigured, await this.schedules.delivery(l.customerId, true));
+        }, this.messenger.smsConfigured, await this.schedules.delivery(customerId, true));
         if (!target)
             return 'No email address or phone number to send to.';
         const text = (0, feature_requests_store_1.featureStatusText)(status, l.featureRequest.summary, l.featureRequest.staffNote);
@@ -511,7 +515,7 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
                 to: target.to,
                 body: text,
                 meta: {
-                    customerId: l.customerId,
+                    customerId,
                     bookId: l.bookId,
                     companyId: l.companyId,
                     purpose: 'FEATURE_DONE',
@@ -521,7 +525,7 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
                 return `The text was not sent (${outcome}).`;
             if (l.bookId !== null) {
                 await this.schedules.logText({
-                    customerId: l.customerId,
+                    customerId,
                     bookId: l.bookId,
                     companyId: l.companyId,
                 }, target.to, text);

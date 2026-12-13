@@ -190,7 +190,8 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
     );
     await this.prisma.liveSession
       .updateMany({
-        where: { status: { in: ['ACTIVE', 'PROCESSING'] } },
+        // 2026-12-13: staff recordings (`userId`) belong to the internal API.
+        where: { status: { in: ['ACTIVE', 'PROCESSING'] }, userId: null },
         data: {
           status: 'FAILED',
           error: 'The server restarted during the session.',

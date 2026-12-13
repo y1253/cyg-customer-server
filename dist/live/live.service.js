@@ -84,7 +84,7 @@ let LiveService = LiveService_1 = class LiveService {
         this.statusSub = this.voice.otherCallStatus$.subscribe((s) => this.onCallStatus(s.callSid, s.status, s.durationSec));
         await this.prisma.liveSession
             .updateMany({
-            where: { status: { in: ['ACTIVE', 'PROCESSING'] } },
+            where: { status: { in: ['ACTIVE', 'PROCESSING'] }, userId: null },
             data: {
                 status: 'FAILED',
                 error: 'The server restarted during the session.',
