@@ -14,9 +14,15 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FeatureRequestsController = void 0;
 const common_1 = require("@nestjs/common");
+const platform_express_1 = require("@nestjs/platform-express");
 const customer_jwt_guard_1 = require("../customer-auth/customer-jwt.guard");
 const create_feature_request_dto_1 = require("./dto/create-feature-request.dto");
 const feature_requests_service_1 = require("./feature-requests.service");
+const request_attachments_1 = require("./request-attachments");
+function inlineName(filename) {
+    const ascii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '');
+    return `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
 let FeatureRequestsController = class FeatureRequestsController {
     requests;
     constructor(requests) {
@@ -25,8 +31,25 @@ let FeatureRequestsController = class FeatureRequestsController {
     list(req) {
         return this.requests.listForCustomer(req.user.customerId);
     }
-    create(req, dto) {
-        return this.requests.createForCustomer(req.user.customerId, dto);
+    create(req, dto, files) {
+        return this.requests.createForCustomer(req.user.customerId, dto, files ?? []);
+    }
+    async attachment(req, attachmentId, res) {
+        const f = await this.requests.attachmentFile(req.user.customerId, attachmentId);
+        res.set({
+            'Content-Type': f.mimeType,
+            'Content-Length': String(f.size),
+            'Content-Disposition': inlineName(f.filename),
+            'Cache-Control': 'private, no-store',
+        });
+        return new common_1.StreamableFile(f.stream);
+    }
+    async removeAttachment(req, attachmentId) {
+        await this.requests.removeAttachment(req.user.customerId, attachmentId);
+        return { ok: true };
+    }
+    addAttachments(req, id, files) {
+        return this.requests.addAttachments(req.user.customerId, id, files ?? []);
     }
     remove(req, id) {
         return this.requests.removeForCustomer(req.user.customerId, id);
@@ -50,12 +73,44 @@ __decorate([
 __decorate([
     (0, common_1.Post)(),
     (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),
+    (0, common_1.UseInterceptors)((0, platform_express_1.FilesInterceptor)('files', request_attachments_1.MAX_FILES_PER_LINK, request_attachments_1.REQUEST_UPLOAD_OPTIONS)),
     __param(0, (0, common_1.Req)()),
     __param(1, (0, common_1.Body)()),
+    __param(2, (0, common_1.UploadedFiles)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, create_feature_request_dto_1.CreateFeatureRequestDto]),
+    __metadata("design:paramtypes", [Object, create_feature_request_dto_1.CreateFeatureRequestDto, Object]),
     __metadata("design:returntype", Promise)
 ], FeatureRequestsController.prototype, "create", null);
+__decorate([
+    (0, common_1.Get)('attachments/:attachmentId'),
+    (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Param)('attachmentId', common_1.ParseIntPipe)),
+    __param(2, (0, common_1.Res)({ passthrough: true })),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number, Object]),
+    __metadata("design:returntype", Promise)
+], FeatureRequestsController.prototype, "attachment", null);
+__decorate([
+    (0, common_1.Delete)('attachments/:attachmentId'),
+    (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Param)('attachmentId', common_1.ParseIntPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number]),
+    __metadata("design:returntype", Promise)
+], FeatureRequestsController.prototype, "removeAttachment", null);
+__decorate([
+    (0, common_1.Post)(':id/attachments'),
+    (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),
+    (0, common_1.UseInterceptors)((0, platform_express_1.FilesInterceptor)('files', request_attachments_1.MAX_FILES_PER_LINK, request_attachments_1.REQUEST_UPLOAD_OPTIONS)),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, common_1.UploadedFiles)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number, Object]),
+    __metadata("design:returntype", Promise)
+], FeatureRequestsController.prototype, "addAttachments", null);
 __decorate([
     (0, common_1.Delete)(':id'),
     (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),

@@ -7,6 +7,17 @@ import { ObjectStorageService } from '../storage/object-storage.service';
 import { type FeatureType } from './feature-requests.store';
 import { RequestFilerService } from './request-filer.service';
 import { RequestQueueService } from './request-queue.service';
+export interface StagedRequestFile {
+    path: string;
+    originalname: string;
+    size: number;
+}
+export interface RequestAttachmentView {
+    id: number;
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+}
 export interface RequestVideoView {
     id: number;
     status: string;
@@ -31,6 +42,7 @@ export interface FeatureRequestView {
     queueTotal: number;
     writing: boolean;
     videos: RequestVideoView[];
+    attachments: RequestAttachmentView[];
 }
 export declare function removablePieceKeys(pieces: {
     videoKey: string | null;
@@ -54,7 +66,19 @@ export declare class FeatureRequestsService {
         summary: string;
         request?: string;
         type?: FeatureType;
-    }): Promise<FeatureRequestView>;
+    }, files?: StagedRequestFile[]): Promise<FeatureRequestView>;
+    addAttachments(customerId: number, requestId: number, files: StagedRequestFile[]): Promise<FeatureRequestView>;
+    removeAttachment(customerId: number, attachmentId: number): Promise<void>;
+    attachmentFile(customerId: number, attachmentId: number): Promise<{
+        stream: NodeJS.ReadableStream;
+        size: number;
+        mimeType: string;
+        filename: string;
+    }>;
+    private ownAttachment;
+    private storeFiles;
+    private saveOnLink;
+    private deleteKeys;
     removeForCustomer(customerId: number, id: number): Promise<{
         deleted: 'REQUEST' | 'LINK';
     }>;

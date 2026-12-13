@@ -12,6 +12,7 @@ var FeatureRequestsService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FeatureRequestsService = void 0;
 exports.removablePieceKeys = removablePieceKeys;
+const promises_1 = require("fs/promises");
 const common_1 = require("@nestjs/common");
 const jwt_1 = require("@nestjs/jwt");
 const schedule_1 = require("@nestjs/schedule");
@@ -26,6 +27,7 @@ const feature_requests_store_1 = require("./feature-requests.store");
 const request_filer_service_1 = require("./request-filer.service");
 const request_queue_service_1 = require("./request-queue.service");
 const request_queue_util_1 = require("./request-queue.util");
+const request_attachments_1 = require("./request-attachments");
 const video_range_1 = require("./video-range");
 const BATCH = 20;
 const VIDEO_LINK_TTL = '30m';
@@ -37,6 +39,10 @@ const LINK_INCLUDE = {
             _count: { select: { customers: true } },
             queue: { where: { deletedAt: null }, select: { position: true } },
         },
+    },
+    attachments: {
+        orderBy: { id: 'asc' },
+        select: { id: true, filename: true, mimeType: true, sizeBytes: true },
     },
 };
 const NOTIFY_INCLUDE = {
@@ -69,6 +75,7 @@ function toView(l, book, queueTotal, videos) {
         queueTotal,
         writing: false,
         videos,
+        attachments: l.attachments,
     };
 }
 function writingView(s) {
@@ -92,6 +99,7 @@ function writingView(s) {
         queueTotal: 0,
         writing: true,
         videos: [],
+        attachments: [],
     };
 }
 let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsService {
@@ -163,23 +171,146 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             ...links.map((l) => toView(l, l.bookId !== null ? (bookName.get(l.bookId) ?? null) : null, queueTotal, videosOf.get(l.featureRequestId) ?? [])),
         ];
     }
-    async createForCustomer(customerId, input) {
-        if (!(await (0, feature_requests_store_1.mayAddRequest)(this.prisma, customerId)))
-            throw new common_1.HttpException(`You can send up to ${feature_requests_store_1.TYPED_PER_DAY} requests a day. Please try again tomorrow.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
-        const summary = (0, feature_requests_store_1.cleanSummary)(input.summary);
-        const filed = await this.filer.file({
-            scope: { customerId, bookId: null, companyId: null },
-            channel: 'FORM',
-            conversationId: null,
-            messageId: null,
-            type: input.type ?? 'FEATURE',
-            summary,
-            request: input.request?.trim() || summary,
-        });
+    async createForCustomer(customerId, input, files = []) {
+        let filed;
+        try {
+            if (!(await (0, feature_requests_store_1.mayAddRequest)(this.prisma, customerId)))
+                throw new common_1.HttpException(`You can send up to ${feature_requests_store_1.TYPED_PER_DAY} requests a day. Please try again tomorrow.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
+            checkFiles(files, 0);
+            const stored = await this.storeFiles(customerId, files);
+            try {
+                const summary = (0, feature_requests_store_1.cleanSummary)(input.summary);
+                filed = await this.filer.file({
+                    scope: { customerId, bookId: null, companyId: null },
+                    channel: 'FORM',
+                    conversationId: null,
+                    messageId: null,
+                    type: input.type ?? 'FEATURE',
+                    summary,
+                    request: input.request?.trim() || summary,
+                });
+                if (stored.length)
+                    await this.saveOnLink(filed.id, customerId, stored);
+            }
+            catch (err) {
+                await this.deleteKeys(stored.map((f) => f.storageKey));
+                throw err;
+            }
+        }
+        finally {
+            await discardStaged(files);
+        }
         const view = (await this.listForCustomer(customerId)).find((v) => v.id === filed.id);
         if (!view)
             throw new Error(`request #${filed.id} was not saved`);
         return view;
+    }
+    async addAttachments(customerId, requestId, files) {
+        try {
+            if (!files.length)
+                throw new common_1.BadRequestException('Choose a file to add.');
+            const link = await this.prisma.featureRequestCustomer.findUnique({
+                where: {
+                    featureRequestId_customerId: {
+                        featureRequestId: requestId,
+                        customerId,
+                    },
+                },
+                select: { id: true, _count: { select: { attachments: true } } },
+            });
+            if (!link)
+                throw new common_1.NotFoundException('Request not found');
+            checkFiles(files, link._count.attachments);
+            const stored = await this.storeFiles(customerId, files);
+            try {
+                await this.saveOnLink(requestId, customerId, stored);
+            }
+            catch (err) {
+                await this.deleteKeys(stored.map((f) => f.storageKey));
+                throw err;
+            }
+        }
+        finally {
+            await discardStaged(files);
+        }
+        change_feed_1.changeFeed.bump(customerId);
+        const view = (await this.listForCustomer(customerId)).find((v) => v.id === requestId);
+        if (!view)
+            throw new common_1.NotFoundException('Request not found');
+        return view;
+    }
+    async removeAttachment(customerId, attachmentId) {
+        const a = await this.ownAttachment(customerId, attachmentId);
+        await this.prisma.featureRequestAttachment.delete({ where: { id: a.id } });
+        await this.deleteKeys([a.storageKey]);
+        change_feed_1.changeFeed.bump(customerId);
+    }
+    async attachmentFile(customerId, attachmentId) {
+        const a = await this.ownAttachment(customerId, attachmentId);
+        const head = await this.storage.head(a.storageKey);
+        if (!head)
+            throw new common_1.NotFoundException('This file is no longer available');
+        return {
+            stream: await this.storage.getStream(a.storageKey),
+            size: head.size,
+            mimeType: a.mimeType,
+            filename: a.filename,
+        };
+    }
+    async ownAttachment(customerId, attachmentId) {
+        const a = await this.prisma.featureRequestAttachment.findFirst({
+            where: { id: attachmentId, link: { customerId } },
+            select: { id: true, storageKey: true, mimeType: true, filename: true },
+        });
+        if (!a)
+            throw new common_1.NotFoundException('File not found');
+        return a;
+    }
+    async storeFiles(customerId, files) {
+        const stored = [];
+        try {
+            for (const f of files) {
+                const name = (0, request_attachments_1.cleanFilename)(f.originalname);
+                const type = (0, request_attachments_1.requestFileType)(f.originalname);
+                if (!type)
+                    throw new common_1.BadRequestException((0, request_attachments_1.REFUSED_FILE_TEXT)(name));
+                const storageKey = (0, request_attachments_1.requestFileKey)(customerId, type.ext);
+                await this.storage.putFile(storageKey, f.path, type.mime);
+                stored.push({
+                    storageKey,
+                    filename: name,
+                    mimeType: type.mime,
+                    sizeBytes: f.size,
+                });
+            }
+        }
+        catch (err) {
+            await this.deleteKeys(stored.map((s) => s.storageKey));
+            throw err;
+        }
+        return stored;
+    }
+    async saveOnLink(requestId, customerId, stored) {
+        if (!stored.length)
+            return;
+        const link = await this.prisma.featureRequestCustomer.findUniqueOrThrow({
+            where: {
+                featureRequestId_customerId: {
+                    featureRequestId: requestId,
+                    customerId,
+                },
+            },
+            select: { id: true },
+        });
+        await this.prisma.featureRequestAttachment.createMany({
+            data: stored.map((s) => ({ ...s, featureRequestCustomerId: link.id })),
+        });
+    }
+    async deleteKeys(keys) {
+        for (const key of keys)
+            await this.storage
+                .delete(key)
+                .catch((err) => this.logger.warn(`request file ${key} not removed: ${err instanceof Error ? err.message : String(err)}`));
     }
     async removeForCustomer(customerId, id) {
         const outcome = await this.prisma.$transaction(async (tx) => {
@@ -200,13 +331,22 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
                         liveSession: { select: { videoKey: true } },
                     },
                 });
+                const files = await tx.featureRequestAttachment.findMany({
+                    where: { link: { featureRequestId: id } },
+                    select: { storageKey: true },
+                });
                 await tx.featureRequest.delete({ where: { id } });
                 return {
                     deleted: 'REQUEST',
                     others: [],
                     keys: removablePieceKeys(pieces),
+                    files: files.map((f) => f.storageKey),
                 };
             }
+            const files = await tx.featureRequestAttachment.findMany({
+                where: { featureRequestCustomerId: mine.id },
+                select: { storageKey: true },
+            });
             await tx.featureRequestCustomer.delete({ where: { id: mine.id } });
             if (links[0] === mine)
                 await tx.featureRequest.update({
@@ -217,8 +357,10 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
                 deleted: 'LINK',
                 others: others.map((o) => o.customerId),
                 keys: [],
+                files: files.map((f) => f.storageKey),
             };
         });
+        await this.deleteKeys(outcome.files);
         for (const key of outcome.keys)
             await this.storage
                 .delete(key)
@@ -411,4 +553,14 @@ exports.FeatureRequestsService = FeatureRequestsService = FeatureRequestsService
         object_storage_service_1.ObjectStorageService,
         jwt_1.JwtService])
 ], FeatureRequestsService);
+function checkFiles(files, already) {
+    if (already + files.length > request_attachments_1.MAX_FILES_PER_LINK)
+        throw new common_1.BadRequestException(`A request can have up to ${request_attachments_1.MAX_FILES_PER_LINK} files.`);
+    for (const f of files)
+        if (!(0, request_attachments_1.requestFileType)(f.originalname))
+            throw new common_1.BadRequestException((0, request_attachments_1.REFUSED_FILE_TEXT)((0, request_attachments_1.cleanFilename)(f.originalname)));
+}
+async function discardStaged(files) {
+    await Promise.all(files.map((f) => (0, promises_1.unlink)(f.path).catch(() => undefined)));
+}
 //# sourceMappingURL=feature-requests.service.js.map

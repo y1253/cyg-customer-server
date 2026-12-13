@@ -1,3 +1,4 @@
+import { StreamableFile } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type { CustomerRequestUser } from '../customer-auth/customer-jwt.strategy';
 import { CreateFeatureRequestDto } from './dto/create-feature-request.dto';
@@ -9,7 +10,12 @@ export declare class FeatureRequestsController {
     private readonly requests;
     constructor(requests: FeatureRequestsService);
     list(req: AuthedRequest): Promise<FeatureRequestView[]>;
-    create(req: AuthedRequest, dto: CreateFeatureRequestDto): Promise<FeatureRequestView>;
+    create(req: AuthedRequest, dto: CreateFeatureRequestDto, files: Express.Multer.File[] | undefined): Promise<FeatureRequestView>;
+    attachment(req: AuthedRequest, attachmentId: number, res: Response): Promise<StreamableFile>;
+    removeAttachment(req: AuthedRequest, attachmentId: number): Promise<{
+        ok: true;
+    }>;
+    addAttachments(req: AuthedRequest, id: number, files: Express.Multer.File[] | undefined): Promise<FeatureRequestView>;
     remove(req: AuthedRequest, id: number): Promise<{
         deleted: 'REQUEST' | 'LINK';
     }>;

@@ -11,6 +11,7 @@ function serviceWith(
     videoKey: string | null;
     liveSession: { videoKey: string | null };
   }[] = [],
+  files: string[] = [],
 ) {
   const tx = {
     featureRequestCustomer: {
@@ -22,6 +23,11 @@ function serviceWith(
       update: jest.fn().mockResolvedValue({}),
     },
     requestVideo: { findMany: jest.fn().mockResolvedValue(pieces) },
+    featureRequestAttachment: {
+      findMany: jest
+        .fn()
+        .mockResolvedValue(files.map((storageKey) => ({ storageKey }))),
+    },
   };
   const prisma = {
     $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)),
@@ -114,5 +120,39 @@ describe('FeatureRequestsService.removeForCustomer', () => {
         { videoKey: 'b', liveSession: { videoKey: 'a' } },
       ]),
     ).toEqual(['b']);
+  });
+});
+
+describe('FeatureRequestsService.removeForCustomer — their files (2026-12-13)', () => {
+  it('the only asker → every file of the request leaves R2', async () => {
+    const { service, tx, storage } = serviceWith(
+      [{ id: 1, customerId: 7, request: 'mine' }],
+      [],
+      ['requests/7/a.pdf', 'requests/7/b.png'],
+    );
+    await service.removeForCustomer(7, 9);
+    expect(tx.featureRequestAttachment.findMany).toHaveBeenCalledWith({
+      where: { link: { featureRequestId: 9 } },
+      select: { storageKey: true },
+    });
+    expect(storage.delete).toHaveBeenCalledWith('requests/7/a.pdf');
+    expect(storage.delete).toHaveBeenCalledWith('requests/7/b.png');
+  });
+
+  it('others asked too → only THEIR link’s files go', async () => {
+    const { service, tx, storage } = serviceWith(
+      [
+        { id: 1, customerId: 8, request: 'first' },
+        { id: 2, customerId: 7, request: 'mine' },
+      ],
+      [],
+      ['requests/7/a.pdf'],
+    );
+    await service.removeForCustomer(7, 9);
+    expect(tx.featureRequestAttachment.findMany).toHaveBeenCalledWith({
+      where: { featureRequestCustomerId: 2 },
+      select: { storageKey: true },
+    });
+    expect(storage.delete).toHaveBeenCalledWith('requests/7/a.pdf');
   });
 });

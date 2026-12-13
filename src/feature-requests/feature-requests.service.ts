@@ -1,4 +1,6 @@
+import { unlink } from 'fs/promises';
 import {
+  BadRequestException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -28,7 +30,29 @@ import {
 import { RequestFilerService } from './request-filer.service';
 import { RequestQueueService } from './request-queue.service';
 import { QUEUED_STATUSES } from './request-queue.util';
+import {
+  cleanFilename,
+  MAX_FILES_PER_LINK,
+  REFUSED_FILE_TEXT,
+  requestFileKey,
+  requestFileType,
+} from './request-attachments';
 import { parseRange } from './video-range';
+
+/** A file a customer uploaded with a request (multer's disk-staged file). */
+export interface StagedRequestFile {
+  path: string;
+  originalname: string;
+  size: number;
+}
+
+/** 2026-12-13: one of THIS customer's files on a request. */
+export interface RequestAttachmentView {
+  id: number;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+}
 
 /** 2026-12-12: one of THIS customer's own video pieces of a request (never anyone else's). */
 export interface RequestVideoView {
@@ -69,6 +93,8 @@ export interface FeatureRequestView {
   writing: boolean;
   /** 2026-12-12: their own recordings of it (screen recording / live session pieces). */
   videos: RequestVideoView[];
+  /** 2026-12-13: the files THEY attached to it (never anyone else's). */
+  attachments: RequestAttachmentView[];
 }
 
 const BATCH = 20;
@@ -82,6 +108,10 @@ const LINK_INCLUDE = {
       _count: { select: { customers: true } },
       queue: { where: { deletedAt: null }, select: { position: true } },
     },
+  },
+  attachments: {
+    orderBy: { id: 'asc' },
+    select: { id: true, filename: true, mimeType: true, sizeBytes: true },
   },
 } as const satisfies Prisma.FeatureRequestCustomerInclude;
 
@@ -135,6 +165,7 @@ function toView(
     queueTotal,
     writing: false,
     videos,
+    attachments: l.attachments,
   };
 }
 
@@ -164,6 +195,7 @@ function writingView(s: {
     queueTotal: 0,
     writing: true,
     videos: [],
+    attachments: [],
   };
 }
 
@@ -254,27 +286,181 @@ export class FeatureRequestsService {
   async createForCustomer(
     customerId: number,
     input: { summary: string; request?: string; type?: FeatureType },
+    files: StagedRequestFile[] = [],
   ): Promise<FeatureRequestView> {
-    if (!(await mayAddRequest(this.prisma, customerId)))
-      throw new HttpException(
-        `You can send up to ${TYPED_PER_DAY} requests a day. Please try again tomorrow.`,
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    const summary = cleanSummary(input.summary);
-    const filed = await this.filer.file({
-      scope: { customerId, bookId: null, companyId: null },
-      channel: 'FORM',
-      conversationId: null,
-      messageId: null,
-      type: input.type ?? 'FEATURE',
-      summary,
-      request: input.request?.trim() || summary,
-    });
+    let filed: { id: number };
+    try {
+      if (!(await mayAddRequest(this.prisma, customerId)))
+        throw new HttpException(
+          `You can send up to ${TYPED_PER_DAY} requests a day. Please try again tomorrow.`,
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      checkFiles(files, 0);
+      // Files first: a request filed with files that then fail to store would be half-sent.
+      const stored = await this.storeFiles(customerId, files);
+      try {
+        const summary = cleanSummary(input.summary);
+        filed = await this.filer.file({
+          scope: { customerId, bookId: null, companyId: null },
+          channel: 'FORM',
+          conversationId: null,
+          messageId: null,
+          type: input.type ?? 'FEATURE',
+          summary,
+          request: input.request?.trim() || summary,
+        });
+        // A request the AI found already asked links them — their files go on THEIR link.
+        if (stored.length) await this.saveOnLink(filed.id, customerId, stored);
+      } catch (err) {
+        await this.deleteKeys(stored.map((f) => f.storageKey));
+        throw err;
+      }
+    } finally {
+      await discardStaged(files);
+    }
     const view = (await this.listForCustomer(customerId)).find(
       (v) => v.id === filed.id,
     );
     if (!view) throw new Error(`request #${filed.id} was not saved`);
     return view;
+  }
+
+  /** 2026-12-13: more files on a request they asked (their link), at most 10 in all. */
+  async addAttachments(
+    customerId: number,
+    requestId: number,
+    files: StagedRequestFile[],
+  ): Promise<FeatureRequestView> {
+    try {
+      if (!files.length) throw new BadRequestException('Choose a file to add.');
+      const link = await this.prisma.featureRequestCustomer.findUnique({
+        where: {
+          featureRequestId_customerId: {
+            featureRequestId: requestId,
+            customerId,
+          },
+        },
+        select: { id: true, _count: { select: { attachments: true } } },
+      });
+      if (!link) throw new NotFoundException('Request not found');
+      checkFiles(files, link._count.attachments);
+      const stored = await this.storeFiles(customerId, files);
+      try {
+        await this.saveOnLink(requestId, customerId, stored);
+      } catch (err) {
+        await this.deleteKeys(stored.map((f) => f.storageKey));
+        throw err;
+      }
+    } finally {
+      await discardStaged(files);
+    }
+    changeFeed.bump(customerId);
+    const view = (await this.listForCustomer(customerId)).find(
+      (v) => v.id === requestId,
+    );
+    if (!view) throw new NotFoundException('Request not found');
+    return view;
+  }
+
+  /** 2026-12-13: one of their files goes (the row, then the R2 object). */
+  async removeAttachment(
+    customerId: number,
+    attachmentId: number,
+  ): Promise<void> {
+    const a = await this.ownAttachment(customerId, attachmentId);
+    await this.prisma.featureRequestAttachment.delete({ where: { id: a.id } });
+    await this.deleteKeys([a.storageKey]);
+    changeFeed.bump(customerId);
+  }
+
+  /** 2026-12-13: one of their own files, to open. */
+  async attachmentFile(
+    customerId: number,
+    attachmentId: number,
+  ): Promise<{
+    stream: NodeJS.ReadableStream;
+    size: number;
+    mimeType: string;
+    filename: string;
+  }> {
+    const a = await this.ownAttachment(customerId, attachmentId);
+    const head = await this.storage.head(a.storageKey);
+    if (!head) throw new NotFoundException('This file is no longer available');
+    return {
+      stream: await this.storage.getStream(a.storageKey),
+      size: head.size,
+      mimeType: a.mimeType,
+      filename: a.filename,
+    };
+  }
+
+  private async ownAttachment(customerId: number, attachmentId: number) {
+    const a = await this.prisma.featureRequestAttachment.findFirst({
+      where: { id: attachmentId, link: { customerId } },
+      select: { id: true, storageKey: true, mimeType: true, filename: true },
+    });
+    if (!a) throw new NotFoundException('File not found');
+    return a;
+  }
+
+  /** Each staged file to R2; on a failure the ones already stored are removed. */
+  private async storeFiles(
+    customerId: number,
+    files: StagedRequestFile[],
+  ): Promise<StoredRequestFile[]> {
+    const stored: StoredRequestFile[] = [];
+    try {
+      for (const f of files) {
+        const name = cleanFilename(f.originalname);
+        const type = requestFileType(f.originalname);
+        if (!type) throw new BadRequestException(REFUSED_FILE_TEXT(name));
+        const storageKey = requestFileKey(customerId, type.ext);
+        await this.storage.putFile(storageKey, f.path, type.mime);
+        stored.push({
+          storageKey,
+          filename: name,
+          mimeType: type.mime,
+          sizeBytes: f.size,
+        });
+      }
+    } catch (err) {
+      await this.deleteKeys(stored.map((s) => s.storageKey));
+      throw err;
+    }
+    return stored;
+  }
+
+  /** The rows, on the customer's own link of the request. */
+  private async saveOnLink(
+    requestId: number,
+    customerId: number,
+    stored: StoredRequestFile[],
+  ): Promise<void> {
+    if (!stored.length) return;
+    const link = await this.prisma.featureRequestCustomer.findUniqueOrThrow({
+      where: {
+        featureRequestId_customerId: {
+          featureRequestId: requestId,
+          customerId,
+        },
+      },
+      select: { id: true },
+    });
+    await this.prisma.featureRequestAttachment.createMany({
+      data: stored.map((s) => ({ ...s, featureRequestCustomerId: link.id })),
+    });
+  }
+
+  /** Best-effort: a file left in R2 costs storage, never a failed request. */
+  private async deleteKeys(keys: string[]): Promise<void> {
+    for (const key of keys)
+      await this.storage
+        .delete(key)
+        .catch((err: unknown) =>
+          this.logger.warn(
+            `request file ${key} not removed: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        );
   }
 
   /**
@@ -305,13 +491,23 @@ export class FeatureRequestsService {
             liveSession: { select: { videoKey: true } },
           },
         });
+        const files = await tx.featureRequestAttachment.findMany({
+          where: { link: { featureRequestId: id } },
+          select: { storageKey: true },
+        });
         await tx.featureRequest.delete({ where: { id } });
         return {
           deleted: 'REQUEST' as const,
           others: [] as number[],
           keys: removablePieceKeys(pieces),
+          files: files.map((f) => f.storageKey),
         };
       }
+      // Their files go with their link (the others' stay).
+      const files = await tx.featureRequestAttachment.findMany({
+        where: { featureRequestCustomerId: mine.id },
+        select: { storageKey: true },
+      });
       await tx.featureRequestCustomer.delete({ where: { id: mine.id } });
       if (links[0] === mine)
         await tx.featureRequest.update({
@@ -322,8 +518,10 @@ export class FeatureRequestsService {
         deleted: 'LINK' as const,
         others: others.map((o) => o.customerId),
         keys: [] as string[],
+        files: files.map((f) => f.storageKey),
       };
     });
+    await this.deleteKeys(outcome.files);
     for (const key of outcome.keys)
       await this.storage
         .delete(key)
@@ -554,4 +752,29 @@ export class FeatureRequestsService {
       attachments: [],
     });
   }
+}
+
+interface StoredRequestFile {
+  storageKey: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+/** At most `MAX_FILES_PER_LINK` per person per request; only the allowed types. */
+function checkFiles(files: StagedRequestFile[], already: number): void {
+  if (already + files.length > MAX_FILES_PER_LINK)
+    throw new BadRequestException(
+      `A request can have up to ${MAX_FILES_PER_LINK} files.`,
+    );
+  for (const f of files)
+    if (!requestFileType(f.originalname))
+      throw new BadRequestException(
+        REFUSED_FILE_TEXT(cleanFilename(f.originalname)),
+      );
+}
+
+/** The staged copies always go (R2 holds the file now, or it was refused). */
+async function discardStaged(files: StagedRequestFile[]): Promise<void> {
+  await Promise.all(files.map((f) => unlink(f.path).catch(() => undefined)));
 }
