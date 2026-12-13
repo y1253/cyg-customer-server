@@ -28,10 +28,20 @@ let FeatureRequestsController = class FeatureRequestsController {
     create(req, dto) {
         return this.requests.createForCustomer(req.user.customerId, dto);
     }
+    remove(req, id) {
+        return this.requests.removeForCustomer(req.user.customerId, id);
+    }
+    videoLink(req, videoId) {
+        return this.requests.videoLink(req.user.customerId, videoId);
+    }
+    async video(videoId, token, range, res) {
+        await this.requests.streamVideo(videoId, token ?? '', range, res);
+    }
 };
 exports.FeatureRequestsController = FeatureRequestsController;
 __decorate([
     (0, common_1.Get)(),
+    (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),
     __param(0, (0, common_1.Req)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [Object]),
@@ -39,15 +49,43 @@ __decorate([
 ], FeatureRequestsController.prototype, "list", null);
 __decorate([
     (0, common_1.Post)(),
+    (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),
     __param(0, (0, common_1.Req)()),
     __param(1, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [Object, create_feature_request_dto_1.CreateFeatureRequestDto]),
     __metadata("design:returntype", Promise)
 ], FeatureRequestsController.prototype, "create", null);
+__decorate([
+    (0, common_1.Delete)(':id'),
+    (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number]),
+    __metadata("design:returntype", Promise)
+], FeatureRequestsController.prototype, "remove", null);
+__decorate([
+    (0, common_1.Get)('videos/:videoId/link'),
+    (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Param)('videoId', common_1.ParseIntPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number]),
+    __metadata("design:returntype", Promise)
+], FeatureRequestsController.prototype, "videoLink", null);
+__decorate([
+    (0, common_1.Get)('videos/:videoId'),
+    __param(0, (0, common_1.Param)('videoId', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Query)('t')),
+    __param(2, (0, common_1.Headers)('range')),
+    __param(3, (0, common_1.Res)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, Object, Object, Object]),
+    __metadata("design:returntype", Promise)
+], FeatureRequestsController.prototype, "video", null);
 exports.FeatureRequestsController = FeatureRequestsController = __decorate([
     (0, common_1.Controller)('feature-requests'),
-    (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),
     __metadata("design:paramtypes", [feature_requests_service_1.FeatureRequestsService])
 ], FeatureRequestsController);
 //# sourceMappingURL=feature-requests.controller.js.map

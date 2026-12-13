@@ -4,9 +4,9 @@ import { toolsFor, WRITE_TOOL_NAMES } from '../assistant/assistant-tools';
 import {
   cleanSummary,
   DEDUPE_MS,
-  doneTarget,
-  featureDoneText,
+  featureStatusText,
   mayAddRequest,
+  statusTarget,
   SUMMARY_MAX,
   TYPED_PER_DAY,
 } from './feature-requests.store';
@@ -45,6 +45,7 @@ function filerMock(opts: {
     },
     featureRequest: {
       findMany: jest.fn().mockResolvedValue(opts.open ?? []),
+      findUnique: jest.fn().mockResolvedValue({ status: 'PLANNED' }),
       create: jest.fn(({ data }: { data: Record<string, unknown> }) => {
         created.push(data);
         return Promise.resolve({ id: 99 });
@@ -103,6 +104,7 @@ describe('RequestFilerService (step8)', () => {
           conversationId: 12,
           messageId: 40,
           channel: 'BOT',
+          notifiedStatus: 'OPEN',
         }),
       },
     });
@@ -122,7 +124,12 @@ describe('RequestFilerService (step8)', () => {
     expect(saved).toEqual({ id: 4, summary: 'Existing', joined: true, videoId: 31 });
     expect(created).toHaveLength(0);
     expect(queue.enqueue).not.toHaveBeenCalled();
-    expect(links[0]).toMatchObject({ featureRequestId: 4, customerId: 7 });
+    // 2026-12-12: told only about the NEXT change, not the status they joined at.
+    expect(links[0]).toMatchObject({
+      featureRequestId: 4,
+      customerId: 7,
+      notifiedStatus: 'PLANNED',
+    });
     expect(prisma.requestVideo.create).toHaveBeenCalledWith({
       data: {
         featureRequestId: 4,
@@ -202,38 +209,38 @@ describe('feature request helpers', () => {
     expect(cleanSummary('x'.repeat(500))).toHaveLength(SUMMARY_MAX);
   });
 
-  it('featureDoneText includes the staff note only when there is one', () => {
-    expect(featureDoneText('GST filing', null)).toContain('GST filing.');
-    expect(featureDoneText('GST filing', ' See the Taxes tab. ')).toMatch(
+  it('featureStatusText says each status and adds the staff note only when there is one', () => {
+    expect(featureStatusText('DONE', 'GST filing', null)).toContain(
+      'now available: GST filing.',
+    );
+    expect(featureStatusText('DONE', 'GST filing', ' See the Taxes tab. ')).toMatch(
       /GST filing\. See the Taxes tab\.$/,
+    );
+    expect(featureStatusText('VIEWED', 'GST filing', null)).toContain('has seen');
+    expect(featureStatusText('PLANNED', 'GST filing', null)).toContain('is planned');
+    expect(featureStatusText('DECLINED', 'GST filing', 'Sorry.')).toMatch(
+      /won't be building .*GST filing\. Sorry\.$/,
     );
   });
 
-  it('doneTarget texts back the phone that asked, else uses the preferred contact', () => {
+  it('statusTarget follows the preferred contact, else texts back the phone that asked', () => {
     const email = { channel: 'EMAIL', to: 'a@b.c' };
+    const none = { channel: null, to: null };
     expect(
-      doneTarget({ channel: 'SMS', peer: '+15145550000' }, true, email),
-    ).toEqual({
-      channel: 'SMS',
-      to: '+15145550000',
-    });
+      statusTarget({ channel: 'SMS', peer: '+15145550000' }, true, email),
+    ).toEqual({ channel: 'EMAIL', to: 'a@b.c' });
     expect(
-      doneTarget({ channel: 'SMS', peer: '+15145550000' }, false, email),
-    ).toEqual({
-      channel: 'EMAIL',
-      to: 'a@b.c',
-    });
-    expect(
-      doneTarget({ channel: 'WHATSAPP', peer: '+1514' }, true, email),
-    ).toEqual({
-      channel: 'EMAIL',
-      to: 'a@b.c',
-    });
-    expect(
-      doneTarget({ channel: 'BOT', peer: null }, true, {
-        channel: null,
-        to: null,
+      statusTarget({ channel: 'BOT', peer: null }, true, {
+        channel: 'SMS',
+        to: '+15145551111',
       }),
+    ).toEqual({ channel: 'SMS', to: '+15145551111' });
+    expect(
+      statusTarget({ channel: 'SMS', peer: '+15145550000' }, true, none),
+    ).toEqual({ channel: 'SMS', to: '+15145550000' });
+    expect(
+      statusTarget({ channel: 'SMS', peer: '+15145550000' }, false, none),
     ).toBeNull();
+    expect(statusTarget({ channel: 'BOT', peer: null }, true, none)).toBeNull();
   });
 });

@@ -41,10 +41,46 @@ export function cleanSummary(raw: string): string {
   return one.length > SUMMARY_MAX ? `${one.slice(0, SUMMARY_MAX - 1)}…` : one;
 }
 
-/** What the customer is told once staff mark the request DONE. */
-export function featureDoneText(summary: string, note: string | null): string {
+/** 2026-12-12: the statuses a customer is told about (OPEN is where every request starts). */
+export const MESSAGE_STATUSES: readonly string[] = [
+  'VIEWED',
+  'PLANNED',
+  'DONE',
+  'DECLINED',
+];
+
+/** What the customer is told when staff move their request to `status`. */
+export function featureStatusText(
+  status: string,
+  summary: string,
+  note: string | null,
+): string {
   const extra = note?.trim();
-  return `Good news from CYG Finance — what you asked for is now available: ${summary}.${extra ? ` ${extra}` : ''}`;
+  const tail = extra ? ` ${extra}` : '';
+  switch (status) {
+    case 'VIEWED':
+      return `CYG Finance: our team has seen your request — ${summary}. We'll let you know when it moves forward.${tail}`;
+    case 'PLANNED':
+      return `CYG Finance: your request is planned — ${summary}. We'll tell you when it is available.${tail}`;
+    case 'DECLINED':
+      return `CYG Finance: we won't be building your request for now — ${summary}.${tail}`;
+    default:
+      return `Good news from CYG Finance — what you asked for is now available: ${summary}.${tail}`;
+  }
+}
+
+/** The email subject for a status message. */
+export function featureStatusSubject(status: string): string {
+  switch (status) {
+    case 'VIEWED':
+      return 'We have seen your request';
+    case 'PLANNED':
+      return 'Your request is planned';
+    case 'DECLINED':
+      return 'An update on your request';
+    default:
+      return 'What you asked for is now available';
+  }
 }
 
 /**
@@ -71,24 +107,25 @@ export async function mayAddRequest(
   return recent < TYPED_PER_DAY;
 }
 
-export type DoneChannel = 'SMS' | 'EMAIL';
+export type StatusChannel = 'SMS' | 'EMAIL';
 
 /**
- * Where the "it's available now" message goes: back to the phone that asked when it came
- * by text (a reply then has context), else the customer's preferred contact. WhatsApp is
- * not used — its 24-hour window has usually closed by the time a feature ships.
+ * Where a status message goes (2026-12-12): the customer's own choice first — `preferred` is
+ * `SchedulesService.delivery(customerId, true)`, so SMS / WhatsApp / a call = a text, else
+ * email. WhatsApp itself is not used — its 24-hour window has usually closed by then. No
+ * choice we can reach → back to the phone that asked, when it came by text.
  */
-export function doneTarget(
+export function statusTarget(
   origin: { channel: string; peer: string | null },
   smsConfigured: boolean,
   preferred: { channel: string | null; to: string | null },
-): { channel: DoneChannel; to: string } | null {
-  if (origin.channel === 'SMS' && origin.peer && smsConfigured)
-    return { channel: 'SMS', to: origin.peer };
+): { channel: StatusChannel; to: string } | null {
   if (
     (preferred.channel === 'SMS' || preferred.channel === 'EMAIL') &&
     preferred.to
   )
     return { channel: preferred.channel, to: preferred.to };
+  if (origin.channel === 'SMS' && origin.peer && smsConfigured)
+    return { channel: 'SMS', to: origin.peer };
   return null;
 }

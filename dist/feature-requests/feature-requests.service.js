@@ -11,16 +11,25 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var FeatureRequestsService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FeatureRequestsService = void 0;
+exports.removablePieceKeys = removablePieceKeys;
 const common_1 = require("@nestjs/common");
+const jwt_1 = require("@nestjs/jwt");
 const schedule_1 = require("@nestjs/schedule");
+const client_1 = require("@prisma/client");
 const answer_html_1 = require("../mail/answer-html");
+const change_feed_1 = require("../assistant/change-feed");
 const customer_messenger_service_1 = require("../messaging/customer-messenger.service");
 const prisma_service_1 = require("../prisma/prisma.service");
 const schedules_service_1 = require("../schedules/schedules.service");
+const object_storage_service_1 = require("../storage/object-storage.service");
 const feature_requests_store_1 = require("./feature-requests.store");
 const request_filer_service_1 = require("./request-filer.service");
+const request_queue_service_1 = require("./request-queue.service");
 const request_queue_util_1 = require("./request-queue.util");
+const video_range_1 = require("./video-range");
 const BATCH = 20;
+const VIDEO_LINK_TTL = '30m';
+const VIDEO_TOKEN_TYPE = 'request-video';
 const iso = (d) => d?.toISOString() ?? null;
 const LINK_INCLUDE = {
     featureRequest: {
@@ -30,7 +39,15 @@ const LINK_INCLUDE = {
         },
     },
 };
-function toView(l, book, queueTotal) {
+const NOTIFY_INCLUDE = {
+    featureRequest: { select: { summary: true, staffNote: true } },
+};
+function removablePieceKeys(pieces) {
+    return pieces
+        .filter((p) => p.videoKey && p.videoKey !== p.liveSession.videoKey)
+        .map((p) => p.videoKey);
+}
+function toView(l, book, queueTotal, videos) {
     const r = l.featureRequest;
     return {
         id: r.id,
@@ -51,6 +68,7 @@ function toView(l, book, queueTotal) {
         queuePosition: r.queue[0]?.position || null,
         queueTotal,
         writing: false,
+        videos,
     };
 }
 function writingView(s) {
@@ -73,6 +91,7 @@ function writingView(s) {
         queuePosition: null,
         queueTotal: 0,
         writing: true,
+        videos: [],
     };
 }
 let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsService {
@@ -80,13 +99,19 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
     messenger;
     schedules;
     filer;
+    queue;
+    storage;
+    jwt;
     logger = new common_1.Logger(FeatureRequestsService_1.name);
     ticking = false;
-    constructor(prisma, messenger, schedules, filer) {
+    constructor(prisma, messenger, schedules, filer, queue, storage, jwt) {
         this.prisma = prisma;
         this.messenger = messenger;
         this.schedules = schedules;
         this.filer = filer;
+        this.queue = queue;
+        this.storage = storage;
+        this.jwt = jwt;
     }
     async listForCustomer(customerId) {
         const [links, queueTotal, recording] = await Promise.all([
@@ -117,9 +142,25 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             })
             : [];
         const bookName = new Map(books.map((b) => [b.id, b.name]));
+        const videos = links.length
+            ? await this.prisma.requestVideo.findMany({
+                where: {
+                    customerId,
+                    featureRequestId: { in: links.map((l) => l.featureRequestId) },
+                },
+                orderBy: { id: 'asc' },
+                select: { id: true, featureRequestId: true, status: true },
+            })
+            : [];
+        const videosOf = new Map();
+        for (const v of videos) {
+            const list = videosOf.get(v.featureRequestId) ?? [];
+            list.push({ id: v.id, status: v.status });
+            videosOf.set(v.featureRequestId, list);
+        }
         return [
             ...recording.map(writingView),
-            ...links.map((l) => toView(l, l.bookId !== null ? (bookName.get(l.bookId) ?? null) : null, queueTotal)),
+            ...links.map((l) => toView(l, l.bookId !== null ? (bookName.get(l.bookId) ?? null) : null, queueTotal, videosOf.get(l.featureRequestId) ?? [])),
         ];
     }
     async createForCustomer(customerId, input) {
@@ -140,36 +181,149 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             throw new Error(`request #${filed.id} was not saved`);
         return view;
     }
+    async removeForCustomer(customerId, id) {
+        const outcome = await this.prisma.$transaction(async (tx) => {
+            const links = await tx.featureRequestCustomer.findMany({
+                where: { featureRequestId: id },
+                orderBy: { id: 'asc' },
+                select: { id: true, customerId: true, request: true },
+            });
+            const mine = links.find((l) => l.customerId === customerId);
+            if (!mine)
+                throw new common_1.NotFoundException('Request not found');
+            const others = links.filter((l) => l !== mine);
+            if (!others.length) {
+                const pieces = await tx.requestVideo.findMany({
+                    where: { featureRequestId: id, videoKey: { not: null } },
+                    select: {
+                        videoKey: true,
+                        liveSession: { select: { videoKey: true } },
+                    },
+                });
+                await tx.featureRequest.delete({ where: { id } });
+                return {
+                    deleted: 'REQUEST',
+                    others: [],
+                    keys: removablePieceKeys(pieces),
+                };
+            }
+            await tx.featureRequestCustomer.delete({ where: { id: mine.id } });
+            if (links[0] === mine)
+                await tx.featureRequest.update({
+                    where: { id },
+                    data: { request: others[0].request },
+                });
+            return {
+                deleted: 'LINK',
+                others: others.map((o) => o.customerId),
+                keys: [],
+            };
+        });
+        for (const key of outcome.keys)
+            await this.storage
+                .delete(key)
+                .catch((err) => this.logger.warn(`request #${id}: video ${key} not removed: ${err instanceof Error ? err.message : String(err)}`));
+        await this.queue.recompute();
+        change_feed_1.changeFeed.bump(customerId);
+        for (const c of outcome.others)
+            change_feed_1.changeFeed.bump(c);
+        this.logger.log(outcome.deleted === 'REQUEST'
+            ? `customer ${customerId} deleted request #${id}`
+            : `customer ${customerId} left request #${id} (${outcome.others.length} still on it)`);
+        return { deleted: outcome.deleted };
+    }
+    async videoKeyOf(customerId, videoId) {
+        const row = await this.prisma.requestVideo.findFirst({
+            where: { id: videoId, customerId, status: 'DONE' },
+            select: { videoKey: true },
+        });
+        if (!row?.videoKey)
+            throw new common_1.NotFoundException('This video is not available');
+        return row.videoKey;
+    }
+    async videoLink(customerId, videoId) {
+        await this.videoKeyOf(customerId, videoId);
+        const t = this.jwt.sign({ typ: VIDEO_TOKEN_TYPE, sub: customerId, v: videoId }, { expiresIn: VIDEO_LINK_TTL });
+        return {
+            url: `/api/feature-requests/videos/${videoId}?t=${encodeURIComponent(t)}`,
+        };
+    }
+    async streamVideo(videoId, token, range, res) {
+        let claims;
+        try {
+            claims = this.jwt.verify(token);
+        }
+        catch {
+            throw new common_1.NotFoundException('This link has expired');
+        }
+        if (claims.typ !== VIDEO_TOKEN_TYPE ||
+            typeof claims.sub !== 'number' ||
+            claims.v !== videoId)
+            throw new common_1.NotFoundException('This link is not valid');
+        const key = await this.videoKeyOf(claims.sub, videoId);
+        const head = await this.storage.head(key);
+        if (!head)
+            throw new common_1.NotFoundException('The video is gone');
+        const r = (0, video_range_1.parseRange)(range, head.size);
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'private, no-store');
+        if (r === 'invalid') {
+            res.status(416).setHeader('Content-Range', `bytes */${head.size}`);
+            res.end();
+            return;
+        }
+        if (r) {
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${r.start}-${r.end}/${head.size}`);
+            res.setHeader('Content-Length', String(r.end - r.start + 1));
+        }
+        else {
+            res.setHeader('Content-Length', String(head.size));
+        }
+        const body = await this.storage.getStream(key, r ?? undefined);
+        await new Promise((resolve) => {
+            body.on('error', () => {
+                res.destroy();
+                resolve();
+            });
+            res.on('close', () => {
+                body.destroy();
+                resolve();
+            });
+            body.pipe(res);
+        });
+    }
     async tick() {
         if (this.ticking)
             return;
         this.ticking = true;
         try {
-            const due = await this.prisma.featureRequestCustomer.findMany({
-                where: {
-                    notifiedAt: null,
-                    notifyError: null,
-                    featureRequest: { status: 'DONE' },
-                },
-                orderBy: { id: 'asc' },
-                take: BATCH,
-                include: {
-                    featureRequest: { select: { summary: true, staffNote: true } },
-                },
-            });
-            for (const l of due) {
+            const due = await this.prisma.$queryRaw `SELECT frc.id, fr.status, frc.notifiedStatus
+          FROM FeatureRequestCustomer frc
+          JOIN FeatureRequest fr ON fr.id = frc.featureRequestId
+         WHERE fr.status IN (${client_1.Prisma.join([...feature_requests_store_1.MESSAGE_STATUSES])})
+           AND (frc.notifiedStatus IS NULL OR frc.notifiedStatus <> fr.status)
+           AND frc.notifyError IS NULL
+         ORDER BY frc.id ASC
+         LIMIT ${BATCH}`;
+            for (const d of due) {
                 const claimed = await this.prisma.featureRequestCustomer.updateMany({
                     where: {
-                        id: l.id,
-                        notifiedAt: null,
-                        featureRequest: { status: 'DONE' },
+                        id: d.id,
+                        notifiedStatus: d.notifiedStatus,
+                        featureRequest: { status: d.status },
                     },
-                    data: { notifiedAt: new Date() },
+                    data: { notifiedStatus: d.status, notifiedAt: new Date() },
                 });
                 if (!claimed.count)
                     continue;
-                const error = await this.notify(l).catch((err) => err instanceof Error ? err.message : String(err));
-                const tag = `feature request #${l.featureRequestId} (customer ${l.customerId})`;
+                const l = await this.prisma.featureRequestCustomer.findUniqueOrThrow({
+                    where: { id: d.id },
+                    include: NOTIFY_INCLUDE,
+                });
+                const error = await this.notify(l, d.status).catch((err) => err instanceof Error ? err.message : String(err));
+                const tag = `feature request #${l.featureRequestId} (customer ${l.customerId}, ${d.status})`;
                 if (error) {
                     this.logger.warn(`${tag} not sent: ${error}`);
                     await this.prisma.featureRequestCustomer.update({
@@ -178,7 +332,7 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
                     });
                 }
                 else {
-                    this.logger.log(`${tag}: customer told it is done`);
+                    this.logger.log(`${tag}: customer told`);
                 }
             }
         }
@@ -189,7 +343,7 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             this.ticking = false;
         }
     }
-    async notify(l) {
+    async notify(l, status) {
         const customer = await this.prisma.customer.findFirst({
             where: { id: l.customerId, deletedAt: null },
             select: { id: true },
@@ -202,13 +356,13 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
                 select: { channel: true, peer: true },
             })
             : null;
-        const target = (0, feature_requests_store_1.doneTarget)({
+        const target = (0, feature_requests_store_1.statusTarget)({
             channel: conversation?.channel ?? 'BOT',
             peer: conversation?.peer ?? null,
         }, this.messenger.smsConfigured, await this.schedules.delivery(l.customerId, true));
         if (!target)
             return 'No email address or phone number to send to.';
-        const text = (0, feature_requests_store_1.featureDoneText)(l.featureRequest.summary, l.featureRequest.staffNote);
+        const text = (0, feature_requests_store_1.featureStatusText)(status, l.featureRequest.summary, l.featureRequest.staffNote);
         if (target.channel === 'SMS') {
             const outcome = await this.messenger.send({
                 channel: 'SMS',
@@ -233,7 +387,7 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             return null;
         }
         return this.schedules.email(target.to, {
-            subject: 'What you asked for is now available',
+            subject: (0, feature_requests_store_1.featureStatusSubject)(status),
             text,
             html: (0, answer_html_1.answerHtml)(text),
             attachments: [],
@@ -252,6 +406,9 @@ exports.FeatureRequestsService = FeatureRequestsService = FeatureRequestsService
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         customer_messenger_service_1.CustomerMessenger,
         schedules_service_1.SchedulesService,
-        request_filer_service_1.RequestFilerService])
+        request_filer_service_1.RequestFilerService,
+        request_queue_service_1.RequestQueueService,
+        object_storage_service_1.ObjectStorageService,
+        jwt_1.JwtService])
 ], FeatureRequestsService);
 //# sourceMappingURL=feature-requests.service.js.map

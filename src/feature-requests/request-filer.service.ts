@@ -105,7 +105,13 @@ export class RequestFilerService {
       });
       if (!existing)
         await this.prisma.featureRequestCustomer
-          .create({ data: this.link(id, input, request) })
+          .create({
+            data: {
+              ...this.link(id, input, request),
+              // Told only about the NEXT change, not the status they joined at.
+              notifiedStatus: await this.statusOf(id),
+            },
+          })
           .catch((err: unknown) => {
             // Two filings at once: the other one linked them.
             if ((err as { code?: string }).code !== 'P2002') throw err;
@@ -116,7 +122,12 @@ export class RequestFilerService {
           type: input.type,
           request,
           summary,
-          customers: { create: this.linkData(input, request) },
+          customers: {
+            create: {
+              ...this.linkData(input, request),
+              notifiedStatus: 'OPEN',
+            },
+          },
         },
         select: { id: true },
       });
@@ -217,6 +228,13 @@ export class RequestFilerService {
     };
   }
 
+  private async statusOf(featureRequestId: number): Promise<string> {
+    const r = await this.prisma.featureRequest.findUnique({
+      where: { id: featureRequestId },
+      select: { status: true },
+    });
+    return r?.status ?? 'OPEN';
+  }
   private link(featureRequestId: number, input: FileRequestInput, request: string) {
     return { featureRequestId, ...this.linkData(input, request) };
   }

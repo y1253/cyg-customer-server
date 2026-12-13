@@ -9,18 +9,20 @@ export declare const DEDUPE_MS: number;
 export declare const SUMMARY_MAX = 200;
 export declare const REQUEST_MAX = 4000;
 export declare function cleanSummary(raw: string): string;
-export declare function featureDoneText(summary: string, note: string | null): string;
+export declare const MESSAGE_STATUSES: readonly string[];
+export declare function featureStatusText(status: string, summary: string, note: string | null): string;
+export declare function featureStatusSubject(status: string): string;
 export declare const TYPED_PER_DAY = 10;
 export declare const TYPED_WINDOW_MS: number;
 export declare function mayAddRequest(prisma: PrismaService, customerId: number, now?: Date): Promise<boolean>;
-export type DoneChannel = 'SMS' | 'EMAIL';
-export declare function doneTarget(origin: {
+export type StatusChannel = 'SMS' | 'EMAIL';
+export declare function statusTarget(origin: {
     channel: string;
     peer: string | null;
 }, smsConfigured: boolean, preferred: {
     channel: string | null;
     to: string | null;
 }): {
-    channel: DoneChannel;
+    channel: StatusChannel;
     to: string;
 } | null;

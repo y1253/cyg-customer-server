@@ -64,7 +64,12 @@ let RequestFilerService = RequestFilerService_1 = class RequestFilerService {
             });
             if (!existing)
                 await this.prisma.featureRequestCustomer
-                    .create({ data: this.link(id, input, request) })
+                    .create({
+                    data: {
+                        ...this.link(id, input, request),
+                        notifiedStatus: await this.statusOf(id),
+                    },
+                })
                     .catch((err) => {
                     if (err.code !== 'P2002')
                         throw err;
@@ -76,7 +81,12 @@ let RequestFilerService = RequestFilerService_1 = class RequestFilerService {
                     type: input.type,
                     request,
                     summary,
-                    customers: { create: this.linkData(input, request) },
+                    customers: {
+                        create: {
+                            ...this.linkData(input, request),
+                            notifiedStatus: 'OPEN',
+                        },
+                    },
                 },
                 select: { id: true },
             });
@@ -159,6 +169,13 @@ let RequestFilerService = RequestFilerService_1 = class RequestFilerService {
             channel: input.channel.slice(0, 12),
             request,
         };
+    }
+    async statusOf(featureRequestId) {
+        const r = await this.prisma.featureRequest.findUnique({
+            where: { id: featureRequestId },
+            select: { status: true },
+        });
+        return r?.status ?? 'OPEN';
     }
     link(featureRequestId, input, request) {
         return { featureRequestId, ...this.linkData(input, request) };

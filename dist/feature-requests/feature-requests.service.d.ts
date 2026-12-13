@@ -1,8 +1,16 @@
+import { JwtService } from '@nestjs/jwt';
+import type { Response } from 'express';
 import { CustomerMessenger } from '../messaging/customer-messenger.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SchedulesService } from '../schedules/schedules.service';
+import { ObjectStorageService } from '../storage/object-storage.service';
 import { type FeatureType } from './feature-requests.store';
 import { RequestFilerService } from './request-filer.service';
+import { RequestQueueService } from './request-queue.service';
+export interface RequestVideoView {
+    id: number;
+    status: string;
+}
 export interface FeatureRequestView {
     id: number;
     summary: string;
@@ -22,21 +30,39 @@ export interface FeatureRequestView {
     queuePosition: number | null;
     queueTotal: number;
     writing: boolean;
+    videos: RequestVideoView[];
 }
+export declare function removablePieceKeys(pieces: {
+    videoKey: string | null;
+    liveSession: {
+        videoKey: string | null;
+    };
+}[]): string[];
 export declare class FeatureRequestsService {
     private readonly prisma;
     private readonly messenger;
     private readonly schedules;
     private readonly filer;
+    private readonly queue;
+    private readonly storage;
+    private readonly jwt;
     private readonly logger;
     private ticking;
-    constructor(prisma: PrismaService, messenger: CustomerMessenger, schedules: SchedulesService, filer: RequestFilerService);
+    constructor(prisma: PrismaService, messenger: CustomerMessenger, schedules: SchedulesService, filer: RequestFilerService, queue: RequestQueueService, storage: ObjectStorageService, jwt: JwtService);
     listForCustomer(customerId: number): Promise<FeatureRequestView[]>;
     createForCustomer(customerId: number, input: {
         summary: string;
         request?: string;
         type?: FeatureType;
     }): Promise<FeatureRequestView>;
+    removeForCustomer(customerId: number, id: number): Promise<{
+        deleted: 'REQUEST' | 'LINK';
+    }>;
+    private videoKeyOf;
+    videoLink(customerId: number, videoId: number): Promise<{
+        url: string;
+    }>;
+    streamVideo(videoId: number, token: string, range: string | undefined, res: Response): Promise<void>;
     tick(): Promise<void>;
     private notify;
 }

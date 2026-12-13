@@ -38,5 +38,6 @@ export declare class RequestFilerService {
     file(input: FileRequestInput, now?: Date): Promise<FiledRequest>;
     private findSame;
     private linkData;
+    private statusOf;
     private link;
 }
