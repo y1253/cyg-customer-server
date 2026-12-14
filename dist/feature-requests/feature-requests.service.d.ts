@@ -1,10 +1,12 @@
+import { OnModuleInit } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { Response } from 'express';
 import { CustomerMessenger } from '../messaging/customer-messenger.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SchedulesService } from '../schedules/schedules.service';
 import { ObjectStorageService } from '../storage/object-storage.service';
-import { type FeatureType } from './feature-requests.store';
+import { VoiceCallsService } from '../voice/voice-calls.service';
+import { type FeatureType, type RequestContactMethod } from './feature-requests.store';
 import { RequestFilerService } from './request-filer.service';
 import { RequestQueueService } from './request-queue.service';
 export interface StagedRequestFile {
@@ -39,7 +41,8 @@ export interface FeatureRequestView {
     doneAt: string | null;
     people: number;
     queuePosition: number | null;
-    queueTotal: number;
+    contactMethod: RequestContactMethod | null;
+    defaultContact: RequestContactMethod;
     writing: boolean;
     videos: RequestVideoView[];
     attachments: RequestAttachmentView[];
@@ -50,7 +53,7 @@ export declare function removablePieceKeys(pieces: {
         videoKey: string | null;
     };
 }[]): string[];
-export declare class FeatureRequestsService {
+export declare class FeatureRequestsService implements OnModuleInit {
     private readonly prisma;
     private readonly messenger;
     private readonly schedules;
@@ -58,9 +61,11 @@ export declare class FeatureRequestsService {
     private readonly queue;
     private readonly storage;
     private readonly jwt;
+    private readonly voice;
     private readonly logger;
     private ticking;
-    constructor(prisma: PrismaService, messenger: CustomerMessenger, schedules: SchedulesService, filer: RequestFilerService, queue: RequestQueueService, storage: ObjectStorageService, jwt: JwtService);
+    constructor(prisma: PrismaService, messenger: CustomerMessenger, schedules: SchedulesService, filer: RequestFilerService, queue: RequestQueueService, storage: ObjectStorageService, jwt: JwtService, voice: VoiceCallsService);
+    onModuleInit(): void;
     listForCustomer(customerId: number): Promise<FeatureRequestView[]>;
     createForCustomer(customerId: number, input: {
         summary: string;
@@ -68,6 +73,7 @@ export declare class FeatureRequestsService {
         type?: FeatureType;
     }, files?: StagedRequestFile[]): Promise<FeatureRequestView>;
     addAttachments(customerId: number, requestId: number, files: StagedRequestFile[]): Promise<FeatureRequestView>;
+    setContact(customerId: number, requestId: number, method: RequestContactMethod | null): Promise<FeatureRequestView>;
     removeAttachment(customerId: number, attachmentId: number): Promise<void>;
     attachmentFile(customerId: number, attachmentId: number): Promise<{
         stream: NodeJS.ReadableStream;
@@ -89,4 +95,6 @@ export declare class FeatureRequestsService {
     streamVideo(videoId: number, token: string, range: string | undefined, res: Response): Promise<void>;
     tick(): Promise<void>;
     private notify;
+    private sendTo;
+    private callMissed;
 }

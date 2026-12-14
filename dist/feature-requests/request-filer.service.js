@@ -76,11 +76,17 @@ let RequestFilerService = RequestFilerService_1 = class RequestFilerService {
                 });
         }
         else {
+            const general = await this.generalize(input.scope, input.type, {
+                summary,
+                request,
+            });
             const row = await this.prisma.featureRequest.create({
                 data: {
                     type: input.type,
-                    request,
-                    summary,
+                    request: general
+                        ? general.request.slice(0, feature_requests_store_1.REQUEST_MAX)
+                        : request,
+                    summary: (general && (0, feature_requests_store_1.cleanSummary)(general.summary)) || summary,
                     customers: {
                         create: {
                             ...this.linkData(input, request),
@@ -134,30 +140,45 @@ let RequestFilerService = RequestFilerService_1 = class RequestFilerService {
         });
         if (!candidates.length)
             return null;
-        const model = this.config.get('OPENAI_ASSISTANT_MODEL')?.trim() || 'gpt-4.1';
         try {
-            const raw = await (0, ai_usage_context_1.withAiUsage)({
-                customerId: scope.customerId,
-                bookId: scope.bookId,
-                companyId: scope.companyId,
-                feature: 'REQUESTS',
-            }, () => this.openai.chat({
-                model,
-                system: request_match_util_1.MATCH_SYSTEM,
-                user: (0, request_match_util_1.matchPrompt)(type, incoming, candidates),
-                jsonSchema: {
-                    name: request_match_util_1.MATCH_SCHEMA.name,
-                    schema: request_match_util_1.MATCH_SCHEMA.schema,
-                },
-                temperature: 0,
-                timeoutMs: 45_000,
-            }));
+            const raw = await this.ask(scope, request_match_util_1.MATCH_SYSTEM, (0, request_match_util_1.matchPrompt)(type, incoming, candidates), request_match_util_1.MATCH_SCHEMA);
             return (0, request_match_util_1.parseMatch)(raw, candidates);
         }
         catch (err) {
             this.logger.warn(`request not compared: ${err instanceof Error ? err.message : String(err)}`);
             return null;
         }
+    }
+    async generalize(scope, type, incoming) {
+        if (!this.openai.configured)
+            return null;
+        try {
+            const raw = await this.ask(scope, request_match_util_1.GENERAL_SYSTEM, (0, request_match_util_1.generalPrompt)(type, incoming), request_match_util_1.GENERAL_SCHEMA);
+            return (0, request_match_util_1.parseGeneral)(raw);
+        }
+        catch (err) {
+            this.logger.warn(`request not generalized: ${err instanceof Error ? err.message : String(err)}`);
+            return null;
+        }
+    }
+    ask(scope, system, user, schema) {
+        const model = this.config.get('OPENAI_ASSISTANT_MODEL')?.trim() || 'gpt-4.1';
+        return (0, ai_usage_context_1.withAiUsage)({
+            customerId: scope.customerId,
+            bookId: scope.bookId,
+            companyId: scope.companyId,
+            feature: 'REQUESTS',
+        }, () => this.openai.chat({
+            model,
+            system,
+            user,
+            jsonSchema: {
+                name: schema.name,
+                schema: schema.schema,
+            },
+            temperature: 0,
+            timeoutMs: 45_000,
+        }));
     }
     linkData(input, request) {
         return {

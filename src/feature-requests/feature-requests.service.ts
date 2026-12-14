@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -13,23 +14,28 @@ import { Prisma } from '@prisma/client';
 import type { Response } from 'express';
 import { answerHtml } from '../mail/answer-html';
 import { changeFeed } from '../assistant/change-feed';
+import { ensureDefaultBook } from '../bookkeeping/books';
 import { CustomerMessenger } from '../messaging/customer-messenger.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SchedulesService } from '../schedules/schedules.service';
 import { ObjectStorageService } from '../storage/object-storage.service';
+import { VoiceCallsService } from '../voice/voice-calls.service';
+import { spokenScript } from '../voice/voice.util';
 import {
   cleanSummary,
+  defaultContactMethod,
   featureStatusSubject,
   featureStatusText,
   mayAddRequest,
   MESSAGE_STATUSES,
-  statusTarget,
+  statusTargets,
   TYPED_PER_DAY,
   type FeatureType,
+  type RequestContactMethod,
+  type StatusTarget,
 } from './feature-requests.store';
 import { RequestFilerService } from './request-filer.service';
 import { RequestQueueService } from './request-queue.service';
-import { QUEUED_STATUSES } from './request-queue.util';
 import {
   cleanFilename,
   MAX_FILES_PER_LINK,
@@ -82,10 +88,15 @@ export interface FeatureRequestView {
   doneAt: string | null;
   /** step8: how many people asked for it (them included). */
   people: number;
-  /** step8: its place in line (1 = next), null when it is not queued (done / declined). */
+  /**
+   * step8: its place in line (1 = next), null when it is not queued (done / declined).
+   * 2026-12-13: never how many are in line — a customer sees only their own place.
+   */
   queuePosition: number | null;
-  /** step8: how many requests are in line. */
-  queueTotal: number;
+  /** 2026-12-13: how THEY chose to hear about this request; null = their account's choice. */
+  contactMethod: RequestContactMethod | null;
+  /** 2026-12-13: what their account's choice is now (what null means). */
+  defaultContact: RequestContactMethod;
   /**
    * The AI is still writing it up: a card for a screen recording being processed (its
    * requests are filed once the AI has listened to it).
@@ -138,10 +149,19 @@ type LinkRow = Prisma.FeatureRequestCustomerGetPayload<{
   include: typeof LINK_INCLUDE;
 }>;
 
+type NotifyLink = Prisma.FeatureRequestCustomerGetPayload<{
+  include: typeof NOTIFY_INCLUDE;
+}>;
+
+/** A stored contact method; anything else = follow the account. */
+function contactOf(raw: string | null): RequestContactMethod | null {
+  return raw === 'CALL' || raw === 'SMS' || raw === 'EMAIL' ? raw : null;
+}
+
 function toView(
   l: LinkRow,
   book: string | null,
-  queueTotal: number,
+  defaultContact: RequestContactMethod,
   videos: RequestVideoView[],
 ): FeatureRequestView {
   const r = l.featureRequest;
@@ -162,7 +182,8 @@ function toView(
     doneAt: iso(r.doneAt),
     people: r._count.customers,
     queuePosition: r.queue[0]?.position || null,
-    queueTotal,
+    contactMethod: contactOf(l.contactMethod),
+    defaultContact,
     writing: false,
     videos,
     attachments: l.attachments,
@@ -170,11 +191,14 @@ function toView(
 }
 
 /** A recording still being turned into requests. */
-function writingView(s: {
-  id: number;
-  startedAt: Date;
-  updatedAt: Date;
-}): FeatureRequestView {
+function writingView(
+  s: {
+    id: number;
+    startedAt: Date;
+    updatedAt: Date;
+  },
+  defaultContact: RequestContactMethod,
+): FeatureRequestView {
   return {
     id: -s.id,
     summary: 'Screen recording',
@@ -192,7 +216,8 @@ function writingView(s: {
     doneAt: null,
     people: 1,
     queuePosition: null,
-    queueTotal: 0,
+    contactMethod: null,
+    defaultContact,
     writing: true,
     videos: [],
     attachments: [],
@@ -207,7 +232,7 @@ function writingView(s: {
  * `notifiedAt` is claimed first. step8 (2026-12-10): a request is shared by everyone who asked.
  */
 @Injectable()
-export class FeatureRequestsService {
+export class FeatureRequestsService implements OnModuleInit {
   private readonly logger = new Logger(FeatureRequestsService.name);
   private ticking = false;
 
@@ -219,21 +244,32 @@ export class FeatureRequestsService {
     private readonly queue: RequestQueueService,
     private readonly storage: ObjectStorageService,
     private readonly jwt: JwtService,
+    private readonly voice: VoiceCallsService,
   ) {}
 
+  /** 2026-12-13: a status call nobody answered is sent again by text / email. */
+  onModuleInit(): void {
+    this.voice.outboundMissed$.subscribe(({ callSid, purpose, status }) => {
+      if (purpose !== 'REQUEST_UPDATE') return;
+      void this.callMissed(callSid, status).catch((err: unknown) =>
+        this.logger.error(
+          `request status call ${callSid} fallback FAILED: ${err instanceof Error ? err.message : String(err)}`,
+        ),
+      );
+    });
+  }
+
   async listForCustomer(customerId: number): Promise<FeatureRequestView[]> {
-    const [links, queueTotal, recording] = await Promise.all([
+    const [links, customer, recording] = await Promise.all([
       this.prisma.featureRequestCustomer.findMany({
         where: { customerId },
         orderBy: { id: 'desc' },
         take: 200,
         include: LINK_INCLUDE,
       }),
-      this.prisma.requestQueue.count({
-        where: {
-          deletedAt: null,
-          featureRequest: { status: { in: [...QUEUED_STATUSES] } },
-        },
+      this.prisma.customer.findUnique({
+        where: { id: customerId },
+        select: { preferredContact: true },
       }),
       this.prisma.liveSession.findMany({
         where: { customerId, mode: 'RECORD', status: 'PROCESSING' },
@@ -269,13 +305,16 @@ export class FeatureRequestsService {
       list.push({ id: v.id, status: v.status });
       videosOf.set(v.featureRequestId, list);
     }
+    const defaultContact = defaultContactMethod(
+      customer?.preferredContact ?? null,
+    );
     return [
-      ...recording.map(writingView),
+      ...recording.map((s) => writingView(s, defaultContact)),
       ...links.map((l) =>
         toView(
           l,
           l.bookId !== null ? (bookName.get(l.bookId) ?? null) : null,
-          queueTotal,
+          defaultContact,
           videosOf.get(l.featureRequestId) ?? [],
         ),
       ),
@@ -354,6 +393,47 @@ export class FeatureRequestsService {
     } finally {
       await discardStaged(files);
     }
+    changeFeed.bump(customerId);
+    const view = (await this.listForCustomer(customerId)).find(
+      (v) => v.id === requestId,
+    );
+    if (!view) throw new NotFoundException('Request not found');
+    return view;
+  }
+
+  /**
+   * 2026-12-13: how THEY hear about this request's status — a call, a text or an email; null =
+   * back to their account's choice. A phone method needs a phone on the account, email an email.
+   */
+  async setContact(
+    customerId: number,
+    requestId: number,
+    method: RequestContactMethod | null,
+  ): Promise<FeatureRequestView> {
+    const [link, customer] = await Promise.all([
+      this.prisma.featureRequestCustomer.findUnique({
+        where: {
+          featureRequestId_customerId: {
+            featureRequestId: requestId,
+            customerId,
+          },
+        },
+        select: { id: true },
+      }),
+      this.prisma.customer.findUnique({
+        where: { id: customerId },
+        select: { email: true, phoneE164: true },
+      }),
+    ]);
+    if (!link || !customer) throw new NotFoundException('Request not found');
+    if ((method === 'CALL' || method === 'SMS') && !customer.phoneE164)
+      throw new BadRequestException('Add your phone number first.');
+    if (method === 'EMAIL' && !customer.email)
+      throw new BadRequestException('Add your email address first.');
+    await this.prisma.featureRequestCustomer.update({
+      where: { id: link.id },
+      data: { contactMethod: method },
+    });
     changeFeed.bump(customerId);
     const view = (await this.listForCustomer(customerId)).find(
       (v) => v.id === requestId,
@@ -508,12 +588,9 @@ export class FeatureRequestsService {
         where: { featureRequestCustomerId: mine.id },
         select: { storageKey: true },
       });
+      // The request's own text is the AI's general wording (2026-12-13) — it belongs to no
+      // one, so it stays as it is.
       await tx.featureRequestCustomer.delete({ where: { id: mine.id } });
-      if (links[0] === mine)
-        await tx.featureRequest.update({
-          where: { id },
-          data: { request: others[0].request },
-        });
       return {
         deleted: 'LINK' as const,
         others: others.map((o) => o.customerId),
@@ -687,19 +764,22 @@ export class FeatureRequestsService {
     }
   }
 
-  /** null = sent, else why not. */
+  /**
+   * null = sent, else why not. 2026-12-13: by the request's own contact method (else the
+   * account's), falling back down `statusTargets` — a call that cannot be placed is a text, a
+   * text that is refused an email. `noCall` = a status call just went unanswered.
+   */
   private async notify(
-    l: Prisma.FeatureRequestCustomerGetPayload<{
-      include: typeof NOTIFY_INCLUDE;
-    }>,
+    l: NotifyLink,
     status: string,
+    noCall = false,
   ): Promise<string | null> {
     // 2026-12-13: a staff member's link (internal app) is never messaged.
     const customerId = l.customerId;
     if (customerId === null) return 'A staff request is never messaged.';
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, deletedAt: null },
-      select: { id: true },
+      select: { email: true, phoneE164: true, preferredContact: true },
     });
     if (!customer) return 'The customer account no longer exists.';
     const conversation = l.conversationId
@@ -708,20 +788,63 @@ export class FeatureRequestsService {
           select: { channel: true, peer: true },
         })
       : null;
-    const target = statusTarget(
+    const method =
+      contactOf(l.contactMethod) ??
+      defaultContactMethod(customer.preferredContact);
+    const targets = statusTargets(
+      method,
+      { email: customer.email, phone: customer.phoneE164 },
+      {
+        sms: this.messenger.smsConfigured,
+        call: !noCall && method === 'CALL' && (await this.voice.canCall()),
+      },
       {
         channel: conversation?.channel ?? 'BOT',
         peer: conversation?.peer ?? null,
       },
-      this.messenger.smsConfigured,
-      await this.schedules.delivery(customerId, true),
     );
-    if (!target) return 'No email address or phone number to send to.';
+    if (!targets.length) return 'No email address or phone number to send to.';
     const text = featureStatusText(
       status,
       l.featureRequest.summary,
       l.featureRequest.staffNote,
     );
+    const errors: string[] = [];
+    for (const target of targets) {
+      const error = await this.sendTo(l, customerId, target, status, text);
+      if (error === null) return null;
+      errors.push(error);
+    }
+    return errors.join(' Then: ');
+  }
+
+  /** One try of a status message; null = sent (a call = placed). */
+  private async sendTo(
+    l: NotifyLink,
+    customerId: number,
+    target: StatusTarget,
+    status: string,
+    text: string,
+  ): Promise<string | null> {
+    if (target.channel === 'CALL') {
+      const scope =
+        l.bookId !== null
+          ? { customerId, bookId: l.bookId, companyId: l.companyId }
+          : await ensureDefaultBook(this.prisma, customerId);
+      const placed = await this.voice.callCustomer({
+        scope,
+        peer: target.to,
+        purpose: 'REQUEST_UPDATE',
+        script: spokenScript(text),
+      });
+      if ('error' in placed) return `The call was not placed (${placed.error}).`;
+      // An unanswered call finds the link by it (`callMissed`).
+      await this.prisma.featureRequestCustomer.update({
+        where: { id: l.id },
+        data: { notifyCallSid: placed.callSid },
+      });
+      return null;
+    }
     if (target.channel === 'SMS') {
       const outcome = await this.messenger.send({
         channel: 'SMS',
@@ -755,6 +878,34 @@ export class FeatureRequestsService {
       html: answerHtml(text),
       attachments: [],
     });
+  }
+
+  /** 2026-12-13: nobody answered a status call — the same message by text, else email. */
+  private async callMissed(callSid: string, status: string): Promise<void> {
+    const l = await this.prisma.featureRequestCustomer.findFirst({
+      where: { notifyCallSid: callSid },
+      include: NOTIFY_INCLUDE,
+    });
+    if (!l?.notifiedStatus) return;
+    // Cleared first: a second report of the same call never sends twice.
+    const claimed = await this.prisma.featureRequestCustomer.updateMany({
+      where: { id: l.id, notifyCallSid: callSid },
+      data: { notifyCallSid: null },
+    });
+    if (!claimed.count) return;
+    const error = await this.notify(l, l.notifiedStatus, true).catch(
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    );
+    const tag = `feature request #${l.featureRequestId} (customer ${l.customerId}, ${l.notifiedStatus})`;
+    if (error) {
+      this.logger.warn(`${tag}: call ${status}, fallback not sent: ${error}`);
+      await this.prisma.featureRequestCustomer.update({
+        where: { id: l.id },
+        data: { notifyError: `The call was not answered. ${error}`.slice(0, 512) },
+      });
+    } else {
+      this.logger.log(`${tag}: call ${status}, told by text / email instead`);
+    }
   }
 }
 

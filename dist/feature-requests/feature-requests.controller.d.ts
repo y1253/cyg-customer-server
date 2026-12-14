@@ -2,6 +2,7 @@ import { StreamableFile } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type { CustomerRequestUser } from '../customer-auth/customer-jwt.strategy';
 import { CreateFeatureRequestDto } from './dto/create-feature-request.dto';
+import { SetRequestContactDto } from './dto/set-request-contact.dto';
 import { FeatureRequestsService, type FeatureRequestView } from './feature-requests.service';
 type AuthedRequest = Request & {
     user: CustomerRequestUser;
@@ -16,6 +17,7 @@ export declare class FeatureRequestsController {
         ok: true;
     }>;
     addAttachments(req: AuthedRequest, id: number, files: Express.Multer.File[] | undefined): Promise<FeatureRequestView>;
+    setContact(req: AuthedRequest, id: number, dto: SetRequestContactDto): Promise<FeatureRequestView>;
     remove(req: AuthedRequest, id: number): Promise<{
         deleted: 'REQUEST' | 'LINK';
     }>;

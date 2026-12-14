@@ -11,10 +11,14 @@ import {
   type FeatureType,
 } from './feature-requests.store';
 import {
+  GENERAL_SCHEMA,
+  GENERAL_SYSTEM,
+  generalPrompt,
   MATCH_CANDIDATES,
   MATCH_SCHEMA,
   MATCH_SYSTEM,
   matchPrompt,
+  parseGeneral,
   parseMatch,
   type MatchCandidate,
 } from './request-match.util';
@@ -117,11 +121,18 @@ export class RequestFilerService {
             if ((err as { code?: string }).code !== 'P2002') throw err;
           });
     } else {
+      // The shared text is the AI's general wording; their own words go on their link.
+      const general = await this.generalize(input.scope, input.type, {
+        summary,
+        request,
+      });
       const row = await this.prisma.featureRequest.create({
         data: {
           type: input.type,
-          request,
-          summary,
+          request: general
+            ? general.request.slice(0, REQUEST_MAX)
+            : request,
+          summary: (general && cleanSummary(general.summary)) || summary,
           customers: {
             create: {
               ...this.linkData(input, request),
@@ -184,28 +195,12 @@ export class RequestFilerService {
         select: { id: true, summary: true, request: true },
       });
     if (!candidates.length) return null;
-    const model =
-      this.config.get<string>('OPENAI_ASSISTANT_MODEL')?.trim() || 'gpt-4.1';
     try {
-      const raw = await withAiUsage(
-        {
-          customerId: scope.customerId,
-          bookId: scope.bookId,
-          companyId: scope.companyId,
-          feature: 'REQUESTS',
-        },
-        () =>
-          this.openai.chat({
-            model,
-            system: MATCH_SYSTEM,
-            user: matchPrompt(type, incoming, candidates),
-            jsonSchema: {
-              name: MATCH_SCHEMA.name,
-              schema: MATCH_SCHEMA.schema as unknown as Record<string, unknown>,
-            },
-            temperature: 0,
-            timeoutMs: 45_000,
-          }),
+      const raw = await this.ask(
+        scope,
+        MATCH_SYSTEM,
+        matchPrompt(type, incoming, candidates),
+        MATCH_SCHEMA,
       );
       return parseMatch(raw, candidates);
     } catch (err) {
@@ -214,6 +209,59 @@ export class RequestFilerService {
       );
       return null;
     }
+  }
+
+  /** A new request's shared title + text, written general by the AI, or null (their words). */
+  private async generalize(
+    scope: RequestScope,
+    type: FeatureType,
+    incoming: { summary: string; request: string },
+  ): Promise<{ summary: string; request: string } | null> {
+    if (!this.openai.configured) return null;
+    try {
+      const raw = await this.ask(
+        scope,
+        GENERAL_SYSTEM,
+        generalPrompt(type, incoming),
+        GENERAL_SCHEMA,
+      );
+      return parseGeneral(raw);
+    } catch (err) {
+      this.logger.warn(
+        `request not generalized: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
+  }
+
+  private ask(
+    scope: RequestScope,
+    system: string,
+    user: string,
+    schema: { name: string; schema: object },
+  ): Promise<string> {
+    const model =
+      this.config.get<string>('OPENAI_ASSISTANT_MODEL')?.trim() || 'gpt-4.1';
+    return withAiUsage(
+      {
+        customerId: scope.customerId,
+        bookId: scope.bookId,
+        companyId: scope.companyId,
+        feature: 'REQUESTS',
+      },
+      () =>
+        this.openai.chat({
+          model,
+          system,
+          user,
+          jsonSchema: {
+            name: schema.name,
+            schema: schema.schema as unknown as Record<string, unknown>,
+          },
+          temperature: 0,
+          timeoutMs: 45_000,
+        }),
+    );
   }
 
   private linkData(input: FileRequestInput, request: string) {

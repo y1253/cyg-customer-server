@@ -19,14 +19,16 @@ const schedule_1 = require("@nestjs/schedule");
 const client_1 = require("@prisma/client");
 const answer_html_1 = require("../mail/answer-html");
 const change_feed_1 = require("../assistant/change-feed");
+const books_1 = require("../bookkeeping/books");
 const customer_messenger_service_1 = require("../messaging/customer-messenger.service");
 const prisma_service_1 = require("../prisma/prisma.service");
 const schedules_service_1 = require("../schedules/schedules.service");
 const object_storage_service_1 = require("../storage/object-storage.service");
+const voice_calls_service_1 = require("../voice/voice-calls.service");
+const voice_util_1 = require("../voice/voice.util");
 const feature_requests_store_1 = require("./feature-requests.store");
 const request_filer_service_1 = require("./request-filer.service");
 const request_queue_service_1 = require("./request-queue.service");
-const request_queue_util_1 = require("./request-queue.util");
 const request_attachments_1 = require("./request-attachments");
 const video_range_1 = require("./video-range");
 const BATCH = 20;
@@ -53,7 +55,10 @@ function removablePieceKeys(pieces) {
         .filter((p) => p.videoKey && p.videoKey !== p.liveSession.videoKey)
         .map((p) => p.videoKey);
 }
-function toView(l, book, queueTotal, videos) {
+function contactOf(raw) {
+    return raw === 'CALL' || raw === 'SMS' || raw === 'EMAIL' ? raw : null;
+}
+function toView(l, book, defaultContact, videos) {
     const r = l.featureRequest;
     return {
         id: r.id,
@@ -72,13 +77,14 @@ function toView(l, book, queueTotal, videos) {
         doneAt: iso(r.doneAt),
         people: r._count.customers,
         queuePosition: r.queue[0]?.position || null,
-        queueTotal,
+        contactMethod: contactOf(l.contactMethod),
+        defaultContact,
         writing: false,
         videos,
         attachments: l.attachments,
     };
 }
-function writingView(s) {
+function writingView(s, defaultContact) {
     return {
         id: -s.id,
         summary: 'Screen recording',
@@ -96,7 +102,8 @@ function writingView(s) {
         doneAt: null,
         people: 1,
         queuePosition: null,
-        queueTotal: 0,
+        contactMethod: null,
+        defaultContact,
         writing: true,
         videos: [],
         attachments: [],
@@ -110,9 +117,10 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
     queue;
     storage;
     jwt;
+    voice;
     logger = new common_1.Logger(FeatureRequestsService_1.name);
     ticking = false;
-    constructor(prisma, messenger, schedules, filer, queue, storage, jwt) {
+    constructor(prisma, messenger, schedules, filer, queue, storage, jwt, voice) {
         this.prisma = prisma;
         this.messenger = messenger;
         this.schedules = schedules;
@@ -120,20 +128,26 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
         this.queue = queue;
         this.storage = storage;
         this.jwt = jwt;
+        this.voice = voice;
+    }
+    onModuleInit() {
+        this.voice.outboundMissed$.subscribe(({ callSid, purpose, status }) => {
+            if (purpose !== 'REQUEST_UPDATE')
+                return;
+            void this.callMissed(callSid, status).catch((err) => this.logger.error(`request status call ${callSid} fallback FAILED: ${err instanceof Error ? err.message : String(err)}`));
+        });
     }
     async listForCustomer(customerId) {
-        const [links, queueTotal, recording] = await Promise.all([
+        const [links, customer, recording] = await Promise.all([
             this.prisma.featureRequestCustomer.findMany({
                 where: { customerId },
                 orderBy: { id: 'desc' },
                 take: 200,
                 include: LINK_INCLUDE,
             }),
-            this.prisma.requestQueue.count({
-                where: {
-                    deletedAt: null,
-                    featureRequest: { status: { in: [...request_queue_util_1.QUEUED_STATUSES] } },
-                },
+            this.prisma.customer.findUnique({
+                where: { id: customerId },
+                select: { preferredContact: true },
             }),
             this.prisma.liveSession.findMany({
                 where: { customerId, mode: 'RECORD', status: 'PROCESSING' },
@@ -166,9 +180,10 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             list.push({ id: v.id, status: v.status });
             videosOf.set(v.featureRequestId, list);
         }
+        const defaultContact = (0, feature_requests_store_1.defaultContactMethod)(customer?.preferredContact ?? null);
         return [
-            ...recording.map(writingView),
-            ...links.map((l) => toView(l, l.bookId !== null ? (bookName.get(l.bookId) ?? null) : null, queueTotal, videosOf.get(l.featureRequestId) ?? [])),
+            ...recording.map((s) => writingView(s, defaultContact)),
+            ...links.map((l) => toView(l, l.bookId !== null ? (bookName.get(l.bookId) ?? null) : null, defaultContact, videosOf.get(l.featureRequestId) ?? [])),
         ];
     }
     async createForCustomer(customerId, input, files = []) {
@@ -233,6 +248,38 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
         finally {
             await discardStaged(files);
         }
+        change_feed_1.changeFeed.bump(customerId);
+        const view = (await this.listForCustomer(customerId)).find((v) => v.id === requestId);
+        if (!view)
+            throw new common_1.NotFoundException('Request not found');
+        return view;
+    }
+    async setContact(customerId, requestId, method) {
+        const [link, customer] = await Promise.all([
+            this.prisma.featureRequestCustomer.findUnique({
+                where: {
+                    featureRequestId_customerId: {
+                        featureRequestId: requestId,
+                        customerId,
+                    },
+                },
+                select: { id: true },
+            }),
+            this.prisma.customer.findUnique({
+                where: { id: customerId },
+                select: { email: true, phoneE164: true },
+            }),
+        ]);
+        if (!link || !customer)
+            throw new common_1.NotFoundException('Request not found');
+        if ((method === 'CALL' || method === 'SMS') && !customer.phoneE164)
+            throw new common_1.BadRequestException('Add your phone number first.');
+        if (method === 'EMAIL' && !customer.email)
+            throw new common_1.BadRequestException('Add your email address first.');
+        await this.prisma.featureRequestCustomer.update({
+            where: { id: link.id },
+            data: { contactMethod: method },
+        });
         change_feed_1.changeFeed.bump(customerId);
         const view = (await this.listForCustomer(customerId)).find((v) => v.id === requestId);
         if (!view)
@@ -348,11 +395,6 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
                 select: { storageKey: true },
             });
             await tx.featureRequestCustomer.delete({ where: { id: mine.id } });
-            if (links[0] === mine)
-                await tx.featureRequest.update({
-                    where: { id },
-                    data: { request: others[0].request },
-                });
             return {
                 deleted: 'LINK',
                 others: others.map((o) => o.customerId),
@@ -486,13 +528,13 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             this.ticking = false;
         }
     }
-    async notify(l, status) {
+    async notify(l, status, noCall = false) {
         const customerId = l.customerId;
         if (customerId === null)
             return 'A staff request is never messaged.';
         const customer = await this.prisma.customer.findFirst({
             where: { id: customerId, deletedAt: null },
-            select: { id: true },
+            select: { email: true, phoneE164: true, preferredContact: true },
         });
         if (!customer)
             return 'The customer account no longer exists.';
@@ -502,13 +544,46 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
                 select: { channel: true, peer: true },
             })
             : null;
-        const target = (0, feature_requests_store_1.statusTarget)({
+        const method = contactOf(l.contactMethod) ??
+            (0, feature_requests_store_1.defaultContactMethod)(customer.preferredContact);
+        const targets = (0, feature_requests_store_1.statusTargets)(method, { email: customer.email, phone: customer.phoneE164 }, {
+            sms: this.messenger.smsConfigured,
+            call: !noCall && method === 'CALL' && (await this.voice.canCall()),
+        }, {
             channel: conversation?.channel ?? 'BOT',
             peer: conversation?.peer ?? null,
-        }, this.messenger.smsConfigured, await this.schedules.delivery(customerId, true));
-        if (!target)
+        });
+        if (!targets.length)
             return 'No email address or phone number to send to.';
         const text = (0, feature_requests_store_1.featureStatusText)(status, l.featureRequest.summary, l.featureRequest.staffNote);
+        const errors = [];
+        for (const target of targets) {
+            const error = await this.sendTo(l, customerId, target, status, text);
+            if (error === null)
+                return null;
+            errors.push(error);
+        }
+        return errors.join(' Then: ');
+    }
+    async sendTo(l, customerId, target, status, text) {
+        if (target.channel === 'CALL') {
+            const scope = l.bookId !== null
+                ? { customerId, bookId: l.bookId, companyId: l.companyId }
+                : await (0, books_1.ensureDefaultBook)(this.prisma, customerId);
+            const placed = await this.voice.callCustomer({
+                scope,
+                peer: target.to,
+                purpose: 'REQUEST_UPDATE',
+                script: (0, voice_util_1.spokenScript)(text),
+            });
+            if ('error' in placed)
+                return `The call was not placed (${placed.error}).`;
+            await this.prisma.featureRequestCustomer.update({
+                where: { id: l.id },
+                data: { notifyCallSid: placed.callSid },
+            });
+            return null;
+        }
         if (target.channel === 'SMS') {
             const outcome = await this.messenger.send({
                 channel: 'SMS',
@@ -539,6 +614,32 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             attachments: [],
         });
     }
+    async callMissed(callSid, status) {
+        const l = await this.prisma.featureRequestCustomer.findFirst({
+            where: { notifyCallSid: callSid },
+            include: NOTIFY_INCLUDE,
+        });
+        if (!l?.notifiedStatus)
+            return;
+        const claimed = await this.prisma.featureRequestCustomer.updateMany({
+            where: { id: l.id, notifyCallSid: callSid },
+            data: { notifyCallSid: null },
+        });
+        if (!claimed.count)
+            return;
+        const error = await this.notify(l, l.notifiedStatus, true).catch((err) => (err instanceof Error ? err.message : String(err)));
+        const tag = `feature request #${l.featureRequestId} (customer ${l.customerId}, ${l.notifiedStatus})`;
+        if (error) {
+            this.logger.warn(`${tag}: call ${status}, fallback not sent: ${error}`);
+            await this.prisma.featureRequestCustomer.update({
+                where: { id: l.id },
+                data: { notifyError: `The call was not answered. ${error}`.slice(0, 512) },
+            });
+        }
+        else {
+            this.logger.log(`${tag}: call ${status}, told by text / email instead`);
+        }
+    }
 };
 exports.FeatureRequestsService = FeatureRequestsService;
 __decorate([
@@ -555,7 +656,8 @@ exports.FeatureRequestsService = FeatureRequestsService = FeatureRequestsService
         request_filer_service_1.RequestFilerService,
         request_queue_service_1.RequestQueueService,
         object_storage_service_1.ObjectStorageService,
-        jwt_1.JwtService])
+        jwt_1.JwtService,
+        voice_calls_service_1.VoiceCallsService])
 ], FeatureRequestsService);
 function checkFiles(files, already) {
     if (already + files.length > request_attachments_1.MAX_FILES_PER_LINK)

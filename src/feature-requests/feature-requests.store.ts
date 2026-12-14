@@ -107,25 +107,61 @@ export async function mayAddRequest(
   return recent < TYPED_PER_DAY;
 }
 
-export type StatusChannel = 'SMS' | 'EMAIL';
+/**
+ * 2026-12-13: how a request's status updates reach its customer — chosen per request on
+ * Building together (`FeatureRequestCustomer.contactMethod`), NULL = their account's choice.
+ * WhatsApp is not one: its 24-hour window has usually closed by the time a status changes.
+ */
+export const REQUEST_CONTACT_METHODS = ['CALL', 'SMS', 'EMAIL'] as const;
+export type RequestContactMethod = (typeof REQUEST_CONTACT_METHODS)[number];
+
+/** What "default" means for a request: the account's preferred contact (WhatsApp = a text). */
+export function defaultContactMethod(
+  preferredContact: string | null,
+): RequestContactMethod {
+  if (preferredContact === 'CALL') return 'CALL';
+  if (preferredContact === 'SMS' || preferredContact === 'WHATSAPP')
+    return 'SMS';
+  return 'EMAIL';
+}
+
+export type StatusChannel = RequestContactMethod;
+export interface StatusTarget {
+  channel: StatusChannel;
+  to: string;
+}
 
 /**
- * Where a status message goes (2026-12-12): the customer's own choice first — `preferred` is
- * `SchedulesService.delivery(customerId, true)`, so SMS / WhatsApp / a call = a text, else
- * email. WhatsApp itself is not used — its 24-hour window has usually closed by then. No
- * choice we can reach → back to the phone that asked, when it came by text.
+ * Where a status message goes, in the order to try (2026-12-13): the request's method first,
+ * then the others we can reach — a call falls back to a text, a text to an email, an email
+ * (an account opened by phone has none) to a text. Nothing we can reach → back to the phone
+ * that asked, when it came by text. Empty = no one to tell.
  */
-export function statusTarget(
+export function statusTargets(
+  method: RequestContactMethod,
+  contact: { email: string | null; phone: string | null },
+  can: { sms: boolean; call: boolean },
   origin: { channel: string; peer: string | null },
-  smsConfigured: boolean,
-  preferred: { channel: string | null; to: string | null },
-): { channel: StatusChannel; to: string } | null {
-  if (
-    (preferred.channel === 'SMS' || preferred.channel === 'EMAIL') &&
-    preferred.to
-  )
-    return { channel: preferred.channel, to: preferred.to };
-  if (origin.channel === 'SMS' && origin.peer && smsConfigured)
-    return { channel: 'SMS', to: origin.peer };
-  return null;
+): StatusTarget[] {
+  const call =
+    can.call && contact.phone
+      ? [{ channel: 'CALL' as const, to: contact.phone }]
+      : [];
+  const sms =
+    can.sms && contact.phone
+      ? [{ channel: 'SMS' as const, to: contact.phone }]
+      : [];
+  const email = contact.email
+    ? [{ channel: 'EMAIL' as const, to: contact.email }]
+    : [];
+  const order: StatusTarget[] =
+    method === 'CALL'
+      ? [...call, ...sms, ...email]
+      : method === 'SMS'
+        ? [...sms, ...email]
+        : [...email, ...sms];
+  if (order.length) return order;
+  if (origin.channel === 'SMS' && origin.peer && can.sms)
+    return [{ channel: 'SMS', to: origin.peer }];
+  return [];
 }

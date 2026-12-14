@@ -42,6 +42,7 @@ function serviceWith(
     queue as never,
     storage as never,
     {} as never,
+    {} as never,
   );
   return { service, tx, queue, storage };
 }
@@ -68,7 +69,7 @@ describe('FeatureRequestsService.removeForCustomer', () => {
     expect(queue.recompute).toHaveBeenCalled();
   });
 
-  it('others asked too → only their link goes; the next person’s words take over', async () => {
+  it('others asked too → only their link goes; the shared (AI-written) text stays', async () => {
     const { service, tx, queue, storage } = serviceWith([
       { id: 1, customerId: 7, request: 'mine' },
       { id: 2, customerId: 8, request: 'theirs' },
@@ -79,10 +80,7 @@ describe('FeatureRequestsService.removeForCustomer', () => {
     expect(tx.featureRequestCustomer.delete).toHaveBeenCalledWith({
       where: { id: 1 },
     });
-    expect(tx.featureRequest.update).toHaveBeenCalledWith({
-      where: { id: 9 },
-      data: { request: 'theirs' },
-    });
+    expect(tx.featureRequest.update).not.toHaveBeenCalled();
     expect(tx.featureRequest.delete).not.toHaveBeenCalled();
     expect(tx.requestVideo.findMany).not.toHaveBeenCalled(); // their video stays for staff
     expect(storage.delete).not.toHaveBeenCalled();

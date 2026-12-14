@@ -17,6 +17,7 @@ const common_1 = require("@nestjs/common");
 const platform_express_1 = require("@nestjs/platform-express");
 const customer_jwt_guard_1 = require("../customer-auth/customer-jwt.guard");
 const create_feature_request_dto_1 = require("./dto/create-feature-request.dto");
+const set_request_contact_dto_1 = require("./dto/set-request-contact.dto");
 const feature_requests_service_1 = require("./feature-requests.service");
 const request_attachments_1 = require("./request-attachments");
 function inlineName(filename) {
@@ -50,6 +51,9 @@ let FeatureRequestsController = class FeatureRequestsController {
     }
     addAttachments(req, id, files) {
         return this.requests.addAttachments(req.user.customerId, id, files ?? []);
+    }
+    setContact(req, id, dto) {
+        return this.requests.setContact(req.user.customerId, id, dto.method ?? null);
     }
     remove(req, id) {
         return this.requests.removeForCustomer(req.user.customerId, id);
@@ -111,6 +115,16 @@ __decorate([
     __metadata("design:paramtypes", [Object, Number, Object]),
     __metadata("design:returntype", Promise)
 ], FeatureRequestsController.prototype, "addAttachments", null);
+__decorate([
+    (0, common_1.Patch)(':id/contact'),
+    (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number, set_request_contact_dto_1.SetRequestContactDto]),
+    __metadata("design:returntype", Promise)
+], FeatureRequestsController.prototype, "setContact", null);
 __decorate([
     (0, common_1.Delete)(':id'),
     (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),

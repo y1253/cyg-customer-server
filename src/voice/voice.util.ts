@@ -61,7 +61,9 @@ export type CallPurpose =
   /** step12c: the customer asked the AI to call someone else (`call_person`). */
   | 'THIRD_PARTY'
   /** step12f: a phone with NO account called us — the AI salesperson, no customer (`sub` 0). */
-  | 'PROSPECT';
+  | 'PROSPECT'
+  /** 2026-12-13: a status update on a request they made (Building together, contact CALL). */
+  | 'REQUEST_UPDATE';
 
 export interface VoiceTokenClaims {
   typ: string;

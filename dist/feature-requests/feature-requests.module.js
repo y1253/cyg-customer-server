@@ -13,6 +13,7 @@ const jwt_1 = require("@nestjs/jwt");
 const customer_auth_module_1 = require("../customer-auth/customer-auth.module");
 const messaging_module_1 = require("../messaging/messaging.module");
 const schedules_module_1 = require("../schedules/schedules.module");
+const voice_module_1 = require("../voice/voice.module");
 const feature_requests_controller_1 = require("./feature-requests.controller");
 const feature_requests_service_1 = require("./feature-requests.service");
 let FeatureRequestsModule = class FeatureRequestsModule {
@@ -24,6 +25,7 @@ exports.FeatureRequestsModule = FeatureRequestsModule = __decorate([
             customer_auth_module_1.CustomerAuthModule,
             messaging_module_1.MessagingModule,
             schedules_module_1.SchedulesModule,
+            voice_module_1.VoiceModule,
             jwt_1.JwtModule.registerAsync({
                 inject: [config_1.ConfigService],
                 useFactory: (config) => ({

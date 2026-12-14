@@ -4,6 +4,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { CustomerAuthModule } from '../customer-auth/customer-auth.module';
 import { MessagingModule } from '../messaging/messaging.module';
 import { SchedulesModule } from '../schedules/schedules.module';
+import { VoiceModule } from '../voice/voice.module';
 import { FeatureRequestsController } from './feature-requests.controller';
 import { FeatureRequestsService } from './feature-requests.service';
 
@@ -18,6 +19,8 @@ import { FeatureRequestsService } from './feature-requests.service';
     CustomerAuthModule,
     MessagingModule,
     SchedulesModule,
+    // 2026-12-13: a status update by phone call.
+    VoiceModule,
     // The video links (2026-12-09, back 2026-12-12) — the customer secret, like every customer token.
     JwtModule.registerAsync({
       inject: [ConfigService],

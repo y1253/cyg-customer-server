@@ -15,14 +15,21 @@ export declare function featureStatusSubject(status: string): string;
 export declare const TYPED_PER_DAY = 10;
 export declare const TYPED_WINDOW_MS: number;
 export declare function mayAddRequest(prisma: PrismaService, customerId: number, now?: Date): Promise<boolean>;
-export type StatusChannel = 'SMS' | 'EMAIL';
-export declare function statusTarget(origin: {
-    channel: string;
-    peer: string | null;
-}, smsConfigured: boolean, preferred: {
-    channel: string | null;
-    to: string | null;
-}): {
+export declare const REQUEST_CONTACT_METHODS: readonly ["CALL", "SMS", "EMAIL"];
+export type RequestContactMethod = (typeof REQUEST_CONTACT_METHODS)[number];
+export declare function defaultContactMethod(preferredContact: string | null): RequestContactMethod;
+export type StatusChannel = RequestContactMethod;
+export interface StatusTarget {
     channel: StatusChannel;
     to: string;
-} | null;
+}
+export declare function statusTargets(method: RequestContactMethod, contact: {
+    email: string | null;
+    phone: string | null;
+}, can: {
+    sms: boolean;
+    call: boolean;
+}, origin: {
+    channel: string;
+    peer: string | null;
+}): StatusTarget[];

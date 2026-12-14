@@ -37,6 +37,8 @@ export declare class RequestFilerService {
     constructor(prisma: PrismaService, openai: OpenAiClient, config: ConfigService, queue: RequestQueueService);
     file(input: FileRequestInput, now?: Date): Promise<FiledRequest>;
     private findSame;
+    private generalize;
+    private ask;
     private linkData;
     private statusOf;
     private link;

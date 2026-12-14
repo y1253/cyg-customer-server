@@ -4,9 +4,10 @@ import { toolsFor, WRITE_TOOL_NAMES } from '../assistant/assistant-tools';
 import {
   cleanSummary,
   DEDUPE_MS,
+  defaultContactMethod,
   featureStatusText,
   mayAddRequest,
-  statusTarget,
+  statusTargets,
   SUMMARY_MAX,
   TYPED_PER_DAY,
 } from './feature-requests.store';
@@ -93,7 +94,8 @@ describe('RequestFilerService (step8)', () => {
     const { filer, created, queue, openai } = filerMock({});
     const saved = await filer.file(input);
     expect(saved).toEqual({ id: 99, summary: 'New one', joined: false, videoId: null });
-    expect(openai.chat).not.toHaveBeenCalled(); // nothing to compare with
+    // Nothing to compare with — the one AI call writes the general text (unreadable here).
+    expect(openai.chat).toHaveBeenCalledTimes(1);
     expect(created[0]).toMatchObject({
       type: 'BUG',
       summary: 'Ledger save does nothing',
@@ -110,6 +112,31 @@ describe('RequestFilerService (step8)', () => {
     });
     expect(queue.enqueue).toHaveBeenCalledWith(99, 'BUG');
     expect(queue.recompute).toHaveBeenCalled();
+  });
+
+  it('a new request gets the AI’s general text; their own words stay on their link (2026-12-13)', async () => {
+    const { filer, created, openai } = filerMock({});
+    openai.chat.mockResolvedValue(
+      '{"summary":"Saving on the ledger does nothing","request":"Pressing Save on the ledger does nothing."}',
+    );
+    await filer.file(input);
+    expect(created[0]).toMatchObject({
+      summary: 'Saving on the ledger does nothing',
+      request: 'Pressing Save on the ledger does nothing.',
+      customers: {
+        create: expect.objectContaining({ request: input.request }),
+      },
+    });
+  });
+
+  it('the AI cannot write it → their own words are the shared text too', async () => {
+    const { filer, created, openai } = filerMock({});
+    openai.chat.mockRejectedValue(new Error('down'));
+    await filer.file(input);
+    expect(created[0]).toMatchObject({
+      summary: input.summary,
+      request: input.request,
+    });
   });
 
   it('the AI finds the same open request → the customer joins it, with the video', async () => {
@@ -223,24 +250,38 @@ describe('feature request helpers', () => {
     );
   });
 
-  it('statusTarget follows the preferred contact, else texts back the phone that asked', () => {
+  it('defaultContactMethod maps the account choice (WhatsApp = a text, none = email)', () => {
+    expect(defaultContactMethod('CALL')).toBe('CALL');
+    expect(defaultContactMethod('SMS')).toBe('SMS');
+    expect(defaultContactMethod('WHATSAPP')).toBe('SMS');
+    expect(defaultContactMethod('EMAIL')).toBe('EMAIL');
+    expect(defaultContactMethod(null)).toBe('EMAIL');
+  });
+
+  it('statusTargets puts the chosen method first, then the fallbacks', () => {
+    const both = { email: 'a@b.c', phone: '+15145551111' };
+    const all = { sms: true, call: true };
+    const bot = { channel: 'BOT', peer: null };
+    const call = { channel: 'CALL', to: '+15145551111' };
+    const sms = { channel: 'SMS', to: '+15145551111' };
     const email = { channel: 'EMAIL', to: 'a@b.c' };
-    const none = { channel: null, to: null };
-    expect(
-      statusTarget({ channel: 'SMS', peer: '+15145550000' }, true, email),
-    ).toEqual({ channel: 'EMAIL', to: 'a@b.c' });
-    expect(
-      statusTarget({ channel: 'BOT', peer: null }, true, {
-        channel: 'SMS',
-        to: '+15145551111',
-      }),
-    ).toEqual({ channel: 'SMS', to: '+15145551111' });
-    expect(
-      statusTarget({ channel: 'SMS', peer: '+15145550000' }, true, none),
-    ).toEqual({ channel: 'SMS', to: '+15145550000' });
-    expect(
-      statusTarget({ channel: 'SMS', peer: '+15145550000' }, false, none),
-    ).toBeNull();
-    expect(statusTarget({ channel: 'BOT', peer: null }, true, none)).toBeNull();
+    expect(statusTargets('CALL', both, all, bot)).toEqual([call, sms, email]);
+    expect(statusTargets('SMS', both, all, bot)).toEqual([sms, email]);
+    expect(statusTargets('EMAIL', both, all, bot)).toEqual([email, sms]);
+    // Calls off → a text; texts off too → the email.
+    expect(statusTargets('CALL', both, { sms: true, call: false }, bot)).toEqual([sms, email]);
+    expect(statusTargets('CALL', both, { sms: false, call: false }, bot)).toEqual([email]);
+    // An account opened by phone has no email: email → a text.
+    expect(statusTargets('EMAIL', { email: null, phone: '+15145551111' }, all, bot)).toEqual([sms]);
+  });
+
+  it('statusTargets texts back the phone that asked when nothing else reaches them', () => {
+    const none = { email: null, phone: null };
+    const sms = { channel: 'SMS', peer: '+15145550000' };
+    expect(statusTargets('EMAIL', none, { sms: true, call: true }, sms)).toEqual([
+      { channel: 'SMS', to: '+15145550000' },
+    ]);
+    expect(statusTargets('EMAIL', none, { sms: false, call: true }, sms)).toEqual([]);
+    expect(statusTargets('CALL', none, { sms: true, call: true }, { channel: 'BOT', peer: null })).toEqual([]);
   });
 });

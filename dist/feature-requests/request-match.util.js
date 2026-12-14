@@ -1,7 +1,9 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.MATCH_SCHEMA = exports.MATCH_SYSTEM = exports.MATCH_CANDIDATES = void 0;
+exports.GENERAL_SCHEMA = exports.GENERAL_SYSTEM = exports.MATCH_SCHEMA = exports.MATCH_SYSTEM = exports.MATCH_CANDIDATES = void 0;
 exports.matchPrompt = matchPrompt;
+exports.generalPrompt = generalPrompt;
+exports.parseGeneral = parseGeneral;
 exports.parseMatch = parseMatch;
 exports.MATCH_CANDIDATES = 200;
 const WORDS_PER_CANDIDATE = 300;
@@ -35,6 +37,43 @@ function matchPrompt(type, incoming, candidates) {
         `OPEN ${kind.toUpperCase()}S`,
         ...candidates.map((c) => `#${c.id} · ${clip(c.summary, 200)} · ${clip(c.request, WORDS_PER_CANDIDATE)}`),
     ].join('\n');
+}
+exports.GENERAL_SYSTEM = `You write the shared entry for a bug report or feature request that a person sent to CYG Finance (a bookkeeping web app). Several people may ask for the same thing in their own words; this entry stands for all of them.
+Rewrite it as ONE general request for the product team: neutral, third person, in English — what goes wrong or what is wanted, and where in the app.
+Leave out the person's name, their book / company / payee names, amounts, dates, greetings and filler. Never add details, causes or fixes they did not give.
+summary: a short title, at most 12 words. request: one to four clear sentences.`;
+exports.GENERAL_SCHEMA = {
+    name: 'request_general',
+    schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+            summary: { type: 'string' },
+            request: { type: 'string' },
+        },
+        required: ['summary', 'request'],
+    },
+};
+function generalPrompt(type, incoming) {
+    const kind = type === 'BUG' ? 'BUG REPORT' : 'FEATURE REQUEST';
+    return [
+        kind,
+        `Title: ${clip(incoming.summary, 200)}`,
+        `Details: ${clip(incoming.request, 2_000)}`,
+    ].join('\n');
+}
+function parseGeneral(raw) {
+    let data;
+    try {
+        data = JSON.parse(raw);
+    }
+    catch {
+        return null;
+    }
+    const v = data;
+    const summary = typeof v?.summary === 'string' ? v.summary.trim() : '';
+    const request = typeof v?.request === 'string' ? v.request.trim() : '';
+    return summary && request ? { summary, request } : null;
 }
 function parseMatch(raw, candidates) {
     let data;

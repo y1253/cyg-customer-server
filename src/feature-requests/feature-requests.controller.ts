@@ -6,6 +6,7 @@ import {
   Headers,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Query,
   Req,
@@ -20,6 +21,7 @@ import type { Request, Response } from 'express';
 import { CustomerJwtGuard } from '../customer-auth/customer-jwt.guard';
 import type { CustomerRequestUser } from '../customer-auth/customer-jwt.strategy';
 import { CreateFeatureRequestDto } from './dto/create-feature-request.dto';
+import { SetRequestContactDto } from './dto/set-request-contact.dto';
 import {
   FeatureRequestsService,
   type FeatureRequestView,
@@ -41,7 +43,7 @@ type AuthedRequest = Request & { user: CustomerRequestUser };
  * step12e: `/api/feature-requests` — the customer's "Building together" page: the list, and a
  * request typed there directly (the AI's `request_feature` saves the others). 2026-12-12:
  * deleting their own request, and playing their own videos of it. 2026-12-13: files they attach
- * (with a typed request, or later from its card).
+ * (with a typed request, or later from its card), and how each request's status reaches them.
  */
 @Controller('feature-requests')
 export class FeatureRequestsController {
@@ -114,6 +116,21 @@ export class FeatureRequestsController {
     @UploadedFiles() files: Express.Multer.File[] | undefined,
   ): Promise<FeatureRequestView> {
     return this.requests.addAttachments(req.user.customerId, id, files ?? []);
+  }
+
+  /** 2026-12-13: how they hear about this request's status (null = their account's choice). */
+  @Patch(':id/contact')
+  @UseGuards(CustomerJwtGuard)
+  setContact(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SetRequestContactDto,
+  ): Promise<FeatureRequestView> {
+    return this.requests.setContact(
+      req.user.customerId,
+      id,
+      dto.method ?? null,
+    );
   }
 
   /** The only one who asked → the request goes; else only their link. */

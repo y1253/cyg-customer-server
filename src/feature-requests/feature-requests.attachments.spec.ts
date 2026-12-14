@@ -20,7 +20,9 @@ function setup(opts: { joinedLinkId?: number; existing?: number } = {}) {
       findFirst: jest.fn(),
       delete: jest.fn().mockResolvedValue({}),
     },
-    requestQueue: { count: jest.fn().mockResolvedValue(0) },
+    customer: {
+      findUnique: jest.fn().mockResolvedValue({ preferredContact: null }),
+    },
     liveSession: { findMany: jest.fn().mockResolvedValue([]) },
     requestVideo: { findMany: jest.fn().mockResolvedValue([]) },
     book: { findMany: jest.fn().mockResolvedValue([]) },
@@ -37,6 +39,7 @@ function setup(opts: { joinedLinkId?: number; existing?: number } = {}) {
     filer as never,
     {} as never,
     storage as never,
+    {} as never,
     {} as never,
   );
   return { service, prisma, filer, storage };

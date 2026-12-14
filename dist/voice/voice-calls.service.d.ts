@@ -22,6 +22,8 @@ export interface VoiceSettings {
 export interface OutboundMissed {
     runId: number | null;
     aiRunId: number | null;
+    callSid: string;
+    purpose: string;
     status: string;
 }
 export interface CallView {

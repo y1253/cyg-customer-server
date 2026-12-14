@@ -529,7 +529,9 @@ export class VoiceSession implements LiveCall {
         ? 'They called our number.'
         : claims.purpose === 'REQUESTED'
           ? 'We called them because they asked us to (what about is below); help them with it, then answer their questions.'
-          : 'We called them to deliver a scheduled message; after it, answer their questions.',
+          : claims.purpose === 'REQUEST_UPDATE'
+            ? 'We called them with an update on a bug report or feature request they made (the message is below); say it, then answer their questions.'
+            : 'We called them to deliver a scheduled message; after it, answer their questions.',
       `The call ends after ${this.settings!.maxMinutes} minutes.`,
       // ⚠️ "Switch at once" switched to Hebrew over a garbled noise transcribed as a foreign
       // word (2026-10-28): a phone line's noise transcribes as fragments of any language.

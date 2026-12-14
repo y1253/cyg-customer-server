@@ -621,10 +621,14 @@ let VoiceCallsService = VoiceCallsService_1 = class VoiceCallsService {
         if (terminal &&
             !call.answeredAt &&
             (status === 'NO_ANSWER' || status === 'FAILED') &&
-            (call.scheduleRunId || call.aiScheduleRunId)) {
+            (call.scheduleRunId ||
+                call.aiScheduleRunId ||
+                call.purpose === 'REQUEST_UPDATE')) {
             this.outboundMissed$.next({
                 runId: call.scheduleRunId,
                 aiRunId: call.aiScheduleRunId,
+                callSid: call.callSid,
+                purpose: call.purpose,
                 status: rawStatus,
             });
         }

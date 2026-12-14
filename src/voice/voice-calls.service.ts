@@ -54,10 +54,13 @@ export interface VoiceSettings {
 /**
  * An outbound schedule call that never reached the customer (they get a text / email
  * instead): a built-in schedule's run (`runId`) or, step12b, an AI schedule's (`aiRunId`).
+ * 2026-12-13: or a request's status update (`purpose` REQUEST_UPDATE, found by `callSid`).
  */
 export interface OutboundMissed {
   runId: number | null;
   aiRunId: number | null;
+  callSid: string;
+  purpose: string;
   status: string;
 }
 
@@ -892,11 +895,15 @@ export class VoiceCallsService implements OnModuleInit {
       terminal &&
       !call.answeredAt &&
       (status === 'NO_ANSWER' || status === 'FAILED') &&
-      (call.scheduleRunId || call.aiScheduleRunId)
+      (call.scheduleRunId ||
+        call.aiScheduleRunId ||
+        call.purpose === 'REQUEST_UPDATE')
     ) {
       this.outboundMissed$.next({
         runId: call.scheduleRunId,
         aiRunId: call.aiScheduleRunId,
+        callSid: call.callSid,
+        purpose: call.purpose,
         status: rawStatus,
       });
     }

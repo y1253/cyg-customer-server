@@ -1,12 +1,13 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.TYPED_WINDOW_MS = exports.TYPED_PER_DAY = exports.MESSAGE_STATUSES = exports.REQUEST_MAX = exports.SUMMARY_MAX = exports.DEDUPE_MS = exports.INCOMPLETE_STATUSES = exports.FEATURE_TYPES = exports.FEATURE_STATUSES = void 0;
+exports.REQUEST_CONTACT_METHODS = exports.TYPED_WINDOW_MS = exports.TYPED_PER_DAY = exports.MESSAGE_STATUSES = exports.REQUEST_MAX = exports.SUMMARY_MAX = exports.DEDUPE_MS = exports.INCOMPLETE_STATUSES = exports.FEATURE_TYPES = exports.FEATURE_STATUSES = void 0;
 exports.cleanType = cleanType;
 exports.cleanSummary = cleanSummary;
 exports.featureStatusText = featureStatusText;
 exports.featureStatusSubject = featureStatusSubject;
 exports.mayAddRequest = mayAddRequest;
-exports.statusTarget = statusTarget;
+exports.defaultContactMethod = defaultContactMethod;
+exports.statusTargets = statusTargets;
 exports.FEATURE_STATUSES = [
     'OPEN',
     'VIEWED',
@@ -74,12 +75,33 @@ async function mayAddRequest(prisma, customerId, now = new Date()) {
     });
     return recent < exports.TYPED_PER_DAY;
 }
-function statusTarget(origin, smsConfigured, preferred) {
-    if ((preferred.channel === 'SMS' || preferred.channel === 'EMAIL') &&
-        preferred.to)
-        return { channel: preferred.channel, to: preferred.to };
-    if (origin.channel === 'SMS' && origin.peer && smsConfigured)
-        return { channel: 'SMS', to: origin.peer };
-    return null;
+exports.REQUEST_CONTACT_METHODS = ['CALL', 'SMS', 'EMAIL'];
+function defaultContactMethod(preferredContact) {
+    if (preferredContact === 'CALL')
+        return 'CALL';
+    if (preferredContact === 'SMS' || preferredContact === 'WHATSAPP')
+        return 'SMS';
+    return 'EMAIL';
+}
+function statusTargets(method, contact, can, origin) {
+    const call = can.call && contact.phone
+        ? [{ channel: 'CALL', to: contact.phone }]
+        : [];
+    const sms = can.sms && contact.phone
+        ? [{ channel: 'SMS', to: contact.phone }]
+        : [];
+    const email = contact.email
+        ? [{ channel: 'EMAIL', to: contact.email }]
+        : [];
+    const order = method === 'CALL'
+        ? [...call, ...sms, ...email]
+        : method === 'SMS'
+            ? [...sms, ...email]
+            : [...email, ...sms];
+    if (order.length)
+        return order;
+    if (origin.channel === 'SMS' && origin.peer && can.sms)
+        return [{ channel: 'SMS', to: origin.peer }];
+    return [];
 }
 //# sourceMappingURL=feature-requests.store.js.map
