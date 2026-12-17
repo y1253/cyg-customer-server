@@ -24,6 +24,7 @@ const prisma_service_1 = require("../prisma/prisma.service");
 const opening_balance_query_1 = require("./opening-balance.query");
 const opening_balance_util_1 = require("./opening-balance.util");
 const splits_util_1 = require("./splits.util");
+const accruals_util_1 = require("./accruals.util");
 const statement_label_1 = require("./statement-label");
 const fx_service_1 = require("./fx.service");
 const custom_columns_service_1 = require("./custom-columns.service");
@@ -36,7 +37,7 @@ function customCellsOf(r, custom) {
 }
 const BRAND = '#169F96';
 function netOf(rows) {
-    return rows.reduce((cents, r) => cents + Math.round(r.amount * 100), 0) / 100;
+    return (rows.reduce((cents, r) => (r.recordOnly ? cents : cents + Math.round(r.amount * 100)), 0) / 100);
 }
 const ISO = (d) => (d ? d.toISOString().slice(0, 10) : '');
 const MONEY = (n) => n.toLocaleString('en-US', {
@@ -105,6 +106,7 @@ let LedgerExportService = class LedgerExportService {
             creditAccount: r.creditAccount,
             statement: (0, statement_label_1.statementLabel)(r.statement),
             ...(r.splitOfId && { split: true }),
+            ...((0, accruals_util_1.isRecordOnly)(r.accrualType) && { recordOnly: true }),
         });
         const splitsOf = new Map();
         for (const r of rows) {

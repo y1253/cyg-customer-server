@@ -16,6 +16,7 @@ export interface LedgerExportRow {
     statement: string;
     tax?: boolean;
     split?: boolean;
+    recordOnly?: boolean;
     statementId?: number;
     currency?: string;
     fxRate?: number | null;
@@ -27,6 +28,7 @@ export interface ExportCustomColumns {
 }
 export declare function netOf(rows: Array<{
     amount: number;
+    recordOnly?: boolean;
 }>): number;
 export declare class LedgerExportService {
     private readonly prisma;

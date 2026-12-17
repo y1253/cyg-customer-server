@@ -6,7 +6,7 @@ import {
 import { StatementStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomerAccountsService } from './customer-accounts.service';
-import { doubleEntry } from './ledger.util';
+import { entryFor } from './accruals.util';
 import { NameMemoryService, type EditScope } from './name-memory.service';
 import { cleanName, fallbackName } from './name-memory.util';
 import { ProductMemoryService } from './product-memory.service';
@@ -154,7 +154,7 @@ export class SplitsService {
           amount: r.amount.toFixed(2),
           offsetAccount: r.category,
           // The transaction's sign decides the sides (a split may be $0.00).
-          ...doubleEntry(amount, bank, r.category),
+          ...entryFor(amount, bank, r.category, parent.accrualType),
         };
         if (r.id != null) {
           await tx.bankTransaction.update({ where: { id: r.id }, data });
@@ -171,6 +171,7 @@ export class SplitsService {
               description: parent.description,
               manualEdit: true,
               splitOfId: parent.id,
+              accrualType: parent.accrualType,
             },
             select: { id: true },
           });
@@ -234,9 +235,11 @@ export class SplitsService {
         amount: '0.00',
         offsetAccount: category,
         // The sides follow the transaction's sign, even at $0.00.
-        ...doubleEntry(amount, bank, category),
+        ...entryFor(amount, bank, category, parent.accrualType),
         manualEdit: true,
         splitOfId: parent.id,
+        // step8 (2026-12-17): a split of an accrual is that accrual too.
+        accrualType: parent.accrualType,
         parentSplitId: row.splitOfId ? row.id : null,
       },
       select: { id: true },
@@ -279,7 +282,12 @@ export class SplitsService {
           where: { id },
           data: {
             amount: signedLike(parentAmount, input.amount).toFixed(2),
-            ...doubleEntry(parentAmount, bank, split.offsetAccount),
+            ...entryFor(
+              parentAmount,
+              bank,
+              split.offsetAccount,
+              parent.accrualType,
+            ),
           },
         }),
         this.prisma.bankTransaction.update({
@@ -302,7 +310,12 @@ export class SplitsService {
         where: { id },
         data: {
           amount: amount.toFixed(2),
-          ...doubleEntry(parentAmount, bank, split.offsetAccount),
+          ...entryFor(
+            parentAmount,
+            bank,
+            split.offsetAccount,
+            parent.accrualType,
+          ),
         },
       });
     }
@@ -463,7 +476,7 @@ export class SplitsService {
       where: { id },
       data: {
         offsetAccount: offset,
-        ...doubleEntry(parentAmount, bank, offset),
+        ...entryFor(parentAmount, bank, offset, split.splitOf!.accrualType),
         subNameId,
         name: fallbackName(split.name, offset, split.description),
       },

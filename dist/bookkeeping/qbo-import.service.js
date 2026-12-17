@@ -101,6 +101,7 @@ let QboImportService = QboImportService_1 = class QboImportService {
             where: {
                 ...(0, scope_1.scopeWhere)(scope),
                 splitOfId: null,
+                accrualType: null,
                 statement: { status: 'DONE', deletedAt: null },
                 ...(from
                     ? {

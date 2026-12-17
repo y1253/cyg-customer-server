@@ -21,6 +21,7 @@ const opening_balance_util_1 = require("./opening-balance.util");
 const reports_util_1 = require("./reports.util");
 const customer_accounts_service_1 = require("./customer-accounts.service");
 const splits_util_1 = require("./splits.util");
+const accruals_util_1 = require("./accruals.util");
 const fx_service_1 = require("./fx.service");
 const scope_1 = require("./scope");
 const statement_errors_service_1 = require("./statement-errors.service");
@@ -48,7 +49,7 @@ let ReportsService = class ReportsService {
         };
         const [rows, statements, agencies, customTypes, overrides] = await Promise.all([
             this.prisma.bankTransaction.findMany({
-                where: { ...(0, scope_1.scopeWhere)(scope), statement: done },
+                where: { ...(0, scope_1.scopeWhere)(scope), statement: done, ...accruals_util_1.POSTS_WHERE },
                 select: {
                     id: true,
                     splitOfId: true,
@@ -69,7 +70,7 @@ let ReportsService = class ReportsService {
             this.accounts.overrides(scope),
         ]);
         const creditCards = new Set(statements
-            .filter((s) => (0, opening_balance_util_1.isCreditCard)(s.accountKind))
+            .filter((s) => (0, opening_balance_util_1.isCreditCard)(s.accountKind) || s.accountKind === opening_balance_util_1.PAYABLE)
             .map((s) => s.accountName ?? 'Bank account'));
         const fx = await this.fx.context(scope, statements);
         const entries = [];

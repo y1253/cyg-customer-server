@@ -14,7 +14,7 @@ exports.NameMemoryService = void 0;
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../prisma/prisma.service");
 const chart_of_accounts_1 = require("./chart-of-accounts");
-const ledger_util_1 = require("./ledger.util");
+const accruals_util_1 = require("./accruals.util");
 const scope_1 = require("./scope");
 const sub_name_parents_1 = require("./sub-name-parents");
 const attachment_name_util_1 = require("./attachment-name.util");
@@ -453,7 +453,7 @@ let NameMemoryService = NameMemoryService_1 = class NameMemoryService {
                         name: target.name,
                         subNameId: subId,
                         offsetAccount: target.category,
-                        ...(0, ledger_util_1.doubleEntry)(amount, bank, target.category),
+                        ...(0, accruals_util_1.entryFor)(amount, bank, target.category, r.accrualType),
                         ...(ruleId !== undefined && { personalRuleId: ruleId }),
                         ...(foreign && { manualEdit: true }),
                     },
@@ -1434,7 +1434,7 @@ let NameMemoryService = NameMemoryService_1 = class NameMemoryService {
                     data: {
                         name,
                         offsetAccount: category,
-                        ...(0, ledger_util_1.doubleEntry)(row.amount, bank, category),
+                        ...(0, accruals_util_1.entryFor)(row.amount, bank, category, row.accrualType),
                         ...(out.subNameId !== undefined && { subNameId: out.subNameId }),
                         ...(out.personalRuleId !== undefined && {
                             personalRuleId: out.personalRuleId,
@@ -1465,6 +1465,7 @@ const MATCH_SELECT = {
     creditAccount: true,
     subNameId: true,
     personalRuleId: true,
+    accrualType: true,
 };
 const ruleKeyOf = (matchType, raw) => matchType === 'NAME'
     ? (0, name_memory_util_1.nameKey)(raw)
@@ -1487,6 +1488,7 @@ function toMatched(r) {
         creditAccount: r.creditAccount,
         subNameId: r.subNameId ?? null,
         personalRuleId: r.personalRuleId ?? null,
+        accrualType: r.accrualType ?? null,
     };
 }
 //# sourceMappingURL=name-memory.service.js.map

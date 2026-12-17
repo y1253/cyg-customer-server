@@ -1,4 +1,5 @@
 import { type OnApplicationBootstrap } from '@nestjs/common';
+import type { AccrualType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { type ExtractedTransaction } from './ledger.util';
 import { type BookScope } from './scope';
@@ -82,4 +83,5 @@ export interface MatchedRow {
     creditAccount: string;
     subNameId?: number | null;
     personalRuleId?: number | null;
+    accrualType?: AccrualType | null;
 }

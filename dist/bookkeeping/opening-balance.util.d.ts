@@ -59,6 +59,9 @@ export interface StartingBalance {
 export declare function startsByAccount(rows: OpeningRow[]): Map<string, StartingBalance[]>;
 export declare const CREDIT_CARD = "CREDIT_CARD";
 export declare const isCreditCard: (kind: string | null | undefined) => boolean;
+export declare const RECEIVABLE = "RECEIVABLE";
+export declare const PAYABLE = "PAYABLE";
+export declare const isAccrualKind: (kind: string | null | undefined) => boolean;
 export declare function endingsOf(s: OpeningStatement, openings?: number[]): number[];
 export declare const num: (d: {
     toString(): string;

@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { loadOpeningStatements } from './opening-balance.query';
 import {
   isCreditCard,
+  PAYABLE,
   openingChain,
   openingRows,
   startsByAccount,
@@ -18,6 +19,7 @@ import {
 import { CustomerAccountsService } from './customer-accounts.service';
 import type { FxEntry } from './fx.service';
 import { remainderOf, splitTotals } from './splits.util';
+import { POSTS_WHERE } from './accruals.util';
 import { FxService } from './fx.service';
 import { scopeWhere, type BookScope } from './scope';
 import {
@@ -57,7 +59,8 @@ export class ReportsService {
     const [rows, statements, agencies, customTypes, overrides] =
       await Promise.all([
         this.prisma.bankTransaction.findMany({
-          where: { ...scopeWhere(scope), statement: done },
+          // step8 (2026-12-17): an estimate / purchase order never reaches a report.
+          where: { ...scopeWhere(scope), statement: done, ...POSTS_WHERE },
           select: {
             id: true,
             splitOfId: true,
@@ -79,7 +82,8 @@ export class ReportsService {
       ]);
     const creditCards = new Set(
       statements
-        .filter((s) => isCreditCard(s.accountKind))
+        // step8 (2026-12-17): a payable is a liability like a card.
+        .filter((s) => isCreditCard(s.accountKind) || s.accountKind === PAYABLE)
         .map((s) => s.accountName ?? 'Bank account'),
     );
 

@@ -53,6 +53,8 @@ import {
 } from './communications.service';
 import { isCommChannel } from './communications.util';
 import { NameMemoryService } from './name-memory.service';
+import { AccrualsService } from './accruals.service';
+import { CreateAccrualDto, EditAccrualDto } from './dto/accrual.dto';
 import { ProductMemoryService } from './product-memory.service';
 import type { ProductView } from './product-memory.util';
 import {
@@ -152,6 +154,7 @@ export class BookkeepingController {
     private readonly communications: CommunicationsService,
     private readonly splitRules: SplitRulesService,
     private readonly qbo: QuickBooksSyncService,
+    private readonly accruals: AccrualsService,
   ) {}
 
   /** Whose name heads an export: the book's (the company's) name. */
@@ -386,6 +389,37 @@ export class BookkeepingController {
     @Body() dto: SaveSplitsDto,
   ): Promise<void> {
     return this.splits.save(scope, id, dto.splits);
+  }
+
+  /**
+   * step8 (2026-12-17): an accrual added by hand — an invoice / estimate (receivable) or a
+   * bill / purchase order (payable). It splits like any row (the routes above).
+   */
+  @Post('accruals')
+  createAccrual(
+    @Book() scope: BookScope,
+    @Body() dto: CreateAccrualDto,
+  ): Promise<{ id: number }> {
+    return this.accruals.create(scope, dto);
+  }
+
+  @Patch('accruals/:id')
+  @HttpCode(204)
+  editAccrual(
+    @Book() scope: BookScope,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: EditAccrualDto,
+  ): Promise<void> {
+    return this.accruals.edit(scope, id, dto);
+  }
+
+  @Delete('accruals/:id')
+  @HttpCode(204)
+  deleteAccrual(
+    @Book() scope: BookScope,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<void> {
+    return this.accruals.remove(scope, id);
   }
 
   /** step2 (2026-11-15): Split in the ledger — one more split at $0.00, a copy of the row. */

@@ -30,6 +30,8 @@ const customer_accounts_service_1 = require("./customer-accounts.service");
 const communications_service_1 = require("./communications.service");
 const communications_util_1 = require("./communications.util");
 const name_memory_service_1 = require("./name-memory.service");
+const accruals_service_1 = require("./accruals.service");
+const accrual_dto_1 = require("./dto/accrual.dto");
 const product_memory_service_1 = require("./product-memory.service");
 const agency_dto_1 = require("./dto/agency.dto");
 const reports_query_dto_1 = require("./dto/reports-query.dto");
@@ -69,7 +71,8 @@ let BookkeepingController = class BookkeepingController {
     communications;
     splitRules;
     qbo;
-    constructor(bookkeeping, exporter, customers, reportsService, tax, nameMemory, accounts, splits, subNames, attachments, productMemory, fx, ledgerQuery, namesQuery, prisma, communications, splitRules, qbo) {
+    accruals;
+    constructor(bookkeeping, exporter, customers, reportsService, tax, nameMemory, accounts, splits, subNames, attachments, productMemory, fx, ledgerQuery, namesQuery, prisma, communications, splitRules, qbo, accruals) {
         this.bookkeeping = bookkeeping;
         this.exporter = exporter;
         this.customers = customers;
@@ -88,6 +91,7 @@ let BookkeepingController = class BookkeepingController {
         this.communications = communications;
         this.splitRules = splitRules;
         this.qbo = qbo;
+        this.accruals = accruals;
     }
     ownerName(scope) {
         return (0, books_1.bookOwnerName)(this.prisma, scope);
@@ -182,6 +186,15 @@ let BookkeepingController = class BookkeepingController {
     }
     saveSplits(scope, id, dto) {
         return this.splits.save(scope, id, dto.splits);
+    }
+    createAccrual(scope, dto) {
+        return this.accruals.create(scope, dto);
+    }
+    editAccrual(scope, id, dto) {
+        return this.accruals.edit(scope, id, dto);
+    }
+    deleteAccrual(scope, id) {
+        return this.accruals.remove(scope, id);
     }
     duplicateSplit(scope, id) {
         return this.splits.duplicate(scope, id);
@@ -599,6 +612,33 @@ __decorate([
     __metadata("design:paramtypes", [Object, Number, agency_dto_1.SaveSplitsDto]),
     __metadata("design:returntype", Promise)
 ], BookkeepingController.prototype, "saveSplits", null);
+__decorate([
+    (0, common_1.Post)('accruals'),
+    __param(0, (0, book_scope_guard_1.Book)()),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, accrual_dto_1.CreateAccrualDto]),
+    __metadata("design:returntype", Promise)
+], BookkeepingController.prototype, "createAccrual", null);
+__decorate([
+    (0, common_1.Patch)('accruals/:id'),
+    (0, common_1.HttpCode)(204),
+    __param(0, (0, book_scope_guard_1.Book)()),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number, accrual_dto_1.EditAccrualDto]),
+    __metadata("design:returntype", Promise)
+], BookkeepingController.prototype, "editAccrual", null);
+__decorate([
+    (0, common_1.Delete)('accruals/:id'),
+    (0, common_1.HttpCode)(204),
+    __param(0, (0, book_scope_guard_1.Book)()),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number]),
+    __metadata("design:returntype", Promise)
+], BookkeepingController.prototype, "deleteAccrual", null);
 __decorate([
     (0, common_1.Post)('transactions/:id/splits/duplicate'),
     __param(0, (0, book_scope_guard_1.Book)()),
@@ -1047,6 +1087,7 @@ exports.BookkeepingController = BookkeepingController = __decorate([
         prisma_service_1.PrismaService,
         communications_service_1.CommunicationsService,
         split_rules_service_1.SplitRulesService,
-        quickbooks_sync_service_1.QuickBooksSyncService])
+        quickbooks_sync_service_1.QuickBooksSyncService,
+        accruals_service_1.AccrualsService])
 ], BookkeepingController);
 //# sourceMappingURL=bookkeeping.controller.js.map

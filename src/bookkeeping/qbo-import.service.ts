@@ -204,6 +204,8 @@ export class QboImportService {
       where: {
         ...scopeWhere(scope),
         splitOfId: null,
+        // step8 (2026-12-17): an accrual is not a bank transaction QuickBooks could match.
+        accrualType: null,
         statement: { status: 'DONE', deletedAt: null },
         ...(from
           ? {

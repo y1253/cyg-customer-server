@@ -9,6 +9,7 @@ import {
   openingRows,
 } from './opening-balance.util';
 import { remainderOf, splitTotals } from './splits.util';
+import { isRecordOnly } from './accruals.util';
 import { statementLabel } from './statement-label';
 import { FxService, type FxEntry } from './fx.service';
 import { CustomColumnsService } from './custom-columns.service';
@@ -37,6 +38,8 @@ export interface LedgerExportRow {
   tax?: boolean;
   /** A part split off the transaction above (by hand or a split rule): grey. */
   split?: boolean;
+  /** step8 (2026-12-17): an estimate / purchase order — listed, never in the net change. */
+  recordOnly?: boolean;
   /** Not a cell: the statement it belongs to (for the home-currency conversion). */
   statementId?: number;
   /** A foreign statement's row: its currency, the day's rate and the amount converted. */
@@ -71,8 +74,15 @@ const BRAND = '#169F96';
  * Sum in whole cents: adding 150 float amounts drifts (-5808.8399999999965). A split row
  * and its splits add back to the bank amount, so this is the statements' net change.
  */
-export function netOf(rows: Array<{ amount: number }>): number {
-  return rows.reduce((cents, r) => cents + Math.round(r.amount * 100), 0) / 100;
+export function netOf(
+  rows: Array<{ amount: number; recordOnly?: boolean }>,
+): number {
+  return (
+    rows.reduce(
+      (cents, r) => (r.recordOnly ? cents : cents + Math.round(r.amount * 100)),
+      0,
+    ) / 100
+  );
 }
 const ISO = (d: Date | null): string => (d ? d.toISOString().slice(0, 10) : '');
 const MONEY = (n: number): string =>
@@ -152,6 +162,7 @@ export class LedgerExportService {
       creditAccount: r.creditAccount,
       statement: statementLabel(r.statement),
       ...(r.splitOfId && { split: true }),
+      ...(isRecordOnly(r.accrualType) && { recordOnly: true }),
     });
     const splitsOf = new Map<number, Array<(typeof rows)[number]>>();
     for (const r of rows) {

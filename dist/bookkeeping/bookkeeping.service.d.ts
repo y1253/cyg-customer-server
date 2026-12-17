@@ -1,4 +1,4 @@
-import { StatementStatus, type AttachmentKind, type Prisma } from '@prisma/client';
+import { StatementStatus, type AccrualType, type AttachmentKind, type Prisma } from '@prisma/client';
 import { Readable } from 'stream';
 import { OpenAiClient } from '../ai/openai.client';
 import { SubscriptionService } from '../billing/subscription.service';
@@ -76,6 +76,11 @@ export interface TransactionView {
     splitRule?: {
         id: number;
         name: string;
+    };
+    accrual?: {
+        type: AccrualType;
+        docNumber?: string;
+        dueDate?: string;
     };
     attachments?: Array<{
         id: number;

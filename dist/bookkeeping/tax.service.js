@@ -25,6 +25,7 @@ const attachment_name_util_1 = require("./attachment-name.util");
 const reports_util_1 = require("./reports.util");
 const custom_column_defaults_1 = require("./custom-column-defaults");
 const scope_1 = require("./scope");
+const accruals_util_1 = require("./accruals.util");
 const split_rules_service_1 = require("./split-rules.service");
 const sub_name_parents_1 = require("./sub-name-parents");
 const sub_names_util_1 = require("./sub-names.util");
@@ -390,11 +391,21 @@ let TaxService = class TaxService {
         const [groups, named, nameless, picks, rules, ctx] = await Promise.all([
             this.prisma.bankTransaction.groupBy({
                 by: ['name', 'offsetAccount'],
-                where: { ...(0, scope_1.scopeWhere)(scope), name: { not: null }, statement: DONE },
+                where: {
+                    ...(0, scope_1.scopeWhere)(scope),
+                    name: { not: null },
+                    statement: DONE,
+                    ...accruals_util_1.POSTS_WHERE,
+                },
                 _count: { _all: true },
             }),
             this.prisma.bankTransaction.findMany({
-                where: { ...(0, scope_1.scopeWhere)(scope), name: { not: null }, statement: DONE },
+                where: {
+                    ...(0, scope_1.scopeWhere)(scope),
+                    name: { not: null },
+                    statement: DONE,
+                    ...accruals_util_1.POSTS_WHERE,
+                },
                 select: {
                     ...TOTAL_SELECT,
                     ...PROVENANCE_SELECT,

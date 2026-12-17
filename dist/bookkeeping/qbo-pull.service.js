@@ -98,7 +98,7 @@ let QboPullService = QboPullService_1 = class QboPullService {
             return m ? (m.get(cat) ?? m.get('') ?? null) : null;
         };
         const rows = await this.prisma.bankTransaction.findMany({
-            where: { ...(0, scope_1.scopeWhere)(scope), splitOfId: null },
+            where: { ...(0, scope_1.scopeWhere)(scope), splitOfId: null, accrualType: null },
             select: ROW_SELECT,
         });
         const byQbo = new Map();

@@ -14,7 +14,7 @@ const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../prisma/prisma.service");
 const customer_accounts_service_1 = require("./customer-accounts.service");
-const ledger_util_1 = require("./ledger.util");
+const accruals_util_1 = require("./accruals.util");
 const name_memory_service_1 = require("./name-memory.service");
 const name_memory_util_1 = require("./name-memory.util");
 const product_memory_service_1 = require("./product-memory.service");
@@ -100,7 +100,7 @@ let SplitsService = class SplitsService {
                     itemName: r.itemName,
                     amount: r.amount.toFixed(2),
                     offsetAccount: r.category,
-                    ...(0, ledger_util_1.doubleEntry)(amount, bank, r.category),
+                    ...(0, accruals_util_1.entryFor)(amount, bank, r.category, parent.accrualType),
                 };
                 if (r.id != null) {
                     await tx.bankTransaction.update({ where: { id: r.id }, data });
@@ -118,6 +118,7 @@ let SplitsService = class SplitsService {
                             description: parent.description,
                             manualEdit: true,
                             splitOfId: parent.id,
+                            accrualType: parent.accrualType,
                         },
                         select: { id: true },
                     });
@@ -171,9 +172,10 @@ let SplitsService = class SplitsService {
                 subNameId: row.splitOfId ? row.subNameId : null,
                 amount: '0.00',
                 offsetAccount: category,
-                ...(0, ledger_util_1.doubleEntry)(amount, bank, category),
+                ...(0, accruals_util_1.entryFor)(amount, bank, category, parent.accrualType),
                 manualEdit: true,
                 splitOfId: parent.id,
+                accrualType: parent.accrualType,
                 parentSplitId: row.splitOfId ? row.id : null,
             },
             select: { id: true },
@@ -198,7 +200,7 @@ let SplitsService = class SplitsService {
                     where: { id },
                     data: {
                         amount: (0, splits_util_1.signedLike)(parentAmount, input.amount).toFixed(2),
-                        ...(0, ledger_util_1.doubleEntry)(parentAmount, bank, split.offsetAccount),
+                        ...(0, accruals_util_1.entryFor)(parentAmount, bank, split.offsetAccount, parent.accrualType),
                     },
                 }),
                 this.prisma.bankTransaction.update({
@@ -223,7 +225,7 @@ let SplitsService = class SplitsService {
                 where: { id },
                 data: {
                     amount: amount.toFixed(2),
-                    ...(0, ledger_util_1.doubleEntry)(parentAmount, bank, split.offsetAccount),
+                    ...(0, accruals_util_1.entryFor)(parentAmount, bank, split.offsetAccount, parent.accrualType),
                 },
             });
         }
@@ -349,7 +351,7 @@ let SplitsService = class SplitsService {
             where: { id },
             data: {
                 offsetAccount: offset,
-                ...(0, ledger_util_1.doubleEntry)(parentAmount, bank, offset),
+                ...(0, accruals_util_1.entryFor)(parentAmount, bank, offset, split.splitOf.accrualType),
                 subNameId,
                 name: (0, name_memory_util_1.fallbackName)(split.name, offset, split.description),
             },

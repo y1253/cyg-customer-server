@@ -1,5 +1,6 @@
 import type { TransactionView } from './bookkeeping.service';
 import { descriptionKey } from './name-memory.util';
+import { isRecordOnly } from './accruals.util';
 import { UNCLARIFIED_NAME } from './reports.util';
 
 /**
@@ -363,6 +364,8 @@ export function queryLedger(
   let splitCount = 0;
   for (const t of rows) {
     if (t.kind === 'split') splitCount++;
+    // step8 (2026-12-17): an estimate / purchase order is listed, never counted.
+    if (isRecordOnly(t.accrual?.type)) continue;
     net += cents(t.amount);
     home += homeCents(t);
     const cat = byCategory.get(t.offsetAccount) ?? { rows: 0, c: 0, h: 0 };

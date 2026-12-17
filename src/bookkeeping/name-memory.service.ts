@@ -6,14 +6,15 @@ import {
   NotFoundException,
   type OnApplicationBootstrap,
 } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import type { AccrualType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   OWNERS_LOAN,
   UNCATEGORIZED,
   normalizeAccount,
 } from './chart-of-accounts';
-import { doubleEntry, type ExtractedTransaction } from './ledger.util';
+import { type ExtractedTransaction } from './ledger.util';
+import { entryFor } from './accruals.util';
 import { bookLabel, scopeWhere, type BookScope } from './scope';
 import {
   deleteSubName,
@@ -720,7 +721,7 @@ export class NameMemoryService implements OnApplicationBootstrap {
               name: target.name,
               subNameId: subId,
               offsetAccount: target.category,
-              ...doubleEntry(amount, bank, target.category),
+              ...entryFor(amount, bank, target.category, r.accrualType),
               ...(ruleId !== undefined && { personalRuleId: ruleId }),
               ...(foreign && { manualEdit: true }),
             },
@@ -2234,7 +2235,7 @@ export class NameMemoryService implements OnApplicationBootstrap {
           data: {
             name,
             offsetAccount: category,
-            ...doubleEntry(row.amount, bank, category),
+            ...entryFor(row.amount, bank, category, row.accrualType),
             ...(out.subNameId !== undefined && { subNameId: out.subNameId }),
             ...(out.personalRuleId !== undefined && {
               personalRuleId: out.personalRuleId,
@@ -2259,6 +2260,7 @@ const MATCH_SELECT = {
   creditAccount: true,
   subNameId: true,
   personalRuleId: true,
+  accrualType: true,
 } as const;
 
 const ruleKeyOf = (matchType: RuleMatchType, raw: string): string =>
@@ -2287,6 +2289,8 @@ export interface MatchedRow {
   creditAccount: string;
   subNameId?: number | null;
   personalRuleId?: number | null;
+  /** step8 (2026-12-17): an estimate / purchase order keeps its account on both sides. */
+  accrualType?: AccrualType | null;
 }
 
 function toMatched(r: {
@@ -2299,6 +2303,7 @@ function toMatched(r: {
   creditAccount: string;
   subNameId?: number | null;
   personalRuleId?: number | null;
+  accrualType?: AccrualType | null;
 }): MatchedRow {
   return {
     id: r.id,
@@ -2310,5 +2315,6 @@ function toMatched(r: {
     creditAccount: r.creditAccount,
     subNameId: r.subNameId ?? null,
     personalRuleId: r.personalRuleId ?? null,
+    accrualType: r.accrualType ?? null,
   };
 }

@@ -9,7 +9,7 @@ import { Prisma, StatementStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomerAccountsService } from './customer-accounts.service';
 import { fillNameAnswers } from './custom-column-defaults';
-import { doubleEntry } from './ledger.util';
+import { entryFor } from './accruals.util';
 import { scopeWhere, type BookScope } from './scope';
 import { ruleSplits, stepSplits, type SplitRule } from './split-rules.util';
 import { remainderOf, signedLike, splitTotals } from './splits.util';
@@ -448,9 +448,10 @@ export class SplitRulesService implements OnApplicationBootstrap {
             amount: signedLike(parentAmount, s.amount).toFixed(2),
             offsetAccount: s.category,
             // The transaction's sign decides the sides.
-            ...doubleEntry(parentAmount, bank, s.category),
+            ...entryFor(parentAmount, bank, s.category, p.accrualType),
             manualEdit: true,
             splitOfId: p.id,
+            accrualType: p.accrualType,
             splitRuleId: s.ruleId,
             ruleSourceId: line.sourceId,
           },

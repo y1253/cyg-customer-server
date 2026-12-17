@@ -7,10 +7,10 @@ import {
   Optional,
 } from '@nestjs/common';
 import { RulesService } from '../assistant/rules.service';
-import { StatementStatus } from '@prisma/client';
+import { StatementStatus, type AccrualType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomerAccountsService } from './customer-accounts.service';
-import { doubleEntry } from './ledger.util';
+import { entryFor } from './accruals.util';
 import { ProductCategorizer } from './product-categorizer';
 import {
   groupProducts,
@@ -332,6 +332,7 @@ export class ProductMemoryService {
         offsetAccount: true,
         debitAccount: true,
         creditAccount: true,
+        accrualType: true,
         splitOf: { select: { offsetAccount: true } },
       },
     });
@@ -342,6 +343,7 @@ export class ProductMemoryService {
       offsetAccount: r.offsetAccount,
       debitAccount: r.debitAccount,
       creditAccount: r.creditAccount,
+      accrualType: r.accrualType,
       parentCategory: r.splitOf?.offsetAccount ?? r.offsetAccount,
     }));
   }
@@ -362,7 +364,7 @@ export class ProductMemoryService {
           where: { id: row.id },
           data: {
             offsetAccount: category,
-            ...doubleEntry(row.amount, bank, category),
+            ...entryFor(row.amount, bank, category, row.accrualType),
           },
         }),
       ];
@@ -379,6 +381,7 @@ interface ItemRow {
   offsetAccount: string;
   debitAccount: string;
   creditAccount: string;
+  accrualType: AccrualType | null;
   /** The category of the transaction this item was split from. */
   parentCategory: string;
 }

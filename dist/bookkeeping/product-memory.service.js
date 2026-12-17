@@ -20,7 +20,7 @@ const rules_service_1 = require("../assistant/rules.service");
 const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../prisma/prisma.service");
 const customer_accounts_service_1 = require("./customer-accounts.service");
-const ledger_util_1 = require("./ledger.util");
+const accruals_util_1 = require("./accruals.util");
 const product_categorizer_1 = require("./product-categorizer");
 const product_memory_util_1 = require("./product-memory.util");
 const receipt_items_util_1 = require("./receipt-items.util");
@@ -239,6 +239,7 @@ let ProductMemoryService = ProductMemoryService_1 = class ProductMemoryService {
                 offsetAccount: true,
                 debitAccount: true,
                 creditAccount: true,
+                accrualType: true,
                 splitOf: { select: { offsetAccount: true } },
             },
         });
@@ -249,6 +250,7 @@ let ProductMemoryService = ProductMemoryService_1 = class ProductMemoryService {
             offsetAccount: r.offsetAccount,
             debitAccount: r.debitAccount,
             creditAccount: r.creditAccount,
+            accrualType: r.accrualType,
             parentCategory: r.splitOf?.offsetAccount ?? r.offsetAccount,
         }));
     }
@@ -263,7 +265,7 @@ let ProductMemoryService = ProductMemoryService_1 = class ProductMemoryService {
                     where: { id: row.id },
                     data: {
                         offsetAccount: category,
-                        ...(0, ledger_util_1.doubleEntry)(row.amount, bank, category),
+                        ...(0, accruals_util_1.entryFor)(row.amount, bank, category, row.accrualType),
                     },
                 }),
             ];

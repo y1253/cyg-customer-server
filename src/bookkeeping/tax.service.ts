@@ -35,6 +35,7 @@ import {
 import { UNCLARIFIED_NAME } from './reports.util';
 import { moveNameAnswers } from './custom-column-defaults';
 import { scopeWhere, type BookScope } from './scope';
+import { POSTS_WHERE } from './accruals.util';
 import { SplitRulesService } from './split-rules.service';
 import { refuseWrapper } from './sub-name-parents';
 import { splitLabelOf, splitSubNameOf, subNameOf } from './sub-names.util';
@@ -725,11 +726,22 @@ export class TaxService {
     const [groups, named, nameless, picks, rules, ctx] = await Promise.all([
       this.prisma.bankTransaction.groupBy({
         by: ['name', 'offsetAccount'],
-        where: { ...scopeWhere(scope), name: { not: null }, statement: DONE },
+        // step8 (2026-12-17): an estimate / purchase order is in no name's totals.
+        where: {
+          ...scopeWhere(scope),
+          name: { not: null },
+          statement: DONE,
+          ...POSTS_WHERE,
+        },
         _count: { _all: true },
       }),
       this.prisma.bankTransaction.findMany({
-        where: { ...scopeWhere(scope), name: { not: null }, statement: DONE },
+        where: {
+          ...scopeWhere(scope),
+          name: { not: null },
+          statement: DONE,
+          ...POSTS_WHERE,
+        },
         select: {
           ...TOTAL_SELECT,
           ...PROVENANCE_SELECT,

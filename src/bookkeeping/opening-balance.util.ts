@@ -150,6 +150,8 @@ export function openingChain(
   const byAccount = new Map<string, OpeningStatement[]>();
   const bridgeRows = bridges.map((b) => ({ ...b, bridgeOnly: true }));
   for (const s of [...statements, ...bridgeRows]) {
+    // step8 (2026-12-17): an accrual account (receivable / payable) has no bank balance.
+    if (isAccrualKind(s.accountKind)) continue;
     const bank = s.accountName ?? 'Bank account';
     byAccount.set(bank, [...(byAccount.get(bank) ?? []), s]);
   }
@@ -374,6 +376,15 @@ export function startsByAccount(
 export const CREDIT_CARD = 'CREDIT_CARD';
 export const isCreditCard = (kind: string | null | undefined): boolean =>
   kind === CREDIT_CARD;
+
+/**
+ * step8 (2026-12-17): the `accountKind` of an ACCRUAL statement — a receivable is an asset, a
+ * payable a liability (like a card). Neither has printed balances or a starting balance.
+ */
+export const RECEIVABLE = 'RECEIVABLE';
+export const PAYABLE = 'PAYABLE';
+export const isAccrualKind = (kind: string | null | undefined): boolean =>
+  kind === RECEIVABLE || kind === PAYABLE;
 
 /**
  * Where a statement may have ended, in cents (see `openingRows`): the printed closing AND

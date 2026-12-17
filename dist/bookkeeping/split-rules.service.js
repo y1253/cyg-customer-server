@@ -16,7 +16,7 @@ const client_1 = require("@prisma/client");
 const prisma_service_1 = require("../prisma/prisma.service");
 const customer_accounts_service_1 = require("./customer-accounts.service");
 const custom_column_defaults_1 = require("./custom-column-defaults");
-const ledger_util_1 = require("./ledger.util");
+const accruals_util_1 = require("./accruals.util");
 const scope_1 = require("./scope");
 const split_rules_util_1 = require("./split-rules.util");
 const splits_util_1 = require("./splits.util");
@@ -286,9 +286,10 @@ let SplitRulesService = SplitRulesService_1 = class SplitRulesService {
                 subNameId: names[i] ? null : subOf.get(s.category),
                 amount: (0, splits_util_1.signedLike)(parentAmount, s.amount).toFixed(2),
                 offsetAccount: s.category,
-                ...(0, ledger_util_1.doubleEntry)(parentAmount, bank, s.category),
+                ...(0, accruals_util_1.entryFor)(parentAmount, bank, s.category, p.accrualType),
                 manualEdit: true,
                 splitOfId: p.id,
+                accrualType: p.accrualType,
                 splitRuleId: s.ruleId,
                 ruleSourceId: line.sourceId,
             },

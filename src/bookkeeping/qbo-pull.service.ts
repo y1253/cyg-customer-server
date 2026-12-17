@@ -156,7 +156,8 @@ export class QboPullService {
 
     // 3. Rows: linked → updated where QuickBooks changed; matched → linked; else made.
     const rows = await this.prisma.bankTransaction.findMany({
-      where: { ...scopeWhere(scope), splitOfId: null },
+      // step8 (2026-12-17): an accrual is never a QuickBooks Purchase / Deposit.
+      where: { ...scopeWhere(scope), splitOfId: null, accrualType: null },
       select: ROW_SELECT,
     });
     const byQbo = new Map<string, Row>();

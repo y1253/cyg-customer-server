@@ -7,6 +7,7 @@ exports.applyTable = applyTable;
 exports.queryLedger = queryLedger;
 exports.pageOfFamilies = pageOfFamilies;
 const name_memory_util_1 = require("./name-memory.util");
+const accruals_util_1 = require("./accruals.util");
 const reports_util_1 = require("./reports.util");
 const isActive = (f) => !!f &&
     (!!f.text?.trim() ||
@@ -208,6 +209,8 @@ function queryLedger(all, query, ctx) {
     for (const t of rows) {
         if (t.kind === 'split')
             splitCount++;
+        if ((0, accruals_util_1.isRecordOnly)(t.accrual?.type))
+            continue;
         net += cents(t.amount);
         home += homeCents(t);
         const cat = byCategory.get(t.offsetAccount) ?? { rows: 0, c: 0, h: 0 };

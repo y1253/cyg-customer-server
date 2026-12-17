@@ -393,6 +393,13 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
             ...(r.splitRuleId !== null &&
                 ruleOf.has(r.splitRuleId) && { splitRule: ruleOf.get(r.splitRuleId) }),
             ...(attachmentsOf.has(r.id) && { attachments: attachmentsOf.get(r.id) }),
+            ...(r.accrualType && {
+                accrual: {
+                    type: r.accrualType,
+                    ...(r.docNumber && { docNumber: r.docNumber }),
+                    ...(r.dueDate && { dueDate: day(r.dueDate) }),
+                },
+            }),
         });
         const familyOf = new Map();
         for (const r of rows) {

@@ -709,6 +709,7 @@ let AttachmentProcessorService = AttachmentProcessorService_1 = class Attachment
         const where = {
             ...(0, scope_1.scopeWhere)(scope),
             splitOfId: null,
+            accrualType: null,
             statement: { deletedAt: null, status: client_1.StatementStatus.DONE },
         };
         const and = [];
@@ -775,6 +776,7 @@ let AttachmentProcessorService = AttachmentProcessorService_1 = class Attachment
             ...(0, scope_1.scopeWhere)(scope),
             ...(statementId ? { statementId } : {}),
             splitOfId: null,
+            accrualType: null,
             statement: { deletedAt: null, status: client_1.StatementStatus.DONE },
         };
         if (q.total) {

@@ -11,7 +11,7 @@ import { CustomerAccountsService } from './customer-accounts.service';
 import { qboConnected } from '../quickbooks-sync/qbo-push-state';
 import { refuseQboGroupChange } from './qbo-group-lock';
 import type { NameFieldDto } from './dto/agency.dto';
-import { doubleEntry } from './ledger.util';
+import { entryFor } from './accruals.util';
 import { NameMemoryService } from './name-memory.service';
 import { cleanName, nameKey } from './name-memory.util';
 import { UNCLARIFIED_NAME } from './reports.util';
@@ -711,6 +711,7 @@ export class SubNamesService implements OnApplicationBootstrap {
         amount: true,
         debitAccount: true,
         creditAccount: true,
+        accrualType: true,
         splitOf: {
           select: { amount: true, debitAccount: true, creditAccount: true },
         },
@@ -729,7 +730,7 @@ export class SubNamesService implements OnApplicationBootstrap {
           data: {
             subNameId: to,
             offsetAccount: category,
-            ...doubleEntry(amount, bank, category),
+            ...entryFor(amount, bank, category, r.accrualType),
           },
         });
       }),

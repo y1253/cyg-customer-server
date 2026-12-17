@@ -1027,6 +1027,7 @@ export class AttachmentProcessorService {
     const where: Prisma.BankTransactionWhereInput = {
       ...scopeWhere(scope),
       splitOfId: null,
+      accrualType: null,
       statement: { deletedAt: null, status: StatementStatus.DONE },
     };
     const and: Prisma.BankTransactionWhereInput[] = [];
@@ -1106,6 +1107,8 @@ export class AttachmentProcessorService {
       ...scopeWhere(scope),
       ...(statementId ? { statementId } : {}),
       splitOfId: null,
+      // step8 (2026-12-17): a receipt belongs to the bank row that paid it, not an accrual.
+      accrualType: null,
       statement: { deletedAt: null, status: StatementStatus.DONE },
     };
     if (q.total) {

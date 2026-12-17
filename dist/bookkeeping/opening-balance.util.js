@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.OPENING_POSITION = exports.OPENING_STATEMENT_SELECT = exports.num = exports.isCreditCard = exports.CREDIT_CARD = exports.STARTING_BALANCE = void 0;
+exports.OPENING_POSITION = exports.OPENING_STATEMENT_SELECT = exports.num = exports.isAccrualKind = exports.PAYABLE = exports.RECEIVABLE = exports.isCreditCard = exports.CREDIT_CARD = exports.STARTING_BALANCE = void 0;
 exports.openingRows = openingRows;
 exports.openingChain = openingChain;
 exports.startsByAccount = startsByAccount;
@@ -17,6 +17,8 @@ function openingChain(statements, bridges = statements.bridges ?? []) {
     const byAccount = new Map();
     const bridgeRows = bridges.map((b) => ({ ...b, bridgeOnly: true }));
     for (const s of [...statements, ...bridgeRows]) {
+        if ((0, exports.isAccrualKind)(s.accountKind))
+            continue;
         const bank = s.accountName ?? 'Bank account';
         byAccount.set(bank, [...(byAccount.get(bank) ?? []), s]);
     }
@@ -174,6 +176,10 @@ function startsByAccount(rows) {
 exports.CREDIT_CARD = 'CREDIT_CARD';
 const isCreditCard = (kind) => kind === exports.CREDIT_CARD;
 exports.isCreditCard = isCreditCard;
+exports.RECEIVABLE = 'RECEIVABLE';
+exports.PAYABLE = 'PAYABLE';
+const isAccrualKind = (kind) => kind === exports.RECEIVABLE || kind === exports.PAYABLE;
+exports.isAccrualKind = isAccrualKind;
 function endingsOf(s, openings = []) {
     const out = [];
     if (s.closingBalance !== null)

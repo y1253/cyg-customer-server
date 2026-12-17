@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import {
   StatementStatus,
+  type AccrualType,
   type AttachmentKind,
   type BankStatement,
   type Prisma,
@@ -181,6 +182,11 @@ export interface TransactionView {
   kind?: 'opening' | 'split' | 'fx';
   /** step9 part 4 (2026-11-15): on a split a split rule wrote — that rule. */
   splitRule?: { id: number; name: string };
+  /**
+   * step8 (2026-12-17): an accrual added by hand (and each split of it) — its type, number and
+   * due date. ESTIMATE / PURCHASE_ORDER are on record only: no total counts them.
+   */
+  accrual?: { type: AccrualType; docNumber?: string; dueDate?: string };
   /** On a transaction row: its receipts, cheques and voice notes. */
   attachments?: Array<{ id: number; kind: AttachmentKind; filename: string }>;
   /**
@@ -686,6 +692,13 @@ export class BookkeepingService {
       ...(r.splitRuleId !== null &&
         ruleOf.has(r.splitRuleId) && { splitRule: ruleOf.get(r.splitRuleId) }),
       ...(attachmentsOf.has(r.id) && { attachments: attachmentsOf.get(r.id) }),
+      ...(r.accrualType && {
+        accrual: {
+          type: r.accrualType,
+          ...(r.docNumber && { docNumber: r.docNumber }),
+          ...(r.dueDate && { dueDate: day(r.dueDate)! }),
+        },
+      }),
     });
     const familyOf = new Map<number, Array<(typeof rows)[number]>>();
     for (const r of rows) {

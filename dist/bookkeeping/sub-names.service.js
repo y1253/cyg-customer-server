@@ -17,7 +17,7 @@ const prisma_service_1 = require("../prisma/prisma.service");
 const customer_accounts_service_1 = require("./customer-accounts.service");
 const qbo_push_state_1 = require("../quickbooks-sync/qbo-push-state");
 const qbo_group_lock_1 = require("./qbo-group-lock");
-const ledger_util_1 = require("./ledger.util");
+const accruals_util_1 = require("./accruals.util");
 const name_memory_service_1 = require("./name-memory.service");
 const name_memory_util_1 = require("./name-memory.util");
 const reports_util_1 = require("./reports.util");
@@ -464,6 +464,7 @@ let SubNamesService = SubNamesService_1 = class SubNamesService {
                 amount: true,
                 debitAccount: true,
                 creditAccount: true,
+                accrualType: true,
                 splitOf: {
                     select: { amount: true, debitAccount: true, creditAccount: true },
                 },
@@ -480,7 +481,7 @@ let SubNamesService = SubNamesService_1 = class SubNamesService {
                 data: {
                     subNameId: to,
                     offsetAccount: category,
-                    ...(0, ledger_util_1.doubleEntry)(amount, bank, category),
+                    ...(0, accruals_util_1.entryFor)(amount, bank, category, r.accrualType),
                 },
             });
         }));

@@ -9,6 +9,8 @@ import { BookkeepingService, type StatementView, type TransactionView } from './
 import { CustomerAccountsService, type AccountView } from './customer-accounts.service';
 import { CommunicationsService, type ChannelSummary, type CommPage } from './communications.service';
 import { NameMemoryService } from './name-memory.service';
+import { AccrualsService } from './accruals.service';
+import { CreateAccrualDto, EditAccrualDto } from './dto/accrual.dto';
 import { ProductMemoryService } from './product-memory.service';
 import type { ProductView } from './product-memory.util';
 import { ApplySplitRuleDto, CreateAccountDto, CreateAgencyDto, EditTransactionDto, MoveStatementDto, ResetNameRuleDto, ResetAccountTypeDto, MergeAccountsDto, RenameAccountDto, MergeNamesDto, NameGroupDto, SetNameFieldsDto, SetNameGroupDto, SetAccountCurrencyDto, ResetProductRuleDto, SaveSplitsDto, EditSplitDto, SetMemoDto, SetProductDto, SetSubNameCategoryDto, SetSubNameParentDto, SubNameSettingsDto, SetAccountTypeDto, SaveNameRuleDto, MergeProductsDto, SaveProductRuleDto, SetAttachmentTransactionDto, SetCurrencyDto, SetNameAgenciesDto, SplitGroupDto, UpdateSplitGroupDto, UpdateAgencyDto } from './dto/agency.dto';
@@ -46,7 +48,8 @@ export declare class BookkeepingController {
     private readonly communications;
     private readonly splitRules;
     private readonly qbo;
-    constructor(bookkeeping: BookkeepingService, exporter: LedgerExportService, customers: CustomerAuthService, reportsService: ReportsService, tax: TaxService, nameMemory: NameMemoryService, accounts: CustomerAccountsService, splits: SplitsService, subNames: SubNamesService, attachments: AttachmentsService, productMemory: ProductMemoryService, fx: FxService, ledgerQuery: LedgerQueryService, namesQuery: NamesQueryService, prisma: PrismaService, communications: CommunicationsService, splitRules: SplitRulesService, qbo: QuickBooksSyncService);
+    private readonly accruals;
+    constructor(bookkeeping: BookkeepingService, exporter: LedgerExportService, customers: CustomerAuthService, reportsService: ReportsService, tax: TaxService, nameMemory: NameMemoryService, accounts: CustomerAccountsService, splits: SplitsService, subNames: SubNamesService, attachments: AttachmentsService, productMemory: ProductMemoryService, fx: FxService, ledgerQuery: LedgerQueryService, namesQuery: NamesQueryService, prisma: PrismaService, communications: CommunicationsService, splitRules: SplitRulesService, qbo: QuickBooksSyncService, accruals: AccrualsService);
     private ownerName;
     generate(scope: BookScope): Promise<{
         queued: number;
@@ -76,6 +79,11 @@ export declare class BookkeepingController {
     saveNameRule(scope: BookScope, dto: SaveNameRuleDto): Promise<NamesView>;
     editTransaction(scope: BookScope, id: number, dto: EditTransactionDto): Promise<void>;
     saveSplits(scope: BookScope, id: number, dto: SaveSplitsDto): Promise<void>;
+    createAccrual(scope: BookScope, dto: CreateAccrualDto): Promise<{
+        id: number;
+    }>;
+    editAccrual(scope: BookScope, id: number, dto: EditAccrualDto): Promise<void>;
+    deleteAccrual(scope: BookScope, id: number): Promise<void>;
     duplicateSplit(scope: BookScope, id: number): Promise<{
         id: number;
     }>;
