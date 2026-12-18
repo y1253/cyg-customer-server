@@ -19,7 +19,7 @@ import {
 import { CustomerAccountsService } from './customer-accounts.service';
 import type { FxEntry } from './fx.service';
 import { remainderOf, splitTotals } from './splits.util';
-import { POSTS_WHERE } from './accruals.util';
+import { bankSideOf, POSTS_WHERE } from './accruals.util';
 import { FxService } from './fx.service';
 import { scopeWhere, type BookScope } from './scope';
 import {
@@ -72,6 +72,7 @@ export class ReportsService {
             postingDate: true,
             pendingDate: true,
             statementId: true,
+            accrualType: true,
             statement: { select: { periodEnd: true } },
           },
         }),
@@ -141,8 +142,12 @@ export class ReportsService {
           day(r.pendingDate) ??
           day(r.statement.periodEnd);
         // The bank is whichever side is not the offset (see `doubleEntry`).
-        const bankAccount =
-          Number(r.amount) < 0 ? r.creditAccount : r.debitAccount;
+        const bankAccount = bankSideOf(
+          Number(r.amount),
+          r.debitAccount,
+          r.creditAccount,
+          r.accrualType,
+        );
         const rowDate = day(r.postingDate) ?? day(r.pendingDate);
         return [
           {

@@ -32,6 +32,7 @@ import { ProductMemoryService } from './product-memory.service';
 import { ReportsService } from './reports.service';
 import { SplitsService } from './splits.service';
 import { AccrualsService } from './accruals.service';
+import { AccrualKindsService } from './accrual-kinds.service';
 import { SubNamesService } from './sub-names.service';
 import { StaffBookGuard } from './staff-book.guard';
 import { StaffRulesController } from './staff-rules.controller';
@@ -89,6 +90,7 @@ import { StaffQboImportController } from './staff-qbo-import.controller';
     SplitRulesService,
     SplitsService,
     AccrualsService,
+    AccrualKindsService,
     SubNamesService,
     QboSystemClient,
     QuickBooksSyncService,

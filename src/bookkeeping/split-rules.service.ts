@@ -9,7 +9,7 @@ import { Prisma, StatementStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomerAccountsService } from './customer-accounts.service';
 import { fillNameAnswers } from './custom-column-defaults';
-import { entryFor } from './accruals.util';
+import { bankSideOf, entryFor } from './accruals.util';
 import { scopeWhere, type BookScope } from './scope';
 import { ruleSplits, stepSplits, type SplitRule } from './split-rules.util';
 import { remainderOf, signedLike, splitTotals } from './splits.util';
@@ -420,7 +420,12 @@ export class SplitRulesService implements OnApplicationBootstrap {
     names: ReadonlyArray<string | null> = [],
   ): Promise<number> {
     const parentAmount = Number(p.amount);
-    const bank = parentAmount < 0 ? p.creditAccount : p.debitAccount;
+    const bank = bankSideOf(
+      parentAmount,
+      p.debitAccount,
+      p.creditAccount,
+      p.accrualType,
+    );
     const subOf = new Map<string, number | null>();
     for (const s of splits) {
       if (subOf.has(s.category)) continue;
@@ -445,13 +450,16 @@ export class SplitRulesService implements OnApplicationBootstrap {
             description: p.description,
             name: names[i] ?? p.name,
             subNameId: names[i] ? null : subOf.get(s.category),
-            amount: signedLike(parentAmount, s.amount).toFixed(2),
+            amount: signedLike(parentAmount, s.amount, p.accrualType).toFixed(
+              2,
+            ),
             offsetAccount: s.category,
             // The transaction's sign decides the sides.
             ...entryFor(parentAmount, bank, s.category, p.accrualType),
             manualEdit: true,
             splitOfId: p.id,
             accrualType: p.accrualType,
+            accrualKindId: p.accrualKindId,
             splitRuleId: s.ruleId,
             ruleSourceId: line.sourceId,
           },

@@ -440,7 +440,7 @@ let NameMemoryService = NameMemoryService_1 = class NameMemoryService {
             await this.prisma.$transaction(rows.map((r) => {
                 const of = r.splitOf ?? r;
                 const amount = Number(of.amount);
-                const bank = amount < 0 ? of.creditAccount : of.debitAccount;
+                const bank = (0, accruals_util_1.bankSideOf)(amount, of.debitAccount, of.creditAccount, r.accrualType);
                 const ruleId = r.splitOfId
                     ? undefined
                     : ruleOf.get((0, name_memory_util_1.descriptionKey)(r.description));
@@ -496,7 +496,12 @@ let NameMemoryService = NameMemoryService_1 = class NameMemoryService {
             return;
         }
         await this.prisma.ledgerName.updateMany({
-            where: { ...(0, scope_1.scopeWhere)(scope), name: into.name, group: null, qboId: null },
+            where: {
+                ...(0, scope_1.scopeWhere)(scope),
+                name: into.name,
+                group: null,
+                qboId: null,
+            },
             data: { group: from.group },
         });
     }
@@ -1427,7 +1432,7 @@ let NameMemoryService = NameMemoryService_1 = class NameMemoryService {
                 !subChanged &&
                 !ruleChanged)
                 return [];
-            const bank = row.amount < 0 ? row.creditAccount : row.debitAccount;
+            const bank = (0, accruals_util_1.bankSideOf)(row.amount, row.debitAccount, row.creditAccount, row.accrualType);
             return [
                 this.prisma.bankTransaction.update({
                     where: { id: row.id },

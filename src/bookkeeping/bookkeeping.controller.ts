@@ -54,7 +54,17 @@ import {
 import { isCommChannel } from './communications.util';
 import { NameMemoryService } from './name-memory.service';
 import { AccrualsService } from './accruals.service';
-import { CreateAccrualDto, EditAccrualDto } from './dto/accrual.dto';
+import {
+  CreateAccrualDto,
+  CreateAccrualKindDto,
+  DuplicateSplitDto,
+  EditAccrualDto,
+  RenameAccrualKindDto,
+} from './dto/accrual.dto';
+import {
+  AccrualKindsService,
+  type AccrualKindView,
+} from './accrual-kinds.service';
 import { ProductMemoryService } from './product-memory.service';
 import type { ProductView } from './product-memory.util';
 import {
@@ -155,6 +165,7 @@ export class BookkeepingController {
     private readonly splitRules: SplitRulesService,
     private readonly qbo: QuickBooksSyncService,
     private readonly accruals: AccrualsService,
+    private readonly accrualKinds: AccrualKindsService,
   ) {}
 
   /** Whose name heads an export: the book's (the company's) name. */
@@ -422,13 +433,50 @@ export class BookkeepingController {
     return this.accruals.remove(scope, id);
   }
 
-  /** step2 (2026-11-15): Split in the ledger — one more split at $0.00, a copy of the row. */
+  /** step8 (2026-12-18, request #25): the customer's own accrual types. */
+  @Get('accrual-kinds')
+  accrualKindList(@Book() scope: BookScope): Promise<AccrualKindView[]> {
+    return this.accrualKinds.list(scope);
+  }
+
+  @Post('accrual-kinds')
+  createAccrualKind(
+    @Book() scope: BookScope,
+    @Body() dto: CreateAccrualKindDto,
+  ): Promise<AccrualKindView> {
+    return this.accrualKinds.create(scope, dto);
+  }
+
+  @Patch('accrual-kinds/:id')
+  @HttpCode(204)
+  renameAccrualKind(
+    @Book() scope: BookScope,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RenameAccrualKindDto,
+  ): Promise<void> {
+    return this.accrualKinds.rename(scope, id, dto.name);
+  }
+
+  @Delete('accrual-kinds/:id')
+  @HttpCode(204)
+  deleteAccrualKind(
+    @Book() scope: BookScope,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<void> {
+    return this.accrualKinds.remove(scope, id);
+  }
+
+  /**
+   * step2 (2026-11-15): Split in the ledger — one more split at $0.00, a copy of the row.
+   * step8 (2026-12-18, request #29): `count` = that many identical rows at once.
+   */
   @Post('transactions/:id/splits/duplicate')
   duplicateSplit(
     @Book() scope: BookScope,
     @Param('id', ParseIntPipe) id: number,
-  ): Promise<{ id: number }> {
-    return this.splits.duplicate(scope, id);
+    @Body() dto: DuplicateSplitDto,
+  ): Promise<{ id: number; ids: number[] }> {
+    return this.splits.duplicate(scope, id, dto.count ?? 1);
   }
 
   /** step2 (2026-11-15): one split edited in place (amount, name, category, product). */

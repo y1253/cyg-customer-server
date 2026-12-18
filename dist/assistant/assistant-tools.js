@@ -65,7 +65,7 @@ const obj = (properties, required = []) => ({
 exports.READ_TOOLS = [
     {
         name: 'list_custom_columns',
-        description: 'The customer\'s OWN ledger columns in this book (step8: e.g. "Business" with options 1 / 2 / 3): each column\'s id, name, type (TEXT any text, LETTERS text only, NUMBER number only, DROPDOWN one of its options), min / max characters and options, plus how many transactions have an answer and (step9) the names / sub-names with a DEFAULT answer in it. Read it before set_custom_column.',
+        description: 'The customer\'s OWN ledger columns in this book (step8: e.g. "Business" with options 1 / 2 / 3): each column\'s id, name, type (TEXT any text, LETTERS text only, NUMBER number only, DROPDOWN one of its options, DATE a date YYYY-MM-DD), min / max characters and options, plus how many transactions have an answer and (step9) the names / sub-names with a DEFAULT answer in it. Read it before set_custom_column.',
         parameters: obj({}),
     },
     {

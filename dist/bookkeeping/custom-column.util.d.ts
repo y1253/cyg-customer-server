@@ -1,4 +1,4 @@
-export declare const CUSTOM_COLUMN_TYPES: readonly ["TEXT", "LETTERS", "NUMBER", "DROPDOWN"];
+export declare const CUSTOM_COLUMN_TYPES: readonly ["TEXT", "LETTERS", "NUMBER", "DROPDOWN", "DATE"];
 export type CustomColumnType = (typeof CUSTOM_COLUMN_TYPES)[number];
 export declare const MAX_CUSTOM_COLUMNS = 20;
 export declare const MAX_OPTIONS = 100;
@@ -32,6 +32,7 @@ export interface CleanColumn {
 }
 export declare function cleanColumn(input: ColumnInput): CleanColumn | string;
 export declare function answerProblem(rules: CustomColumnRules, raw: string): string | null;
+export declare function isIsoDate(v: string): boolean;
 export interface StoredAnswer {
     value: string | null;
     dropDownId: number | null;

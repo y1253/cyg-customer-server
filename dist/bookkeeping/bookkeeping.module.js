@@ -38,6 +38,7 @@ const product_memory_service_1 = require("./product-memory.service");
 const reports_service_1 = require("./reports.service");
 const splits_service_1 = require("./splits.service");
 const accruals_service_1 = require("./accruals.service");
+const accrual_kinds_service_1 = require("./accrual-kinds.service");
 const sub_names_service_1 = require("./sub-names.service");
 const staff_book_guard_1 = require("./staff-book.guard");
 const staff_rules_controller_1 = require("./staff-rules.controller");
@@ -98,6 +99,7 @@ exports.BookkeepingModule = BookkeepingModule = __decorate([
             split_rules_service_1.SplitRulesService,
             splits_service_1.SplitsService,
             accruals_service_1.AccrualsService,
+            accrual_kinds_service_1.AccrualKindsService,
             sub_names_service_1.SubNamesService,
             qbo_system_client_1.QboSystemClient,
             quickbooks_sync_service_1.QuickBooksSyncService,

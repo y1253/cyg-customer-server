@@ -32,9 +32,11 @@ export declare class SplitsService {
     private readonly subNames;
     constructor(prisma: PrismaService, accounts: CustomerAccountsService, tax: TaxService, products: ProductMemoryService, names: NameMemoryService, subNames: SubNamesService);
     save(scope: BookScope, id: number, input: SplitInput[]): Promise<void>;
-    duplicate(scope: BookScope, id: number): Promise<{
+    duplicate(scope: BookScope, id: number, count?: number): Promise<{
         id: number;
+        ids: number[];
     }>;
+    private growAccrual;
     edit(scope: BookScope, id: number, input: SplitEdit): Promise<void>;
     remove(scope: BookScope, id: number): Promise<void>;
     private afterChange;

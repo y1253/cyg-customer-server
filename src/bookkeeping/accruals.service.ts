@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AccrualType, StatementStatus } from '@prisma/client';
+import { AccrualKindsService } from './accrual-kinds.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { monthBounds } from '../quickbooks-sync/qbo-pull.util';
 import { monthLabel } from '../bank-feeds/bank-feed.util';
@@ -14,10 +15,10 @@ import {
   isIncoming,
 } from './accruals.util';
 import { CustomerAccountsService } from './customer-accounts.service';
+import { NameMemoryService } from './name-memory.service';
 import { cleanName } from './name-memory.util';
 import { type BookScope, scopeWhere } from './scope';
 import { SplitRulesService } from './split-rules.service';
-import { splitProblem } from './splits.util';
 import { ACCRUAL_SOURCE } from './statement-source';
 import type { CreateAccrualDto, EditAccrualDto } from './dto/accrual.dto';
 
@@ -35,6 +36,8 @@ export class AccrualsService {
     private readonly prisma: PrismaService,
     private readonly accounts: CustomerAccountsService,
     private readonly splitRules: SplitRulesService,
+    private readonly kinds: AccrualKindsService,
+    private readonly names: NameMemoryService,
   ) {}
 
   async create(
@@ -42,36 +45,45 @@ export class AccrualsService {
     dto: CreateAccrualDto,
   ): Promise<{ id: number }> {
     const party = this.party(dto.party);
-    const category = await this.accounts.validCategory(scope, dto.category);
-    const account = accrualAccount(dto.type, party);
-    const statementId = await this.statementFor(
+    // step8 (2026-12-18): the customer's own type behaves as its base type.
+    const kind = dto.kindId ? await this.kinds.find(scope, dto.kindId) : null;
+    const type = kind?.baseType ?? dto.type;
+    // step8 (2026-12-18, request #26): only the type and the name are asked — today, $0.00
+    // and the name's own category until the customer fills them in on the ledger.
+    const date = dto.date ?? today();
+    const category = await this.accounts.validCategory(
       scope,
-      dto.type,
-      account,
-      dto.date,
+      dto.category ??
+        (await this.names.categoryOfName(scope, party)) ??
+        'Uncategorized',
     );
+    const account = accrualAccount(type, party);
+    const statementId = await this.statementFor(scope, type, account, date);
     const last = await this.prisma.bankTransaction.findFirst({
       where: { statementId },
       orderBy: { position: 'desc' },
       select: { position: true },
     });
-    const amount = accrualAmount(dto.type, dto.amount);
-    const description = dto.description?.trim() || defaultDescription(dto);
+    const amount = accrualAmount(type, dto.amount ?? 0);
+    const description =
+      dto.description?.trim() ||
+      defaultDescription({ ...dto, type, label: kind?.name });
     const made = await this.prisma.bankTransaction.create({
       data: {
         ...scopeWhere(scope),
         statementId,
         position: (last?.position ?? -1) + 1,
-        postingDate: new Date(`${dto.date}T00:00:00Z`),
+        postingDate: new Date(`${date}T00:00:00Z`),
         description,
         name: party,
         ruleName: party,
         amount: amount.toFixed(2),
         offsetAccount: category,
-        ...entryFor(amount, account, category, dto.type),
+        ...entryFor(amount, account, category, type),
         // Typed by the customer: no rule ever rewrites it.
         manualEdit: true,
-        accrualType: dto.type,
+        accrualType: type,
+        accrualKindId: kind?.id ?? null,
         docNumber: dto.docNumber?.trim() || null,
         dueDate: dto.dueDate ? new Date(`${dto.dueDate}T00:00:00Z`) : null,
       },
@@ -103,14 +115,16 @@ export class AccrualsService {
         ? accrualAmount(type, dto.amount)
         : Number(row.amount);
     if (dto.amount !== undefined && family.length) {
-      // The splits may not add up to more than the accrual.
-      const problem = splitProblem(
-        amount,
-        family
-          .filter((s) => s.parentSplitId === null)
-          .map((s) => Math.abs(Number(s.amount))),
-      );
-      if (problem) throw new BadRequestException(problem);
+      // Its lines may not add up to more than the total typed (they grow it, never the
+      // other way round).
+      const lines = family
+        .filter((s) => s.parentSplitId === null)
+        .reduce((n, s) => n + Math.round(Math.abs(Number(s.amount)) * 100), 0);
+      if (lines > Math.round(Math.abs(amount) * 100)) {
+        throw new BadRequestException(
+          `Its lines add up to $${(lines / 100).toFixed(2)}, more than $${Math.abs(amount).toFixed(2)}`,
+        );
+      }
     }
 
     const oldParty = row.name ?? '';
@@ -131,6 +145,7 @@ export class AccrualsService {
     const swap = (side: string) => (side === oldAccount ? account : side);
     const postingDate = new Date(`${date}T00:00:00Z`);
 
+    const label = await this.labelOf(row.accrualKindId);
     await this.prisma.$transaction([
       this.prisma.bankTransaction.update({
         where: { id: row.id },
@@ -143,7 +158,8 @@ export class AccrualsService {
           offsetAccount: category,
           ...entryFor(amount, account, category, type),
           ...(dto.description !== undefined && {
-            description: dto.description || defaultDescription({ type, party }),
+            description:
+              dto.description || defaultDescription({ type, party, label }),
           }),
           ...(dto.docNumber !== undefined && {
             docNumber: dto.docNumber || null,
@@ -192,6 +208,15 @@ export class AccrualsService {
     });
     if (!row) throw new NotFoundException('Accrual not found');
     return row;
+  }
+
+  private async labelOf(kindId: number | null): Promise<string | undefined> {
+    if (kindId === null) return undefined;
+    const kind = await this.prisma.accrualKind.findUnique({
+      where: { id: kindId },
+      select: { name: true },
+    });
+    return kind?.name;
   }
 
   private party(raw: string): string {
@@ -262,14 +287,17 @@ const LABELS: Record<AccrualType, string> = {
   PURCHASE_ORDER: 'Purchase order',
 };
 
-/** "Invoice #1024 - Acme" when the customer typed no description. */
+/** "Invoice #1024 - Acme" when the customer typed no description; a kind's own name first. */
 function defaultDescription(a: {
   type: AccrualType;
   party: string;
   docNumber?: string;
+  label?: string;
 }): string {
   const no = a.docNumber?.trim() ? ` #${a.docNumber.trim()}` : '';
-  return `${LABELS[a.type]}${no} - ${a.party.trim()}`.slice(0, 512);
+  return `${a.label ?? LABELS[a.type]}${no} - ${a.party.trim()}`.slice(0, 512);
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
+/** Today in Toronto, YYYY-MM-DD. */
+const today = () =>
+  new Date().toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });

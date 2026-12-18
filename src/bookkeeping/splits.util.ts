@@ -1,4 +1,6 @@
 import { cents } from './reconcile.util';
+import type { AccrualType } from '@prisma/client';
+import { accrualAmount } from './accruals.util';
 
 /**
  * Hand-made splits. A split is a child `BankTransaction` (`splitOfId` = its parent) with
@@ -38,8 +40,12 @@ export function remainderOf(
 export function splitProblem(
   parentAmount: number,
   amounts: readonly number[],
+  /** step8 (2026-12-18): an accrual — its total grows to its lines (`grownTotal`), so neither a
+   * $0.00 total nor lines above it are a problem. */
+  grows = false,
 ): string | null {
-  if (parentAmount === 0) return 'A $0.00 transaction cannot be split';
+  if (parentAmount === 0 && !grows)
+    return 'A $0.00 transaction cannot be split';
   for (const a of amounts) {
     if (!Number.isFinite(a) || a < 0)
       return 'A split amount cannot be negative';
@@ -47,7 +53,7 @@ export function splitProblem(
       return 'Amounts can have at most 2 decimals';
   }
   const total = amounts.reduce((n, a) => n + cents(a), 0);
-  if (total > Math.abs(cents(parentAmount))) {
+  if (!grows && total > Math.abs(cents(parentAmount))) {
     return (
       `The splits add up to $${(total / 100).toFixed(2)}, more than the ` +
       `transaction's $${Math.abs(parentAmount).toFixed(2)}`
@@ -57,7 +63,13 @@ export function splitProblem(
 }
 
 /** A split amount the customer typed (positive), signed like its parent. */
-export function signedLike(parentAmount: number, amount: number): number {
+export function signedLike(
+  parentAmount: number,
+  amount: number,
+  accrualType?: AccrualType | null,
+): number {
+  // step8 (2026-12-18): an accrual's direction is its type — a $0.00 bill's lines are money out.
+  if (accrualType) return accrualAmount(accrualType, amount);
   return parentAmount < 0 ? -Math.abs(amount) : Math.abs(amount);
 }
 

@@ -475,7 +475,7 @@ let SubNamesService = SubNamesService_1 = class SubNamesService {
         await this.prisma.$transaction(rows.map((r) => {
             const of = r.splitOf ?? r;
             const amount = Number(of.amount);
-            const bank = amount < 0 ? of.creditAccount : of.debitAccount;
+            const bank = (0, accruals_util_1.bankSideOf)(amount, of.debitAccount, of.creditAccount, r.accrualType);
             return this.prisma.bankTransaction.update({
                 where: { id: r.id },
                 data: {

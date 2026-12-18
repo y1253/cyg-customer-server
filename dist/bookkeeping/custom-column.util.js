@@ -3,12 +3,14 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.MAX_ANSWER_CHARS = exports.MAX_OPTIONS = exports.MAX_CUSTOM_COLUMNS = exports.CUSTOM_COLUMN_TYPES = void 0;
 exports.cleanColumn = cleanColumn;
 exports.answerProblem = answerProblem;
+exports.isIsoDate = isIsoDate;
 exports.storedAnswerFit = storedAnswerFit;
 exports.CUSTOM_COLUMN_TYPES = [
     'TEXT',
     'LETTERS',
     'NUMBER',
     'DROPDOWN',
+    'DATE',
 ];
 exports.MAX_CUSTOM_COLUMNS = 20;
 exports.MAX_OPTIONS = 100;
@@ -23,8 +25,9 @@ function cleanColumn(input) {
     if (!type)
         return 'Pick what the column holds';
     const int = (v) => v === null || v === undefined || Number.isNaN(v) ? null : v;
-    let minChars = type === 'DROPDOWN' ? null : int(input.minChars);
-    let maxChars = type === 'DROPDOWN' ? null : int(input.maxChars);
+    const free = type === 'DROPDOWN' || type === 'DATE';
+    let minChars = free ? null : int(input.minChars);
+    let maxChars = free ? null : int(input.maxChars);
     for (const v of [minChars, maxChars]) {
         if (v !== null && (!Number.isInteger(v) || v < 0 || v > exports.MAX_ANSWER_CHARS)) {
             return `Characters must be a whole number from 0 to ${exports.MAX_ANSWER_CHARS}`;
@@ -80,6 +83,9 @@ function answerProblem(rules, raw) {
     if (rules.type === 'NUMBER' && !/^-?\d+(?:[.,]\d+)?$/.test(v)) {
         return 'Numbers only';
     }
+    if (rules.type === 'DATE') {
+        return isIsoDate(v) ? null : 'A date (YYYY-MM-DD)';
+    }
     if (rules.type === 'LETTERS' && /\d/.test(v)) {
         return 'Text only — no digits';
     }
@@ -90,6 +96,12 @@ function answerProblem(rules, raw) {
         return `At most ${rules.maxChars} character${rules.maxChars === 1 ? '' : 's'}`;
     }
     return null;
+}
+function isIsoDate(v) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v))
+        return false;
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
 function storedAnswerFit(col, a, liveBefore) {
     const text = (a.value ?? '').trim();

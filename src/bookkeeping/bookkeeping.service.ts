@@ -185,8 +185,15 @@ export interface TransactionView {
   /**
    * step8 (2026-12-17): an accrual added by hand (and each split of it) — its type, number and
    * due date. ESTIMATE / PURCHASE_ORDER are on record only: no total counts them.
+   * step8 (2026-12-18): `kindId` / `label` = the customer's own type it is (`AccrualKind`).
    */
-  accrual?: { type: AccrualType; docNumber?: string; dueDate?: string };
+  accrual?: {
+    type: AccrualType;
+    kindId?: number;
+    label?: string;
+    docNumber?: string;
+    dueDate?: string;
+  };
   /** On a transaction row: its receipts, cheques and voice notes. */
   attachments?: Array<{ id: number; kind: AttachmentKind; filename: string }>;
   /**
@@ -599,7 +606,7 @@ export class BookkeepingService {
     scope: BookScope,
     statementIds?: number[],
   ): Promise<TransactionView[]> {
-    const [rows, statements, rules, attached, subNames, descRules] =
+    const [rows, statements, rules, attached, subNames, descRules, kinds] =
       await Promise.all([
         this.prisma.bankTransaction.findMany({
           where: {
@@ -644,7 +651,13 @@ export class BookkeepingService {
           where: { ...scopeWhere(scope), matchType: 'DESCRIPTION' },
           select: { matchKey: true, name: true, subNameId: true },
         }),
+        // step8 (2026-12-18): the customer's own accrual types — a row shows its kind's name.
+        this.prisma.accrualKind.findMany({
+          where: { bookId: scope.bookId, deletedAt: null },
+          select: { id: true, name: true },
+        }),
       ]);
+    const kindName = new Map(kinds.map((k) => [k.id, k.name]));
     const subNameOf = new Map(
       subNames.map((s) => [s.id, { id: s.id, name: s.name }]),
     );
@@ -695,6 +708,11 @@ export class BookkeepingService {
       ...(r.accrualType && {
         accrual: {
           type: r.accrualType,
+          ...(r.accrualKindId !== null &&
+            kindName.has(r.accrualKindId) && {
+              kindId: r.accrualKindId,
+              label: kindName.get(r.accrualKindId)!,
+            }),
           ...(r.docNumber && { docNumber: r.docNumber }),
           ...(r.dueDate && { dueDate: day(r.dueDate)! }),
         },

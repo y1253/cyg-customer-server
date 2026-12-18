@@ -36,6 +36,8 @@ export function accrualAmount(type: AccrualType, amount: number): number {
 /**
  * The sides of a row, the one rule every recompute goes through: `doubleEntry` for a bank row,
  * an invoice or a bill; the account on both sides for an estimate / purchase order.
+ * step8 (2026-12-18): an invoice / bill takes its side from its TYPE, not the amount's sign — a
+ * new accrual starts at $0.00 and a $0 bill must still credit the payable.
  */
 export function entryFor(
   amount: number,
@@ -43,9 +45,41 @@ export function entryFor(
   offsetAccount: string,
   accrualType?: AccrualType | null,
 ): { debitAccount: string; creditAccount: string } {
-  return isRecordOnly(accrualType)
-    ? { debitAccount: bankAccount, creditAccount: bankAccount }
-    : doubleEntry(amount, bankAccount, offsetAccount);
+  if (isRecordOnly(accrualType)) {
+    return { debitAccount: bankAccount, creditAccount: bankAccount };
+  }
+  const sign = accrualType ? (isIncoming(accrualType) ? 1 : -1) : amount;
+  return doubleEntry(sign, bankAccount, offsetAccount);
+}
+
+/**
+ * Which side holds the bank (or the receivable / payable): credit for money out, debit for money
+ * in. step8 (2026-12-18): an accrual's direction is its TYPE — a $0.00 bill still has its payable
+ * on the credit side, where the amount's sign would say debit.
+ */
+export function bankSideOf(
+  amount: number,
+  debitAccount: string,
+  creditAccount: string,
+  accrualType?: AccrualType | null,
+): string {
+  const out = accrualType ? !isIncoming(accrualType) : amount < 0;
+  return out ? creditAccount : debitAccount;
+}
+
+/**
+ * step8 (2026-12-18): an accrual's lines may add up to more than it — the invoice is built from
+ * its lines, so its total grows to them (never shrinks by itself). The new signed total, or null
+ * when the lines still fit.
+ */
+export function grownTotal(
+  type: AccrualType,
+  amount: number,
+  lines: number[],
+): number | null {
+  const sum =
+    Math.round(lines.reduce((s, l) => s + Math.abs(l), 0) * 100) / 100;
+  return sum > Math.abs(amount) ? accrualAmount(type, sum) : null;
 }
 
 /** Prisma `where` for rows that post (bank rows, invoices, bills). */

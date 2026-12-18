@@ -25,7 +25,7 @@ describe('cleanColumn', () => {
 
   it.each([
     [{ name: '', type: 'TEXT' }, 'Give the column a name'],
-    [{ name: 'X', type: 'DATE' }, 'Pick what the column holds'],
+    [{ name: 'X', type: 'TIME' }, 'Pick what the column holds'],
     [
       { name: 'X', type: 'TEXT', minChars: 5, maxChars: 2 },
       'The minimum is more than the maximum',
@@ -139,5 +139,24 @@ describe('storedAnswerFit (step9 part 3: new rules vs answers already entered)',
       storedAnswerFit(col('NUMBER'), { value: 'old', dropDownId: 9 }, live)
         .problem,
     ).toBeNull();
+  });
+});
+
+describe('DATE columns (step8, 2026-12-18)', () => {
+  const date = { type: 'DATE' as const, minChars: null, maxChars: null };
+  it('takes only a real YYYY-MM-DD day', () => {
+    expect(answerProblem(date, '2026-12-18')).toBeNull();
+    expect(answerProblem(date, '')).toBeNull();
+    expect(answerProblem(date, '2026-02-30')).toBe('A date (YYYY-MM-DD)');
+    expect(answerProblem(date, '12/18/2026')).toBe('A date (YYYY-MM-DD)');
+  });
+  it('has no character limits', () => {
+    const c = cleanColumn({
+      name: 'Due',
+      type: 'DATE',
+      minChars: 3,
+      maxChars: 9,
+    });
+    expect(c).toMatchObject({ type: 'DATE', minChars: null, maxChars: null });
   });
 });

@@ -3,9 +3,12 @@ import type { TransactionView } from './bookkeeping.service';
 import {
   accrualAccount,
   accrualAmount,
+  bankSideOf,
   entryFor,
+  grownTotal,
   isRecordOnly,
 } from './accruals.util';
+import { signedLike, splitProblem } from './splits.util';
 import { queryLedger } from './ledger-query.util';
 
 describe('accruals (step8, 2026-12-17)', () => {
@@ -100,5 +103,30 @@ describe('accruals (step8, 2026-12-17)', () => {
     expect(summary.byCategory).toEqual([
       { category: 'Sales', rows: 1, total: 100, homeTotal: 100 },
     ]);
+  });
+
+  it('puts a $0.00 invoice / bill on its own side (step8, 2026-12-18)', () => {
+    expect(
+      entryFor(0, 'Hydro - Payable', 'Utilities', AccrualType.BILL),
+    ).toEqual({ debitAccount: 'Utilities', creditAccount: 'Hydro - Payable' });
+    expect(
+      entryFor(0, 'Acme - Receivable', 'Sales', AccrualType.INVOICE),
+    ).toEqual({ debitAccount: 'Acme - Receivable', creditAccount: 'Sales' });
+    expect(
+      bankSideOf(0, 'Utilities', 'Hydro - Payable', AccrualType.BILL),
+    ).toBe('Hydro - Payable');
+    expect(bankSideOf(-5, 'Bank Fees', 'TD 1234', null)).toBe('TD 1234');
+    expect(signedLike(0, 40, AccrualType.BILL)).toBe(-40);
+    expect(signedLike(0, 40, null)).toBe(40);
+  });
+
+  it('grows an accrual to its lines, never shrinks it', () => {
+    expect(grownTotal(AccrualType.INVOICE, 0, [100, 50])).toBe(150);
+    expect(grownTotal(AccrualType.BILL, -100, [60, 70])).toBe(-130);
+    expect(grownTotal(AccrualType.INVOICE, 300, [100, 50])).toBeNull();
+    // An accrual's lines are never refused for being more, nor its $0.00 for being split.
+    expect(splitProblem(0, [100, 50], true)).toBeNull();
+    expect(splitProblem(0, [1])).toMatch(/cannot be split/);
+    expect(splitProblem(100, [60, 50])).toMatch(/more than/);
   });
 });

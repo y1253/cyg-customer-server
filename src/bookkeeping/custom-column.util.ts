@@ -8,7 +8,8 @@
  * - LETTERS  text only — no digits
  * - NUMBER   number only — digits, an optional minus and decimals ("-12.50")
  * - DROPDOWN one of the column's options
- * min / max characters count what was typed (trimmed); a DROPDOWN has none.
+ * - DATE     step8 (2026-12-18, request #27): a real date, stored YYYY-MM-DD
+ * min / max characters count what was typed (trimmed); a DROPDOWN or a DATE has none.
  */
 
 export const CUSTOM_COLUMN_TYPES = [
@@ -16,6 +17,7 @@ export const CUSTOM_COLUMN_TYPES = [
   'LETTERS',
   'NUMBER',
   'DROPDOWN',
+  'DATE',
 ] as const;
 export type CustomColumnType = (typeof CUSTOM_COLUMN_TYPES)[number];
 
@@ -58,8 +60,9 @@ export function cleanColumn(input: ColumnInput): CleanColumn | string {
   if (!type) return 'Pick what the column holds';
   const int = (v: number | null | undefined) =>
     v === null || v === undefined || Number.isNaN(v) ? null : v;
-  let minChars = type === 'DROPDOWN' ? null : int(input.minChars);
-  let maxChars = type === 'DROPDOWN' ? null : int(input.maxChars);
+  const free = type === 'DROPDOWN' || type === 'DATE';
+  let minChars = free ? null : int(input.minChars);
+  let maxChars = free ? null : int(input.maxChars);
   for (const v of [minChars, maxChars]) {
     if (v !== null && (!Number.isInteger(v) || v < 0 || v > MAX_ANSWER_CHARS)) {
       return `Characters must be a whole number from 0 to ${MAX_ANSWER_CHARS}`;
@@ -115,6 +118,9 @@ export function answerProblem(
   if (rules.type === 'NUMBER' && !/^-?\d+(?:[.,]\d+)?$/.test(v)) {
     return 'Numbers only';
   }
+  if (rules.type === 'DATE') {
+    return isIsoDate(v) ? null : 'A date (YYYY-MM-DD)';
+  }
   if (rules.type === 'LETTERS' && /\d/.test(v)) {
     return 'Text only — no digits';
   }
@@ -125,6 +131,13 @@ export function answerProblem(
     return `At most ${rules.maxChars} character${rules.maxChars === 1 ? '' : 's'}`;
   }
   return null;
+}
+
+/** A real calendar day written YYYY-MM-DD ("2026-02-30" is not). */
+export function isIsoDate(v: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
 
 /** A stored answer, as `CustomColumnAnswer` holds it. */

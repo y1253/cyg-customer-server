@@ -14,7 +14,7 @@ import {
   normalizeAccount,
 } from './chart-of-accounts';
 import { type ExtractedTransaction } from './ledger.util';
-import { entryFor } from './accruals.util';
+import { bankSideOf, entryFor } from './accruals.util';
 import { bookLabel, scopeWhere, type BookScope } from './scope';
 import {
   deleteSubName,
@@ -704,7 +704,12 @@ export class NameMemoryService implements OnApplicationBootstrap {
           // The bank side never changes; a split's sides follow its transaction's sign.
           const of = r.splitOf ?? r;
           const amount = Number(of.amount);
-          const bank = amount < 0 ? of.creditAccount : of.debitAccount;
+          const bank = bankSideOf(
+            amount,
+            of.debitAccount,
+            of.creditAccount,
+            r.accrualType,
+          );
           const ruleId = r.splitOfId
             ? undefined
             : ruleOf.get(descriptionKey(r.description));
@@ -775,7 +780,12 @@ export class NameMemoryService implements OnApplicationBootstrap {
       return;
     }
     await this.prisma.ledgerName.updateMany({
-      where: { ...scopeWhere(scope), name: into.name, group: null, qboId: null },
+      where: {
+        ...scopeWhere(scope),
+        name: into.name,
+        group: null,
+        qboId: null,
+      },
       data: { group: from.group },
     });
   }
@@ -2001,7 +2011,11 @@ export class NameMemoryService implements OnApplicationBootstrap {
     // step8 (2026-12-03): the merged name's group survives on a target with none of its own
     // (a QuickBooks Customer merged into an unlinked name stays a Customer). Its QuickBooks
     // link does NOT move — QuickBooks itself is never merged (step11 part 7).
-    await this.carryGroup(scope, source, sub ? { subNameId: sub.id } : { name: target });
+    await this.carryGroup(
+      scope,
+      source,
+      sub ? { subNameId: sub.id } : { name: target },
+    );
     await this.prisma.ledgerName.deleteMany({
       where: { ...scopeWhere(scope), name: source },
     });
@@ -2228,7 +2242,12 @@ export class NameMemoryService implements OnApplicationBootstrap {
       )
         return [];
       // The bank side never changes; only the offset does, so re-derive both columns.
-      const bank = row.amount < 0 ? row.creditAccount : row.debitAccount;
+      const bank = bankSideOf(
+        row.amount,
+        row.debitAccount,
+        row.creditAccount,
+        row.accrualType,
+      );
       return [
         this.prisma.bankTransaction.update({
           where: { id: row.id },

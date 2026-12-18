@@ -3,10 +3,10 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { StatementStatus } from '@prisma/client';
+import { type AccrualType, StatementStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomerAccountsService } from './customer-accounts.service';
-import { entryFor } from './accruals.util';
+import { bankSideOf, entryFor, grownTotal } from './accruals.util';
 import { NameMemoryService, type EditScope } from './name-memory.service';
 import { cleanName, fallbackName } from './name-memory.util';
 import { ProductMemoryService } from './product-memory.service';
@@ -98,12 +98,13 @@ export class SplitsService {
         s.id != null ? subtreeIds(parent.splits, s.id).slice(1) : [],
       ),
     );
-    const problem = splitProblem(amount, [
+    const lines = [
       ...input.map((s) => s.amount),
       ...parent.splits
         .filter((s) => kept.has(s.id))
         .map((s) => Math.abs(Number(s.amount))),
-    ]);
+    ];
+    const problem = splitProblem(amount, lines, !!parent.accrualType);
     if (problem) throw new BadRequestException(problem);
 
     const existing = new Set(
@@ -129,13 +130,18 @@ export class SplitsService {
           itemName: cleanName(s.itemName ?? null),
           always: s.always === true,
           category,
-          amount: signedLike(amount, s.amount),
+          amount: signedLike(amount, s.amount, parent.accrualType),
         };
       }),
     );
 
     // The bank side of the parent is the bank side of every split.
-    const bank = amount < 0 ? parent.creditAccount : parent.debitAccount;
+    const bank = bankSideOf(
+      amount,
+      parent.debitAccount,
+      parent.creditAccount,
+      parent.accrualType,
+    );
     const keep = new Set(rows.flatMap((r) => (r.id != null ? [r.id] : [])));
     await this.prisma.$transaction(async (tx) => {
       // A removed split takes the splits cut from it along (the FK cascades).
@@ -172,6 +178,7 @@ export class SplitsService {
               manualEdit: true,
               splitOfId: parent.id,
               accrualType: parent.accrualType,
+              accrualKindId: parent.accrualKindId,
             },
             select: { id: true },
           });
@@ -180,6 +187,7 @@ export class SplitsService {
       }
       return out;
     });
+    await this.growAccrual(parent, lines);
     // "Always": this item goes in this category on every later receipt, and the
     // customer's other rows of it move too — the same rule as the Products tab.
     for (const r of rows) {
@@ -197,7 +205,11 @@ export class SplitsService {
    * step9 (2026-11-17): clicked on a split, the copy is cut FROM that split
    * (`parentSplitId`) — its money comes out of that split, which keeps its total.
    */
-  async duplicate(scope: BookScope, id: number): Promise<{ id: number }> {
+  async duplicate(
+    scope: BookScope,
+    id: number,
+    count = 1,
+  ): Promise<{ id: number; ids: number[] }> {
     const row = await this.prisma.bankTransaction.findFirst({
       where: { id, ...scopeWhere(scope), statement: DONE_STATEMENT },
     });
@@ -209,44 +221,75 @@ export class SplitsService {
       : row;
     if (!parent) throw new NotFoundException('Transaction not found');
     const amount = Number(parent.amount);
-    if (amount === 0) {
+    // step8 (2026-12-18): an accrual at $0.00 is built from its lines, so it may be split.
+    if (amount === 0 && !parent.accrualType) {
       throw new BadRequestException('A $0.00 transaction cannot be split');
     }
     // Every split of the family counts, at any depth.
-    const count = await this.prisma.bankTransaction.count({
+    const existing = await this.prisma.bankTransaction.count({
       where: { splitOfId: parent.id },
     });
-    if (count >= 50) {
-      throw new BadRequestException('A transaction can have at most 50 splits');
+    if (existing + count > 50) {
+      throw new BadRequestException(
+        existing >= 50
+          ? 'A transaction can have at most 50 splits'
+          : `A transaction can have at most 50 splits — ${50 - existing} more here`,
+      );
     }
-    const bank = amount < 0 ? parent.creditAccount : parent.debitAccount;
+    const bank = bankSideOf(
+      amount,
+      parent.debitAccount,
+      parent.creditAccount,
+      parent.accrualType,
+    );
     const category = row.offsetAccount;
-    const made = await this.prisma.bankTransaction.create({
-      data: {
-        ...scopeWhere(scope),
-        statementId: parent.statementId,
-        position: parent.position,
-        pendingDate: parent.pendingDate,
-        postingDate: parent.postingDate,
-        description: parent.description,
-        name: fallbackName(row.name, category, parent.description),
-        itemName: row.itemName,
-        subNameId: row.splitOfId ? row.subNameId : null,
-        amount: '0.00',
-        offsetAccount: category,
-        // The sides follow the transaction's sign, even at $0.00.
-        ...entryFor(amount, bank, category, parent.accrualType),
-        manualEdit: true,
-        splitOfId: parent.id,
-        // step8 (2026-12-17): a split of an accrual is that accrual too.
-        accrualType: parent.accrualType,
-        parentSplitId: row.splitOfId ? row.id : null,
-      },
-      select: { id: true },
-    });
+    const data = {
+      ...scopeWhere(scope),
+      statementId: parent.statementId,
+      position: parent.position,
+      pendingDate: parent.pendingDate,
+      postingDate: parent.postingDate,
+      description: parent.description,
+      name: fallbackName(row.name, category, parent.description),
+      itemName: row.itemName,
+      subNameId: row.splitOfId ? row.subNameId : null,
+      amount: '0.00',
+      offsetAccount: category,
+      // The sides follow the transaction's sign, even at $0.00.
+      ...entryFor(amount, bank, category, parent.accrualType),
+      manualEdit: true,
+      splitOfId: parent.id,
+      // step8 (2026-12-17): a split of an accrual is that accrual too.
+      accrualType: parent.accrualType,
+      accrualKindId: parent.accrualKindId,
+      parentSplitId: row.splitOfId ? row.id : null,
+    };
+    // step8 (2026-12-18): "Split into N" — N identical $0.00 rows at once.
+    const made = await this.prisma.$transaction(
+      Array.from({ length: count }, () =>
+        this.prisma.bankTransaction.create({ data, select: { id: true } }),
+      ),
+    );
     // step9: a copied split keeps its sub-name — the transaction then has one too.
     await this.afterChange(scope, parent.id);
-    return made;
+    return { id: made[0].id, ids: made.map((m) => m.id) };
+  }
+
+  /**
+   * step8 (2026-12-18): an accrual's lines may add up to more than it — its total grows to them
+   * (`grownTotal`; never shrinks by itself). The sides follow the type, so only the amount moves.
+   */
+  private async growAccrual(
+    parent: { id: number; amount: unknown; accrualType: AccrualType | null },
+    lines: number[],
+  ): Promise<void> {
+    if (!parent.accrualType) return;
+    const total = grownTotal(parent.accrualType, Number(parent.amount), lines);
+    if (total === null) return;
+    await this.prisma.bankTransaction.update({
+      where: { id: parent.id },
+      data: { amount: total.toFixed(2) },
+    });
   }
 
   /**
@@ -263,7 +306,12 @@ export class SplitsService {
     const split = await this.findSplit(scope, id);
     const parent = split.splitOf!;
     const parentAmount = Number(parent.amount);
-    const bank = parentAmount < 0 ? parent.creditAccount : parent.debitAccount;
+    const bank = bankSideOf(
+      parentAmount,
+      parent.debitAccount,
+      parent.creditAccount,
+      parent.accrualType,
+    );
 
     if (input.amount !== undefined && split.parentSplitId !== null) {
       // step9 (2026-11-17): a split of a split moves money from (or back to) that split.
@@ -281,7 +329,11 @@ export class SplitsService {
         this.prisma.bankTransaction.update({
           where: { id },
           data: {
-            amount: signedLike(parentAmount, input.amount).toFixed(2),
+            amount: signedLike(
+              parentAmount,
+              input.amount,
+              parent.accrualType,
+            ).toFixed(2),
             ...entryFor(
               parentAmount,
               bank,
@@ -292,7 +344,11 @@ export class SplitsService {
         }),
         this.prisma.bankTransaction.update({
           where: { id: from.id },
-          data: { amount: signedLike(parentAmount, left).toFixed(2) },
+          data: {
+            amount: signedLike(parentAmount, left, parent.accrualType).toFixed(
+              2,
+            ),
+          },
         }),
       ]);
     } else if (input.amount !== undefined) {
@@ -300,12 +356,14 @@ export class SplitsService {
         where: { splitOfId: parent.id, id: { not: id } },
         select: { amount: true },
       });
-      const problem = splitProblem(parentAmount, [
+      const lines = [
         ...others.map((o) => Math.abs(Number(o.amount))),
         input.amount,
-      ]);
+      ];
+      const problem = splitProblem(parentAmount, lines, !!parent.accrualType);
       if (problem) throw new BadRequestException(problem);
-      const amount = signedLike(parentAmount, input.amount);
+      await this.growAccrual(parent, lines);
+      const amount = signedLike(parentAmount, input.amount, parent.accrualType);
       await this.prisma.bankTransaction.update({
         where: { id },
         data: {
@@ -402,7 +460,11 @@ export class SplitsService {
             this.prisma.bankTransaction.update({
               where: { id: from.id },
               data: {
-                amount: signedLike(parentAmount, back / 100).toFixed(2),
+                amount: signedLike(
+                  parentAmount,
+                  back / 100,
+                  split.accrualType,
+                ).toFixed(2),
               },
             }),
           ]

@@ -79,6 +79,8 @@ export interface TransactionView {
     };
     accrual?: {
         type: AccrualType;
+        kindId?: number;
+        label?: string;
         docNumber?: string;
         dueDate?: string;
     };

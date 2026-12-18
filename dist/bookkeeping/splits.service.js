@@ -58,12 +58,13 @@ let SplitsService = class SplitsService {
         }
         const amount = Number(parent.amount);
         const kept = new Set(input.flatMap((s) => s.id != null ? (0, splits_util_1.subtreeIds)(parent.splits, s.id).slice(1) : []));
-        const problem = (0, splits_util_1.splitProblem)(amount, [
+        const lines = [
             ...input.map((s) => s.amount),
             ...parent.splits
                 .filter((s) => kept.has(s.id))
                 .map((s) => Math.abs(Number(s.amount))),
-        ]);
+        ];
+        const problem = (0, splits_util_1.splitProblem)(amount, lines, !!parent.accrualType);
         if (problem)
             throw new common_1.BadRequestException(problem);
         const existing = new Set(parent.splits.filter((s) => s.parentSplitId === null).map((s) => s.id));
@@ -80,10 +81,10 @@ let SplitsService = class SplitsService {
                 itemName: (0, name_memory_util_1.cleanName)(s.itemName ?? null),
                 always: s.always === true,
                 category,
-                amount: (0, splits_util_1.signedLike)(amount, s.amount),
+                amount: (0, splits_util_1.signedLike)(amount, s.amount, parent.accrualType),
             };
         }));
-        const bank = amount < 0 ? parent.creditAccount : parent.debitAccount;
+        const bank = (0, accruals_util_1.bankSideOf)(amount, parent.debitAccount, parent.creditAccount, parent.accrualType);
         const keep = new Set(rows.flatMap((r) => (r.id != null ? [r.id] : [])));
         await this.prisma.$transaction(async (tx) => {
             await tx.bankTransaction.deleteMany({
@@ -119,6 +120,7 @@ let SplitsService = class SplitsService {
                             manualEdit: true,
                             splitOfId: parent.id,
                             accrualType: parent.accrualType,
+                            accrualKindId: parent.accrualKindId,
                         },
                         select: { id: true },
                     });
@@ -127,6 +129,7 @@ let SplitsService = class SplitsService {
             }
             return out;
         });
+        await this.growAccrual(parent, lines);
         for (const r of rows) {
             if (r.always && r.itemName && (0, receipt_items_util_1.itemKey)(r.itemName)) {
                 await this.products.saveRule(scope, r.itemName, r.category);
@@ -134,7 +137,7 @@ let SplitsService = class SplitsService {
         }
         await this.afterChange(scope, id);
     }
-    async duplicate(scope, id) {
+    async duplicate(scope, id, count = 1) {
         const row = await this.prisma.bankTransaction.findFirst({
             where: { id, ...(0, scope_1.scopeWhere)(scope), statement: DONE_STATEMENT },
         });
@@ -148,46 +151,58 @@ let SplitsService = class SplitsService {
         if (!parent)
             throw new common_1.NotFoundException('Transaction not found');
         const amount = Number(parent.amount);
-        if (amount === 0) {
+        if (amount === 0 && !parent.accrualType) {
             throw new common_1.BadRequestException('A $0.00 transaction cannot be split');
         }
-        const count = await this.prisma.bankTransaction.count({
+        const existing = await this.prisma.bankTransaction.count({
             where: { splitOfId: parent.id },
         });
-        if (count >= 50) {
-            throw new common_1.BadRequestException('A transaction can have at most 50 splits');
+        if (existing + count > 50) {
+            throw new common_1.BadRequestException(existing >= 50
+                ? 'A transaction can have at most 50 splits'
+                : `A transaction can have at most 50 splits — ${50 - existing} more here`);
         }
-        const bank = amount < 0 ? parent.creditAccount : parent.debitAccount;
+        const bank = (0, accruals_util_1.bankSideOf)(amount, parent.debitAccount, parent.creditAccount, parent.accrualType);
         const category = row.offsetAccount;
-        const made = await this.prisma.bankTransaction.create({
-            data: {
-                ...(0, scope_1.scopeWhere)(scope),
-                statementId: parent.statementId,
-                position: parent.position,
-                pendingDate: parent.pendingDate,
-                postingDate: parent.postingDate,
-                description: parent.description,
-                name: (0, name_memory_util_1.fallbackName)(row.name, category, parent.description),
-                itemName: row.itemName,
-                subNameId: row.splitOfId ? row.subNameId : null,
-                amount: '0.00',
-                offsetAccount: category,
-                ...(0, accruals_util_1.entryFor)(amount, bank, category, parent.accrualType),
-                manualEdit: true,
-                splitOfId: parent.id,
-                accrualType: parent.accrualType,
-                parentSplitId: row.splitOfId ? row.id : null,
-            },
-            select: { id: true },
-        });
+        const data = {
+            ...(0, scope_1.scopeWhere)(scope),
+            statementId: parent.statementId,
+            position: parent.position,
+            pendingDate: parent.pendingDate,
+            postingDate: parent.postingDate,
+            description: parent.description,
+            name: (0, name_memory_util_1.fallbackName)(row.name, category, parent.description),
+            itemName: row.itemName,
+            subNameId: row.splitOfId ? row.subNameId : null,
+            amount: '0.00',
+            offsetAccount: category,
+            ...(0, accruals_util_1.entryFor)(amount, bank, category, parent.accrualType),
+            manualEdit: true,
+            splitOfId: parent.id,
+            accrualType: parent.accrualType,
+            accrualKindId: parent.accrualKindId,
+            parentSplitId: row.splitOfId ? row.id : null,
+        };
+        const made = await this.prisma.$transaction(Array.from({ length: count }, () => this.prisma.bankTransaction.create({ data, select: { id: true } })));
         await this.afterChange(scope, parent.id);
-        return made;
+        return { id: made[0].id, ids: made.map((m) => m.id) };
+    }
+    async growAccrual(parent, lines) {
+        if (!parent.accrualType)
+            return;
+        const total = (0, accruals_util_1.grownTotal)(parent.accrualType, Number(parent.amount), lines);
+        if (total === null)
+            return;
+        await this.prisma.bankTransaction.update({
+            where: { id: parent.id },
+            data: { amount: total.toFixed(2) },
+        });
     }
     async edit(scope, id, input) {
         const split = await this.findSplit(scope, id);
         const parent = split.splitOf;
         const parentAmount = Number(parent.amount);
-        const bank = parentAmount < 0 ? parent.creditAccount : parent.debitAccount;
+        const bank = (0, accruals_util_1.bankSideOf)(parentAmount, parent.debitAccount, parent.creditAccount, parent.accrualType);
         if (input.amount !== undefined && split.parentSplitId !== null) {
             const from = await this.findSplit(scope, split.parentSplitId);
             const available = Math.abs(Number(from.amount)) + Math.abs(Number(split.amount));
@@ -199,13 +214,15 @@ let SplitsService = class SplitsService {
                 this.prisma.bankTransaction.update({
                     where: { id },
                     data: {
-                        amount: (0, splits_util_1.signedLike)(parentAmount, input.amount).toFixed(2),
+                        amount: (0, splits_util_1.signedLike)(parentAmount, input.amount, parent.accrualType).toFixed(2),
                         ...(0, accruals_util_1.entryFor)(parentAmount, bank, split.offsetAccount, parent.accrualType),
                     },
                 }),
                 this.prisma.bankTransaction.update({
                     where: { id: from.id },
-                    data: { amount: (0, splits_util_1.signedLike)(parentAmount, left).toFixed(2) },
+                    data: {
+                        amount: (0, splits_util_1.signedLike)(parentAmount, left, parent.accrualType).toFixed(2),
+                    },
                 }),
             ]);
         }
@@ -214,13 +231,15 @@ let SplitsService = class SplitsService {
                 where: { splitOfId: parent.id, id: { not: id } },
                 select: { amount: true },
             });
-            const problem = (0, splits_util_1.splitProblem)(parentAmount, [
+            const lines = [
                 ...others.map((o) => Math.abs(Number(o.amount))),
                 input.amount,
-            ]);
+            ];
+            const problem = (0, splits_util_1.splitProblem)(parentAmount, lines, !!parent.accrualType);
             if (problem)
                 throw new common_1.BadRequestException(problem);
-            const amount = (0, splits_util_1.signedLike)(parentAmount, input.amount);
+            await this.growAccrual(parent, lines);
+            const amount = (0, splits_util_1.signedLike)(parentAmount, input.amount, parent.accrualType);
             await this.prisma.bankTransaction.update({
                 where: { id },
                 data: {
@@ -299,7 +318,7 @@ let SplitsService = class SplitsService {
                     this.prisma.bankTransaction.update({
                         where: { id: from.id },
                         data: {
-                            amount: (0, splits_util_1.signedLike)(parentAmount, back / 100).toFixed(2),
+                            amount: (0, splits_util_1.signedLike)(parentAmount, back / 100, split.accrualType).toFixed(2),
                         },
                     }),
                 ]

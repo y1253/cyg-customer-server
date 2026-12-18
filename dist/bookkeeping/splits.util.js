@@ -8,6 +8,7 @@ exports.subtreeIds = subtreeIds;
 exports.splitTree = splitTree;
 exports.childSplitProblem = childSplitProblem;
 const reconcile_util_1 = require("./reconcile.util");
+const accruals_util_1 = require("./accruals.util");
 function splitTotals(rows) {
     const out = new Map();
     for (const r of rows) {
@@ -23,8 +24,8 @@ function remainderOf(row, totals) {
     const taken = totals.get(row.id);
     return taken ? ((0, reconcile_util_1.cents)(row.amount) - taken) / 100 : row.amount;
 }
-function splitProblem(parentAmount, amounts) {
-    if (parentAmount === 0)
+function splitProblem(parentAmount, amounts, grows = false) {
+    if (parentAmount === 0 && !grows)
         return 'A $0.00 transaction cannot be split';
     for (const a of amounts) {
         if (!Number.isFinite(a) || a < 0)
@@ -33,13 +34,15 @@ function splitProblem(parentAmount, amounts) {
             return 'Amounts can have at most 2 decimals';
     }
     const total = amounts.reduce((n, a) => n + (0, reconcile_util_1.cents)(a), 0);
-    if (total > Math.abs((0, reconcile_util_1.cents)(parentAmount))) {
+    if (!grows && total > Math.abs((0, reconcile_util_1.cents)(parentAmount))) {
         return (`The splits add up to $${(total / 100).toFixed(2)}, more than the ` +
             `transaction's $${Math.abs(parentAmount).toFixed(2)}`);
     }
     return null;
 }
-function signedLike(parentAmount, amount) {
+function signedLike(parentAmount, amount, accrualType) {
+    if (accrualType)
+        return (0, accruals_util_1.accrualAmount)(accrualType, amount);
     return parentAmount < 0 ? -Math.abs(amount) : Math.abs(amount);
 }
 function subtreeIds(rows, id) {

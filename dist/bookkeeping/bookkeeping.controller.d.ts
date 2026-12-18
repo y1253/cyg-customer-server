@@ -10,7 +10,8 @@ import { CustomerAccountsService, type AccountView } from './customer-accounts.s
 import { CommunicationsService, type ChannelSummary, type CommPage } from './communications.service';
 import { NameMemoryService } from './name-memory.service';
 import { AccrualsService } from './accruals.service';
-import { CreateAccrualDto, EditAccrualDto } from './dto/accrual.dto';
+import { CreateAccrualDto, CreateAccrualKindDto, DuplicateSplitDto, EditAccrualDto, RenameAccrualKindDto } from './dto/accrual.dto';
+import { AccrualKindsService, type AccrualKindView } from './accrual-kinds.service';
 import { ProductMemoryService } from './product-memory.service';
 import type { ProductView } from './product-memory.util';
 import { ApplySplitRuleDto, CreateAccountDto, CreateAgencyDto, EditTransactionDto, MoveStatementDto, ResetNameRuleDto, ResetAccountTypeDto, MergeAccountsDto, RenameAccountDto, MergeNamesDto, NameGroupDto, SetNameFieldsDto, SetNameGroupDto, SetAccountCurrencyDto, ResetProductRuleDto, SaveSplitsDto, EditSplitDto, SetMemoDto, SetProductDto, SetSubNameCategoryDto, SetSubNameParentDto, SubNameSettingsDto, SetAccountTypeDto, SaveNameRuleDto, MergeProductsDto, SaveProductRuleDto, SetAttachmentTransactionDto, SetCurrencyDto, SetNameAgenciesDto, SplitGroupDto, UpdateSplitGroupDto, UpdateAgencyDto } from './dto/agency.dto';
@@ -49,7 +50,8 @@ export declare class BookkeepingController {
     private readonly splitRules;
     private readonly qbo;
     private readonly accruals;
-    constructor(bookkeeping: BookkeepingService, exporter: LedgerExportService, customers: CustomerAuthService, reportsService: ReportsService, tax: TaxService, nameMemory: NameMemoryService, accounts: CustomerAccountsService, splits: SplitsService, subNames: SubNamesService, attachments: AttachmentsService, productMemory: ProductMemoryService, fx: FxService, ledgerQuery: LedgerQueryService, namesQuery: NamesQueryService, prisma: PrismaService, communications: CommunicationsService, splitRules: SplitRulesService, qbo: QuickBooksSyncService, accruals: AccrualsService);
+    private readonly accrualKinds;
+    constructor(bookkeeping: BookkeepingService, exporter: LedgerExportService, customers: CustomerAuthService, reportsService: ReportsService, tax: TaxService, nameMemory: NameMemoryService, accounts: CustomerAccountsService, splits: SplitsService, subNames: SubNamesService, attachments: AttachmentsService, productMemory: ProductMemoryService, fx: FxService, ledgerQuery: LedgerQueryService, namesQuery: NamesQueryService, prisma: PrismaService, communications: CommunicationsService, splitRules: SplitRulesService, qbo: QuickBooksSyncService, accruals: AccrualsService, accrualKinds: AccrualKindsService);
     private ownerName;
     generate(scope: BookScope): Promise<{
         queued: number;
@@ -84,8 +86,13 @@ export declare class BookkeepingController {
     }>;
     editAccrual(scope: BookScope, id: number, dto: EditAccrualDto): Promise<void>;
     deleteAccrual(scope: BookScope, id: number): Promise<void>;
-    duplicateSplit(scope: BookScope, id: number): Promise<{
+    accrualKindList(scope: BookScope): Promise<AccrualKindView[]>;
+    createAccrualKind(scope: BookScope, dto: CreateAccrualKindDto): Promise<AccrualKindView>;
+    renameAccrualKind(scope: BookScope, id: number, dto: RenameAccrualKindDto): Promise<void>;
+    deleteAccrualKind(scope: BookScope, id: number): Promise<void>;
+    duplicateSplit(scope: BookScope, id: number, dto: DuplicateSplitDto): Promise<{
         id: number;
+        ids: number[];
     }>;
     editSplit(scope: BookScope, id: number, dto: EditSplitDto): Promise<void>;
     deleteSplit(scope: BookScope, id: number): Promise<void>;

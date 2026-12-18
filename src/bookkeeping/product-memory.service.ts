@@ -10,7 +10,7 @@ import { RulesService } from '../assistant/rules.service';
 import { StatementStatus, type AccrualType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomerAccountsService } from './customer-accounts.service';
-import { entryFor } from './accruals.util';
+import { bankSideOf, entryFor } from './accruals.util';
 import { ProductCategorizer } from './product-categorizer';
 import {
   groupProducts,
@@ -358,7 +358,12 @@ export class ProductMemoryService {
       const category = next(row);
       if (category === row.offsetAccount) return [];
       // The bank side never changes; only the offset does, so re-derive both columns.
-      const bank = row.amount < 0 ? row.creditAccount : row.debitAccount;
+      const bank = bankSideOf(
+        row.amount,
+        row.debitAccount,
+        row.creditAccount,
+        row.accrualType,
+      );
       return [
         this.prisma.bankTransaction.update({
           where: { id: row.id },

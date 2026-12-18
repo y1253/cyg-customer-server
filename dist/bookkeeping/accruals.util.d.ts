@@ -8,6 +8,8 @@ export declare function entryFor(amount: number, bankAccount: string, offsetAcco
     debitAccount: string;
     creditAccount: string;
 };
+export declare function bankSideOf(amount: number, debitAccount: string, creditAccount: string, accrualType?: AccrualType | null): string;
+export declare function grownTotal(type: AccrualType, amount: number, lines: number[]): number | null;
 export declare const POSTS_WHERE: {
     OR: ({
         accrualType: null;

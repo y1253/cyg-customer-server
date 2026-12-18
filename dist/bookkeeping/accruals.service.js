@@ -12,52 +12,64 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.AccrualsService = void 0;
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
+const accrual_kinds_service_1 = require("./accrual-kinds.service");
 const prisma_service_1 = require("../prisma/prisma.service");
 const qbo_pull_util_1 = require("../quickbooks-sync/qbo-pull.util");
 const bank_feed_util_1 = require("../bank-feeds/bank-feed.util");
 const accruals_util_1 = require("./accruals.util");
 const customer_accounts_service_1 = require("./customer-accounts.service");
+const name_memory_service_1 = require("./name-memory.service");
 const name_memory_util_1 = require("./name-memory.util");
 const scope_1 = require("./scope");
 const split_rules_service_1 = require("./split-rules.service");
-const splits_util_1 = require("./splits.util");
 const statement_source_1 = require("./statement-source");
 const DONE_STATEMENT = { deletedAt: null, status: client_1.StatementStatus.DONE };
 let AccrualsService = class AccrualsService {
     prisma;
     accounts;
     splitRules;
-    constructor(prisma, accounts, splitRules) {
+    kinds;
+    names;
+    constructor(prisma, accounts, splitRules, kinds, names) {
         this.prisma = prisma;
         this.accounts = accounts;
         this.splitRules = splitRules;
+        this.kinds = kinds;
+        this.names = names;
     }
     async create(scope, dto) {
         const party = this.party(dto.party);
-        const category = await this.accounts.validCategory(scope, dto.category);
-        const account = (0, accruals_util_1.accrualAccount)(dto.type, party);
-        const statementId = await this.statementFor(scope, dto.type, account, dto.date);
+        const kind = dto.kindId ? await this.kinds.find(scope, dto.kindId) : null;
+        const type = kind?.baseType ?? dto.type;
+        const date = dto.date ?? today();
+        const category = await this.accounts.validCategory(scope, dto.category ??
+            (await this.names.categoryOfName(scope, party)) ??
+            'Uncategorized');
+        const account = (0, accruals_util_1.accrualAccount)(type, party);
+        const statementId = await this.statementFor(scope, type, account, date);
         const last = await this.prisma.bankTransaction.findFirst({
             where: { statementId },
             orderBy: { position: 'desc' },
             select: { position: true },
         });
-        const amount = (0, accruals_util_1.accrualAmount)(dto.type, dto.amount);
-        const description = dto.description?.trim() || defaultDescription(dto);
+        const amount = (0, accruals_util_1.accrualAmount)(type, dto.amount ?? 0);
+        const description = dto.description?.trim() ||
+            defaultDescription({ ...dto, type, label: kind?.name });
         const made = await this.prisma.bankTransaction.create({
             data: {
                 ...(0, scope_1.scopeWhere)(scope),
                 statementId,
                 position: (last?.position ?? -1) + 1,
-                postingDate: new Date(`${dto.date}T00:00:00Z`),
+                postingDate: new Date(`${date}T00:00:00Z`),
                 description,
                 name: party,
                 ruleName: party,
                 amount: amount.toFixed(2),
                 offsetAccount: category,
-                ...(0, accruals_util_1.entryFor)(amount, account, category, dto.type),
+                ...(0, accruals_util_1.entryFor)(amount, account, category, type),
                 manualEdit: true,
-                accrualType: dto.type,
+                accrualType: type,
+                accrualKindId: kind?.id ?? null,
                 docNumber: dto.docNumber?.trim() || null,
                 dueDate: dto.dueDate ? new Date(`${dto.dueDate}T00:00:00Z`) : null,
             },
@@ -85,11 +97,12 @@ let AccrualsService = class AccrualsService {
             ? (0, accruals_util_1.accrualAmount)(type, dto.amount)
             : Number(row.amount);
         if (dto.amount !== undefined && family.length) {
-            const problem = (0, splits_util_1.splitProblem)(amount, family
+            const lines = family
                 .filter((s) => s.parentSplitId === null)
-                .map((s) => Math.abs(Number(s.amount))));
-            if (problem)
-                throw new common_1.BadRequestException(problem);
+                .reduce((n, s) => n + Math.round(Math.abs(Number(s.amount)) * 100), 0);
+            if (lines > Math.round(Math.abs(amount) * 100)) {
+                throw new common_1.BadRequestException(`Its lines add up to $${(lines / 100).toFixed(2)}, more than $${Math.abs(amount).toFixed(2)}`);
+            }
         }
         const oldParty = row.name ?? '';
         const party = dto.party !== undefined ? this.party(dto.party) : oldParty;
@@ -104,6 +117,7 @@ let AccrualsService = class AccrualsService {
             : row.offsetAccount;
         const swap = (side) => (side === oldAccount ? account : side);
         const postingDate = new Date(`${date}T00:00:00Z`);
+        const label = await this.labelOf(row.accrualKindId);
         await this.prisma.$transaction([
             this.prisma.bankTransaction.update({
                 where: { id: row.id },
@@ -116,7 +130,7 @@ let AccrualsService = class AccrualsService {
                     offsetAccount: category,
                     ...(0, accruals_util_1.entryFor)(amount, account, category, type),
                     ...(dto.description !== undefined && {
-                        description: dto.description || defaultDescription({ type, party }),
+                        description: dto.description || defaultDescription({ type, party, label }),
                     }),
                     ...(dto.docNumber !== undefined && {
                         docNumber: dto.docNumber || null,
@@ -160,6 +174,15 @@ let AccrualsService = class AccrualsService {
         if (!row)
             throw new common_1.NotFoundException('Accrual not found');
         return row;
+    }
+    async labelOf(kindId) {
+        if (kindId === null)
+            return undefined;
+        const kind = await this.prisma.accrualKind.findUnique({
+            where: { id: kindId },
+            select: { name: true },
+        });
+        return kind?.name;
     }
     party(raw) {
         const party = (0, name_memory_util_1.cleanName)(raw);
@@ -219,7 +242,9 @@ exports.AccrualsService = AccrualsService = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         customer_accounts_service_1.CustomerAccountsService,
-        split_rules_service_1.SplitRulesService])
+        split_rules_service_1.SplitRulesService,
+        accrual_kinds_service_1.AccrualKindsService,
+        name_memory_service_1.NameMemoryService])
 ], AccrualsService);
 const LABELS = {
     INVOICE: 'Invoice',
@@ -229,7 +254,7 @@ const LABELS = {
 };
 function defaultDescription(a) {
     const no = a.docNumber?.trim() ? ` #${a.docNumber.trim()}` : '';
-    return `${LABELS[a.type]}${no} - ${a.party.trim()}`.slice(0, 512);
+    return `${a.label ?? LABELS[a.type]}${no} - ${a.party.trim()}`.slice(0, 512);
 }
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
 //# sourceMappingURL=accruals.service.js.map

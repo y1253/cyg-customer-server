@@ -259,7 +259,7 @@ let ProductMemoryService = ProductMemoryService_1 = class ProductMemoryService {
             const category = next(row);
             if (category === row.offsetAccount)
                 return [];
-            const bank = row.amount < 0 ? row.creditAccount : row.debitAccount;
+            const bank = (0, accruals_util_1.bankSideOf)(row.amount, row.debitAccount, row.creditAccount, row.accrualType);
             return [
                 this.prisma.bankTransaction.update({
                     where: { id: row.id },

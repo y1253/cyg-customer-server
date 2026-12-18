@@ -264,7 +264,7 @@ let SplitRulesService = SplitRulesService_1 = class SplitRulesService {
     }
     async write(scope, p, line, splits, names = []) {
         const parentAmount = Number(p.amount);
-        const bank = parentAmount < 0 ? p.creditAccount : p.debitAccount;
+        const bank = (0, accruals_util_1.bankSideOf)(parentAmount, p.debitAccount, p.creditAccount, p.accrualType);
         const subOf = new Map();
         for (const s of splits) {
             if (subOf.has(s.category))
@@ -284,12 +284,13 @@ let SplitRulesService = SplitRulesService_1 = class SplitRulesService {
                 description: p.description,
                 name: names[i] ?? p.name,
                 subNameId: names[i] ? null : subOf.get(s.category),
-                amount: (0, splits_util_1.signedLike)(parentAmount, s.amount).toFixed(2),
+                amount: (0, splits_util_1.signedLike)(parentAmount, s.amount, p.accrualType).toFixed(2),
                 offsetAccount: s.category,
                 ...(0, accruals_util_1.entryFor)(parentAmount, bank, s.category, p.accrualType),
                 manualEdit: true,
                 splitOfId: p.id,
                 accrualType: p.accrualType,
+                accrualKindId: p.accrualKindId,
                 splitRuleId: s.ruleId,
                 ruleSourceId: line.sourceId,
             },

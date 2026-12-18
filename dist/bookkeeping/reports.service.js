@@ -61,6 +61,7 @@ let ReportsService = class ReportsService {
                     postingDate: true,
                     pendingDate: true,
                     statementId: true,
+                    accrualType: true,
                     statement: { select: { periodEnd: true } },
                 },
             }),
@@ -106,7 +107,7 @@ let ReportsService = class ReportsService {
                 const date = day(r.postingDate) ??
                     day(r.pendingDate) ??
                     day(r.statement.periodEnd);
-                const bankAccount = Number(r.amount) < 0 ? r.creditAccount : r.debitAccount;
+                const bankAccount = (0, accruals_util_1.bankSideOf)(Number(r.amount), r.debitAccount, r.creditAccount, r.accrualType);
                 const rowDate = day(r.postingDate) ?? day(r.pendingDate);
                 return [
                     {

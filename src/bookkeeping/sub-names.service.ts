@@ -11,7 +11,7 @@ import { CustomerAccountsService } from './customer-accounts.service';
 import { qboConnected } from '../quickbooks-sync/qbo-push-state';
 import { refuseQboGroupChange } from './qbo-group-lock';
 import type { NameFieldDto } from './dto/agency.dto';
-import { entryFor } from './accruals.util';
+import { bankSideOf, entryFor } from './accruals.util';
 import { NameMemoryService } from './name-memory.service';
 import { cleanName, nameKey } from './name-memory.util';
 import { UNCLARIFIED_NAME } from './reports.util';
@@ -255,7 +255,8 @@ export class SubNamesService implements OnApplicationBootstrap {
               agencyAlone: s.ownAgencies && aloneOf(s.name),
               fromRule: fromRule.has(s.id),
               qboType: s.qboType ?? parentQbo.get(s.nameId) ?? null,
-              groupLocked: connected && !!(s.qboType ?? parentQbo.get(s.nameId)),
+              groupLocked:
+                connected && !!(s.qboType ?? parentQbo.get(s.nameId)),
             },
           ]
         : [];
@@ -724,7 +725,12 @@ export class SubNamesService implements OnApplicationBootstrap {
         // transaction's sign (it may be $0.00).
         const of = r.splitOf ?? r;
         const amount = Number(of.amount);
-        const bank = amount < 0 ? of.creditAccount : of.debitAccount;
+        const bank = bankSideOf(
+          amount,
+          of.debitAccount,
+          of.creditAccount,
+          r.accrualType,
+        );
         return this.prisma.bankTransaction.update({
           where: { id: r.id },
           data: {

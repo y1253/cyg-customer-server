@@ -318,7 +318,7 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
         });
     }
     async transactions(scope, statementIds) {
-        const [rows, statements, rules, attached, subNames, descRules] = await Promise.all([
+        const [rows, statements, rules, attached, subNames, descRules, kinds] = await Promise.all([
             this.prisma.bankTransaction.findMany({
                 where: {
                     ...(0, scope_1.scopeWhere)(scope),
@@ -359,7 +359,12 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
                 where: { ...(0, scope_1.scopeWhere)(scope), matchType: 'DESCRIPTION' },
                 select: { matchKey: true, name: true, subNameId: true },
             }),
+            this.prisma.accrualKind.findMany({
+                where: { bookId: scope.bookId, deletedAt: null },
+                select: { id: true, name: true },
+            }),
         ]);
+        const kindName = new Map(kinds.map((k) => [k.id, k.name]));
         const subNameOf = new Map(subNames.map((s) => [s.id, { id: s.id, name: s.name }]));
         const ownerOf = new Map(descRules.map((r) => [r.matchKey, r]));
         const ruleOf = new Map(rules.map((r) => [r.id, r]));
@@ -396,6 +401,11 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
             ...(r.accrualType && {
                 accrual: {
                     type: r.accrualType,
+                    ...(r.accrualKindId !== null &&
+                        kindName.has(r.accrualKindId) && {
+                        kindId: r.accrualKindId,
+                        label: kindName.get(r.accrualKindId),
+                    }),
                     ...(r.docNumber && { docNumber: r.docNumber }),
                     ...(r.dueDate && { dueDate: day(r.dueDate) }),
                 },

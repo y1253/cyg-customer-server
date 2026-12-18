@@ -32,6 +32,7 @@ const communications_util_1 = require("./communications.util");
 const name_memory_service_1 = require("./name-memory.service");
 const accruals_service_1 = require("./accruals.service");
 const accrual_dto_1 = require("./dto/accrual.dto");
+const accrual_kinds_service_1 = require("./accrual-kinds.service");
 const product_memory_service_1 = require("./product-memory.service");
 const agency_dto_1 = require("./dto/agency.dto");
 const reports_query_dto_1 = require("./dto/reports-query.dto");
@@ -72,7 +73,8 @@ let BookkeepingController = class BookkeepingController {
     splitRules;
     qbo;
     accruals;
-    constructor(bookkeeping, exporter, customers, reportsService, tax, nameMemory, accounts, splits, subNames, attachments, productMemory, fx, ledgerQuery, namesQuery, prisma, communications, splitRules, qbo, accruals) {
+    accrualKinds;
+    constructor(bookkeeping, exporter, customers, reportsService, tax, nameMemory, accounts, splits, subNames, attachments, productMemory, fx, ledgerQuery, namesQuery, prisma, communications, splitRules, qbo, accruals, accrualKinds) {
         this.bookkeeping = bookkeeping;
         this.exporter = exporter;
         this.customers = customers;
@@ -92,6 +94,7 @@ let BookkeepingController = class BookkeepingController {
         this.splitRules = splitRules;
         this.qbo = qbo;
         this.accruals = accruals;
+        this.accrualKinds = accrualKinds;
     }
     ownerName(scope) {
         return (0, books_1.bookOwnerName)(this.prisma, scope);
@@ -196,8 +199,20 @@ let BookkeepingController = class BookkeepingController {
     deleteAccrual(scope, id) {
         return this.accruals.remove(scope, id);
     }
-    duplicateSplit(scope, id) {
-        return this.splits.duplicate(scope, id);
+    accrualKindList(scope) {
+        return this.accrualKinds.list(scope);
+    }
+    createAccrualKind(scope, dto) {
+        return this.accrualKinds.create(scope, dto);
+    }
+    renameAccrualKind(scope, id, dto) {
+        return this.accrualKinds.rename(scope, id, dto.name);
+    }
+    deleteAccrualKind(scope, id) {
+        return this.accrualKinds.remove(scope, id);
+    }
+    duplicateSplit(scope, id, dto) {
+        return this.splits.duplicate(scope, id, dto.count ?? 1);
     }
     editSplit(scope, id, dto) {
         return this.splits.edit(scope, id, dto);
@@ -640,11 +655,46 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], BookkeepingController.prototype, "deleteAccrual", null);
 __decorate([
-    (0, common_1.Post)('transactions/:id/splits/duplicate'),
+    (0, common_1.Get)('accrual-kinds'),
+    __param(0, (0, book_scope_guard_1.Book)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], BookkeepingController.prototype, "accrualKindList", null);
+__decorate([
+    (0, common_1.Post)('accrual-kinds'),
+    __param(0, (0, book_scope_guard_1.Book)()),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, accrual_dto_1.CreateAccrualKindDto]),
+    __metadata("design:returntype", Promise)
+], BookkeepingController.prototype, "createAccrualKind", null);
+__decorate([
+    (0, common_1.Patch)('accrual-kinds/:id'),
+    (0, common_1.HttpCode)(204),
+    __param(0, (0, book_scope_guard_1.Book)()),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number, accrual_dto_1.RenameAccrualKindDto]),
+    __metadata("design:returntype", Promise)
+], BookkeepingController.prototype, "renameAccrualKind", null);
+__decorate([
+    (0, common_1.Delete)('accrual-kinds/:id'),
+    (0, common_1.HttpCode)(204),
     __param(0, (0, book_scope_guard_1.Book)()),
     __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [Object, Number]),
+    __metadata("design:returntype", Promise)
+], BookkeepingController.prototype, "deleteAccrualKind", null);
+__decorate([
+    (0, common_1.Post)('transactions/:id/splits/duplicate'),
+    __param(0, (0, book_scope_guard_1.Book)()),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number, accrual_dto_1.DuplicateSplitDto]),
     __metadata("design:returntype", Promise)
 ], BookkeepingController.prototype, "duplicateSplit", null);
 __decorate([
@@ -1088,6 +1138,7 @@ exports.BookkeepingController = BookkeepingController = __decorate([
         communications_service_1.CommunicationsService,
         split_rules_service_1.SplitRulesService,
         quickbooks_sync_service_1.QuickBooksSyncService,
-        accruals_service_1.AccrualsService])
+        accruals_service_1.AccrualsService,
+        accrual_kinds_service_1.AccrualKindsService])
 ], BookkeepingController);
 //# sourceMappingURL=bookkeeping.controller.js.map

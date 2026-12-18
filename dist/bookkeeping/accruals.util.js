@@ -4,6 +4,8 @@ exports.POSTS_WHERE = exports.isIncoming = exports.isRecordOnly = exports.RECORD
 exports.accrualAccount = accrualAccount;
 exports.accrualAmount = accrualAmount;
 exports.entryFor = entryFor;
+exports.bankSideOf = bankSideOf;
+exports.grownTotal = grownTotal;
 const client_1 = require("@prisma/client");
 const ledger_util_1 = require("./ledger.util");
 exports.RECORD_ONLY = [
@@ -22,9 +24,19 @@ function accrualAmount(type, amount) {
     return (0, exports.isIncoming)(type) ? abs : -abs;
 }
 function entryFor(amount, bankAccount, offsetAccount, accrualType) {
-    return (0, exports.isRecordOnly)(accrualType)
-        ? { debitAccount: bankAccount, creditAccount: bankAccount }
-        : (0, ledger_util_1.doubleEntry)(amount, bankAccount, offsetAccount);
+    if ((0, exports.isRecordOnly)(accrualType)) {
+        return { debitAccount: bankAccount, creditAccount: bankAccount };
+    }
+    const sign = accrualType ? ((0, exports.isIncoming)(accrualType) ? 1 : -1) : amount;
+    return (0, ledger_util_1.doubleEntry)(sign, bankAccount, offsetAccount);
+}
+function bankSideOf(amount, debitAccount, creditAccount, accrualType) {
+    const out = accrualType ? !(0, exports.isIncoming)(accrualType) : amount < 0;
+    return out ? creditAccount : debitAccount;
+}
+function grownTotal(type, amount, lines) {
+    const sum = Math.round(lines.reduce((s, l) => s + Math.abs(l), 0) * 100) / 100;
+    return sum > Math.abs(amount) ? accrualAmount(type, sum) : null;
 }
 exports.POSTS_WHERE = {
     OR: [{ accrualType: null }, { accrualType: { notIn: exports.RECORD_ONLY } }],
