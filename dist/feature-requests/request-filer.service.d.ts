@@ -41,5 +41,6 @@ export declare class RequestFilerService {
     private ask;
     private linkData;
     private statusOf;
+    private newestCommentId;
     private link;
 }

@@ -1,4 +1,5 @@
 import { OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import type { Response } from 'express';
 import { CustomerMessenger } from '../messaging/customer-messenger.service';
@@ -31,6 +32,11 @@ export interface FeatureRequestView {
     status: string;
     type: string;
     staffNote: string | null;
+    comments: {
+        id: number;
+        text: string;
+        createdAt: string;
+    }[];
     channel: string;
     book: string | null;
     createdAt: string;
@@ -62,9 +68,12 @@ export declare class FeatureRequestsService implements OnModuleInit {
     private readonly storage;
     private readonly jwt;
     private readonly voice;
+    private readonly config?;
     private readonly logger;
     private ticking;
-    constructor(prisma: PrismaService, messenger: CustomerMessenger, schedules: SchedulesService, filer: RequestFilerService, queue: RequestQueueService, storage: ObjectStorageService, jwt: JwtService, voice: VoiceCallsService);
+    constructor(prisma: PrismaService, messenger: CustomerMessenger, schedules: SchedulesService, filer: RequestFilerService, queue: RequestQueueService, storage: ObjectStorageService, jwt: JwtService, voice: VoiceCallsService, config?: ConfigService | undefined);
+    private linkTo;
+    private claimComments;
     onModuleInit(): void;
     listForCustomer(customerId: number): Promise<FeatureRequestView[]>;
     createForCustomer(customerId: number, input: {
@@ -94,6 +103,7 @@ export declare class FeatureRequestsService implements OnModuleInit {
     }>;
     streamVideo(videoId: number, token: string, range: string | undefined, res: Response): Promise<void>;
     tick(): Promise<void>;
+    private commentTick;
     private notify;
     private sendTo;
     private callMissed;

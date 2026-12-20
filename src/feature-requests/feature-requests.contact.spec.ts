@@ -82,7 +82,12 @@ const link = (contactMethod: string | null) => ({
   featureRequest: { summary: 'GST filing', staffNote: null },
 });
 
-type Notify = (l: unknown, status: string, noCall?: boolean) => Promise<string | null>;
+type Notify = (
+  l: unknown,
+  status: string | null,
+  noCall?: boolean,
+  comments?: string[],
+) => Promise<string | null>;
 const notifyOf = (s: FeatureRequestsService) =>
   (s as unknown as { notify: Notify }).notify.bind(s);
 
@@ -164,6 +169,35 @@ describe('a status update by the request’s method', () => {
     const { service, schedules } = setup({ smsOutcome: 'opted-out' });
     expect(await notifyOf(service)(link('SMS'), 'VIEWED')).toBeNull();
     expect(schedules.email).toHaveBeenCalledWith('a@b.c', expect.anything());
+  });
+
+  it('step8 (2026-12-20): a team comment is texted with the link, never phoned', async () => {
+    const { service, messenger, voice } = setup({});
+    expect(
+      await notifyOf(service)(link('CALL'), null, true, ['Fixed on Monday']),
+    ).toBeNull();
+    expect(voice.callCustomer).not.toHaveBeenCalled();
+    expect(messenger.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: 'SMS',
+        body: 'CYG Finance: our team wrote about your request — GST filing: "Fixed on Monday" See it here: https://cygfinance.com/dashboard/building-together?request=9',
+      }),
+    );
+  });
+
+  it('step8 (2026-12-20): a status call speaks the comments without the link', async () => {
+    const { service, voice, schedules } = setup({});
+    await notifyOf(service)(link('CALL'), 'PLANNED', false, ['Next week']);
+    const script = (voice.callCustomer.mock.calls[0][0] as { script: string }).script;
+    expect(script).toContain('Next week');
+    expect(script).not.toContain('http');
+    await notifyOf(service)(link('EMAIL'), 'DONE');
+    expect(schedules.email).toHaveBeenCalledWith(
+      'a@b.c',
+      expect.objectContaining({
+        text: expect.stringMatching(/See it here: https:\/\/cygfinance\.com\/dashboard\/building-together\?request=9$/),
+      }),
+    );
   });
 
   it('EMAIL sends an email, never a call', async () => {

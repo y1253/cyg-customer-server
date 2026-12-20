@@ -49,14 +49,33 @@ export const MESSAGE_STATUSES: readonly string[] = [
   'DECLINED',
 ];
 
+/**
+ * step8 (2026-12-20, request #36): the page that opens ONE request on Building together
+ * (`base` = PUBLIC_BASE_URL). Every update message ends with it.
+ */
+export function requestLink(base: string, requestId: number): string {
+  return `${base.replace(/\/+$/, '')}/dashboard/building-together?request=${requestId}`;
+}
+
+/** The team's comments, quoted ("…" "…"). */
+function quoted(comments: readonly string[]): string {
+  return comments.map((c) => `"${c.trim().replace(/\s+/g, ' ')}"`).join(' ');
+}
+
 /** What the customer is told when staff move their request to `status`. */
 export function featureStatusText(
   status: string,
   summary: string,
   note: string | null,
+  more: { comments?: readonly string[]; link?: string | null } = {},
 ): string {
   const extra = note?.trim();
-  const tail = extra ? ` ${extra}` : '';
+  // step8 (2026-12-20): the note is labelled, new comments go along, the link ends it.
+  const comments = (more.comments ?? []).filter((c) => c.trim());
+  const tail =
+    (extra ? ` From the team: ${extra}` : '') +
+    (comments.length ? ` Message from the team: ${quoted(comments)}` : '') +
+    (more.link ? ` See it here: ${more.link}` : '');
   switch (status) {
     case 'VIEWED':
       return `CYG Finance: our team has seen your request — ${summary}. We'll let you know when it moves forward.${tail}`;
@@ -68,6 +87,20 @@ export function featureStatusText(
       return `Good news from CYG Finance — what you asked for is now available: ${summary}.${tail}`;
   }
 }
+
+/** step8 (2026-12-20, request #36): a comment from the team, with no status change. */
+export function featureCommentText(
+  summary: string,
+  comments: readonly string[],
+  link: string | null,
+): string {
+  return (
+    `CYG Finance: our team wrote about your request — ${summary}: ${quoted(comments)}` +
+    (link ? ` See it here: ${link}` : '')
+  );
+}
+
+export const FEATURE_COMMENT_SUBJECT = 'A message from our team about your request';
 
 /** The email subject for a status message. */
 export function featureStatusSubject(status: string): string {

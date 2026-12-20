@@ -5,7 +5,9 @@ import {
   cleanSummary,
   DEDUPE_MS,
   defaultContactMethod,
+  featureCommentText,
   featureStatusText,
+  requestLink,
   mayAddRequest,
   statusTargets,
   SUMMARY_MAX,
@@ -60,6 +62,9 @@ function filerMock(opts: {
     },
     requestVideo: {
       create: jest.fn().mockResolvedValue({ id: 31 }),
+    },
+    featureRequestComment: {
+      findFirst: jest.fn().mockResolvedValue({ id: 12 }),
     },
   };
   const openai = {
@@ -156,6 +161,8 @@ describe('RequestFilerService (step8)', () => {
       featureRequestId: 4,
       customerId: 7,
       notifiedStatus: 'PLANNED',
+      // step8 (2026-12-20): the comments already there are not sent to someone joining.
+      notifiedCommentId: 12,
     });
     expect(prisma.requestVideo.create).toHaveBeenCalledWith({
       data: {
@@ -241,13 +248,25 @@ describe('feature request helpers', () => {
       'now available: GST filing.',
     );
     expect(featureStatusText('DONE', 'GST filing', ' See the Taxes tab. ')).toMatch(
-      /GST filing\. See the Taxes tab\.$/,
+      /GST filing\. From the team: See the Taxes tab\.$/,
     );
     expect(featureStatusText('VIEWED', 'GST filing', null)).toContain('has seen');
     expect(featureStatusText('PLANNED', 'GST filing', null)).toContain('is planned');
     expect(featureStatusText('DECLINED', 'GST filing', 'Sorry.')).toMatch(
-      /won't be building .*GST filing\. Sorry\.$/,
+      /won't be building .*GST filing\. From the team: Sorry\.$/,
     );
+  });
+
+  it('step8 (2026-12-20): status and comment messages carry the comments and end with the link', () => {
+    const link = requestLink('https://cygfinance.com/', 36);
+    expect(link).toBe('https://cygfinance.com/dashboard/building-together?request=36');
+    expect(
+      featureStatusText('PLANNED', 'GST filing', null, { comments: ['Next week'], link }),
+    ).toMatch(/Message from the team: "Next week" See it here: https:\/\/cygfinance\.com\/dashboard\/building-together\?request=36$/);
+    expect(featureCommentText('GST filing', ['One', ' Two\nlines '], link)).toBe(
+      `CYG Finance: our team wrote about your request — GST filing: "One" "Two lines" See it here: ${link}`,
+    );
+    expect(featureCommentText('GST filing', ['One'], null)).not.toContain('See it here');
   });
 
   it('defaultContactMethod maps the account choice (WhatsApp = a text, none = email)', () => {

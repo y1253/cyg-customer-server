@@ -55,6 +55,15 @@ export interface LedgerExportRow {
 export interface ExportCustomColumns {
   headers: string[];
   cells: Map<number, string[]>;
+  /** step8 (2026-12-20): each column's type (DATE answers go to Excel as real dates). */
+  types?: string[];
+}
+
+/** An Excel cell for a custom answer: a DATE column's YYYY-MM-DD as a date (UTC, like the rows'). */
+export function excelCustomCell(type: string | undefined, value: string): string | Date {
+  return type === 'DATE' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? new Date(`${value}T00:00:00Z`)
+    : value;
 }
 
 /** A row's cells in the custom columns ('' when none). */
@@ -109,7 +118,11 @@ export class LedgerExportService {
     if (!this.customColumns) return undefined;
     const { columns, cells } = await this.customColumns.exportCells(scope);
     return columns.length
-      ? { headers: columns.map((c) => c.name), cells }
+      ? {
+          headers: columns.map((c) => c.name),
+          cells,
+          types: columns.map((c) => c.type),
+        }
       : undefined;
   }
 
@@ -332,6 +345,9 @@ export class LedgerExportService {
           header: h,
           key: customKeys[i],
           width: Math.min(30, Math.max(12, h.length + 4)),
+          ...(custom.types?.[i] === 'DATE'
+            ? { style: { numFmt: 'yyyy-mm-dd' } }
+            : {}),
         })),
       ];
     }
@@ -346,7 +362,10 @@ export class LedgerExportService {
       // Cells are matched to the columns by key; `statementId` has no column.
       const { tax, split, rowId: _rowId, ...cells } = r;
       const own = Object.fromEntries(
-        customCellsOf(r, custom).map((v, i) => [customKeys[i], v]),
+        customCellsOf(r, custom).map((v, i) => [
+          customKeys[i],
+          excelCustomCell(custom?.types?.[i], v),
+        ]),
       );
       // A home-currency row's home amount is its amount.
       const row = ws.addRow(

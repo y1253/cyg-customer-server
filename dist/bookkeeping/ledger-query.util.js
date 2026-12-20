@@ -158,7 +158,7 @@ function queryLedger(all, query, ctx) {
         { key: 'statement', kind: 'text', value: (t) => t.statementLabel },
         ...(ctx.columns ?? []).map((c) => ({
             key: `c${c.id}`,
-            kind: c.type === 'NUMBER' ? 'number' : 'text',
+            kind: c.type === 'NUMBER' ? 'number' : c.type === 'DATE' ? 'date' : 'text',
             value: (t) => {
                 const v = (t.kind && t.kind !== 'split') || !ctx.answerText
                     ? null

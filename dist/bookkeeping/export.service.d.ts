@@ -25,7 +25,9 @@ export interface LedgerExportRow {
 export interface ExportCustomColumns {
     headers: string[];
     cells: Map<number, string[]>;
+    types?: string[];
 }
+export declare function excelCustomCell(type: string | undefined, value: string): string | Date;
 export declare function netOf(rows: Array<{
     amount: number;
     recordOnly?: boolean;

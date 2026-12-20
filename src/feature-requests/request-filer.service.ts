@@ -114,6 +114,8 @@ export class RequestFilerService {
               ...this.link(id, input, request),
               // Told only about the NEXT change, not the status they joined at.
               notifiedStatus: await this.statusOf(id),
+              // step8 (2026-12-20): told only about comments written after they joined.
+              notifiedCommentId: await this.newestCommentId(id),
             },
           })
           .catch((err: unknown) => {
@@ -283,6 +285,17 @@ export class RequestFilerService {
     });
     return r?.status ?? 'OPEN';
   }
+
+  /** The request's newest live comment (null = none) — what a person joining it has "seen". */
+  private async newestCommentId(featureRequestId: number): Promise<number | null> {
+    const c = await this.prisma.featureRequestComment.findFirst({
+      where: { featureRequestId, deletedAt: null },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    });
+    return c?.id ?? null;
+  }
+
   private link(featureRequestId: number, input: FileRequestInput, request: string) {
     return { featureRequestId, ...this.linkData(input, request) };
   }

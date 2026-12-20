@@ -16,6 +16,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.LedgerExportService = void 0;
+exports.excelCustomCell = excelCustomCell;
 exports.netOf = netOf;
 const common_1 = require("@nestjs/common");
 const exceljs_1 = __importDefault(require("exceljs"));
@@ -29,6 +30,11 @@ const statement_label_1 = require("./statement-label");
 const fx_service_1 = require("./fx.service");
 const custom_columns_service_1 = require("./custom-columns.service");
 const scope_1 = require("./scope");
+function excelCustomCell(type, value) {
+    return type === 'DATE' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+        ? new Date(`${value}T00:00:00Z`)
+        : value;
+}
 function customCellsOf(r, custom) {
     if (!custom)
         return [];
@@ -58,7 +64,11 @@ let LedgerExportService = class LedgerExportService {
             return undefined;
         const { columns, cells } = await this.customColumns.exportCells(scope);
         return columns.length
-            ? { headers: columns.map((c) => c.name), cells }
+            ? {
+                headers: columns.map((c) => c.name),
+                cells,
+                types: columns.map((c) => c.type),
+            }
             : undefined;
     }
     async rowsFor(scope) {
@@ -255,6 +265,9 @@ let LedgerExportService = class LedgerExportService {
                     header: h,
                     key: customKeys[i],
                     width: Math.min(30, Math.max(12, h.length + 4)),
+                    ...(custom.types?.[i] === 'DATE'
+                        ? { style: { numFmt: 'yyyy-mm-dd' } }
+                        : {}),
                 })),
             ];
         }
@@ -267,7 +280,10 @@ let LedgerExportService = class LedgerExportService {
         };
         for (const r of rows) {
             const { tax, split, rowId: _rowId, ...cells } = r;
-            const own = Object.fromEntries(customCellsOf(r, custom).map((v, i) => [customKeys[i], v]));
+            const own = Object.fromEntries(customCellsOf(r, custom).map((v, i) => [
+                customKeys[i],
+                excelCustomCell(custom?.types?.[i], v),
+            ]));
             const row = ws.addRow(foreign
                 ? { ...cells, ...own, homeAmount: cells.homeAmount ?? cells.amount }
                 : { ...cells, ...own });

@@ -295,7 +295,9 @@ export function queryLedger(
     ...(ctx.columns ?? []).map(
       (c): ColumnDef<TransactionView> => ({
         key: `c${c.id}`,
-        kind: c.type === 'NUMBER' ? 'number' : 'text',
+        // step8 (2026-12-20, request #27): a DATE column filters by a date range.
+        kind:
+          c.type === 'NUMBER' ? 'number' : c.type === 'DATE' ? 'date' : 'text',
         value: (t) => {
           // step9 (2026-11-19): a split has its own answer, like a transaction.
           const v =

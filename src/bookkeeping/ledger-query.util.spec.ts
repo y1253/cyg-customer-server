@@ -122,6 +122,21 @@ describe('queryLedger', () => {
     ).toEqual([]);
   });
 
+  it('step8 (2026-12-20): a DATE column filters by a date range and sorts by date', () => {
+    const answers: Record<number, string> = { 1: '2026-03-05', 2: '2026-01-20' };
+    const dctx = {
+      ...ctx,
+      columns: [{ id: 7, type: 'DATE' }],
+      answerText: (_c: number, id: number) => answers[id] ?? null,
+    };
+    const ids = (q: Parameters<typeof queryLedger>[1]) =>
+      queryLedger(book, q, dctx).families.map((f) => f[0].id);
+    expect(ids({ filters: { c7: { from: '2026-02-01', to: '2026-03-31' } } })).toEqual([1]);
+    // A row with no date never passes a date range.
+    expect(ids({ filters: { c7: { from: '2026-01-01' } } })).toEqual([1, 2]);
+    expect(ids({ sort: { key: 'c7', dir: 'asc' } })).toEqual([2, 1, 3]);
+  });
+
   it('pages by family, never cutting one', () => {
     const { families } = queryLedger(book, {}, ctx);
     expect(pageOfFamilies(families, 0, 1)).toMatchObject({ nextOffset: 1 });

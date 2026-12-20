@@ -68,6 +68,7 @@ let RequestFilerService = RequestFilerService_1 = class RequestFilerService {
                     data: {
                         ...this.link(id, input, request),
                         notifiedStatus: await this.statusOf(id),
+                        notifiedCommentId: await this.newestCommentId(id),
                     },
                 })
                     .catch((err) => {
@@ -197,6 +198,14 @@ let RequestFilerService = RequestFilerService_1 = class RequestFilerService {
             select: { status: true },
         });
         return r?.status ?? 'OPEN';
+    }
+    async newestCommentId(featureRequestId) {
+        const c = await this.prisma.featureRequestComment.findFirst({
+            where: { featureRequestId, deletedAt: null },
+            orderBy: { id: 'desc' },
+            select: { id: true },
+        });
+        return c?.id ?? null;
     }
     link(featureRequestId, input, request) {
         return { featureRequestId, ...this.linkData(input, request) };

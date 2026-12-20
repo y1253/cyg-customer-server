@@ -8,12 +8,16 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
 var FeatureRequestsService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FeatureRequestsService = void 0;
 exports.removablePieceKeys = removablePieceKeys;
 const promises_1 = require("fs/promises");
 const common_1 = require("@nestjs/common");
+const config_1 = require("@nestjs/config");
 const jwt_1 = require("@nestjs/jwt");
 const schedule_1 = require("@nestjs/schedule");
 const client_1 = require("@prisma/client");
@@ -40,6 +44,11 @@ const LINK_INCLUDE = {
         include: {
             _count: { select: { customers: true } },
             queue: { where: { deletedAt: null }, select: { position: true } },
+            comments: {
+                where: { deletedAt: null },
+                orderBy: { id: 'asc' },
+                select: { id: true, text: true, createdAt: true },
+            },
         },
     },
     attachments: {
@@ -67,6 +76,11 @@ function toView(l, book, defaultContact, videos) {
         status: r.status,
         type: r.type,
         staffNote: r.staffNote,
+        comments: r.comments.map((c) => ({
+            id: c.id,
+            text: c.text,
+            createdAt: c.createdAt.toISOString(),
+        })),
         channel: l.channel,
         book,
         createdAt: l.createdAt.toISOString(),
@@ -92,6 +106,7 @@ function writingView(s, defaultContact) {
         status: 'OPEN',
         type: 'BUG',
         staffNote: null,
+        comments: [],
         channel: 'RECORD',
         book: null,
         createdAt: s.startedAt.toISOString(),
@@ -118,9 +133,10 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
     storage;
     jwt;
     voice;
+    config;
     logger = new common_1.Logger(FeatureRequestsService_1.name);
     ticking = false;
-    constructor(prisma, messenger, schedules, filer, queue, storage, jwt, voice) {
+    constructor(prisma, messenger, schedules, filer, queue, storage, jwt, voice, config) {
         this.prisma = prisma;
         this.messenger = messenger;
         this.schedules = schedules;
@@ -129,6 +145,30 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
         this.storage = storage;
         this.jwt = jwt;
         this.voice = voice;
+        this.config = config;
+    }
+    linkTo(requestId) {
+        const base = this.config?.get('PUBLIC_BASE_URL')?.trim() ||
+            'https://cygfinance.com';
+        return (0, feature_requests_store_1.requestLink)(base, requestId);
+    }
+    async claimComments(linkId, requestId, seen) {
+        const fresh = await this.prisma.featureRequestComment.findMany({
+            where: {
+                featureRequestId: requestId,
+                deletedAt: null,
+                id: { gt: seen ?? 0 },
+            },
+            orderBy: { id: 'asc' },
+            select: { id: true, text: true },
+        });
+        if (!fresh.length)
+            return [];
+        const claimed = await this.prisma.featureRequestCustomer.updateMany({
+            where: { id: linkId, notifiedCommentId: seen },
+            data: { notifiedCommentId: fresh[fresh.length - 1].id },
+        });
+        return claimed.count ? fresh.map((c) => c.text) : [];
     }
     onModuleInit() {
         this.voice.outboundMissed$.subscribe(({ callSid, purpose, status }) => {
@@ -507,7 +547,8 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
                     where: { id: d.id },
                     include: NOTIFY_INCLUDE,
                 });
-                const error = await this.notify(l, d.status).catch((err) => err instanceof Error ? err.message : String(err));
+                const comments = await this.claimComments(l.id, l.featureRequestId, l.notifiedCommentId);
+                const error = await this.notify(l, d.status, false, comments).catch((err) => (err instanceof Error ? err.message : String(err)));
                 const tag = `feature request #${l.featureRequestId} (customer ${l.customerId}, ${d.status})`;
                 if (error) {
                     this.logger.warn(`${tag} not sent: ${error}`);
@@ -520,6 +561,7 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
                     this.logger.log(`${tag}: customer told`);
                 }
             }
+            await this.commentTick();
         }
         catch (err) {
             this.logger.error(`feature request tick failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -528,7 +570,40 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             this.ticking = false;
         }
     }
-    async notify(l, status, noCall = false) {
+    async commentTick() {
+        const due = await this.prisma.$queryRaw `SELECT frc.id
+        FROM FeatureRequestCustomer frc
+        JOIN FeatureRequestComment c
+          ON c.featureRequestId = frc.featureRequestId AND c.deletedAt IS NULL
+       WHERE frc.customerId IS NOT NULL
+         AND frc.notifyError IS NULL
+       GROUP BY frc.id, frc.notifiedCommentId
+      HAVING MAX(c.id) > COALESCE(frc.notifiedCommentId, 0)
+       ORDER BY frc.id ASC
+       LIMIT ${BATCH}`;
+        for (const d of due) {
+            const l = await this.prisma.featureRequestCustomer.findUniqueOrThrow({
+                where: { id: Number(d.id) },
+                include: NOTIFY_INCLUDE,
+            });
+            const comments = await this.claimComments(l.id, l.featureRequestId, l.notifiedCommentId);
+            if (!comments.length)
+                continue;
+            const error = await this.notify(l, null, true, comments).catch((err) => (err instanceof Error ? err.message : String(err)));
+            const tag = `feature request #${l.featureRequestId} (customer ${l.customerId}, comment)`;
+            if (error) {
+                this.logger.warn(`${tag} not sent: ${error}`);
+                await this.prisma.featureRequestCustomer.update({
+                    where: { id: l.id },
+                    data: { notifyError: error.slice(0, 512) },
+                });
+            }
+            else {
+                this.logger.log(`${tag}: customer told`);
+            }
+        }
+    }
+    async notify(l, status, noCall = false, comments = []) {
         const customerId = l.customerId;
         if (customerId === null)
             return 'A staff request is never messaged.';
@@ -555,17 +630,26 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
         });
         if (!targets.length)
             return 'No email address or phone number to send to.';
-        const text = (0, feature_requests_store_1.featureStatusText)(status, l.featureRequest.summary, l.featureRequest.staffNote);
+        const textOf = (link) => status === null
+            ? (0, feature_requests_store_1.featureCommentText)(l.featureRequest.summary, comments, link)
+            : (0, feature_requests_store_1.featureStatusText)(status, l.featureRequest.summary, l.featureRequest.staffNote, { comments, link });
+        const link = this.linkTo(l.featureRequestId);
+        const message = {
+            subject: status === null ? feature_requests_store_1.FEATURE_COMMENT_SUBJECT : (0, feature_requests_store_1.featureStatusSubject)(status),
+            text: textOf(link),
+            spoken: textOf(null),
+        };
         const errors = [];
         for (const target of targets) {
-            const error = await this.sendTo(l, customerId, target, status, text);
+            const error = await this.sendTo(l, customerId, target, message);
             if (error === null)
                 return null;
             errors.push(error);
         }
         return errors.join(' Then: ');
     }
-    async sendTo(l, customerId, target, status, text) {
+    async sendTo(l, customerId, target, message) {
+        const { text } = message;
         if (target.channel === 'CALL') {
             const scope = l.bookId !== null
                 ? { customerId, bookId: l.bookId, companyId: l.companyId }
@@ -574,7 +658,7 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
                 scope,
                 peer: target.to,
                 purpose: 'REQUEST_UPDATE',
-                script: (0, voice_util_1.spokenScript)(text),
+                script: (0, voice_util_1.spokenScript)(message.spoken),
             });
             if ('error' in placed)
                 return `The call was not placed (${placed.error}).`;
@@ -608,7 +692,7 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             return null;
         }
         return this.schedules.email(target.to, {
-            subject: (0, feature_requests_store_1.featureStatusSubject)(status),
+            subject: message.subject,
             text,
             html: (0, answer_html_1.answerHtml)(text),
             attachments: [],
@@ -650,6 +734,7 @@ __decorate([
 ], FeatureRequestsService.prototype, "tick", null);
 exports.FeatureRequestsService = FeatureRequestsService = FeatureRequestsService_1 = __decorate([
     (0, common_1.Injectable)(),
+    __param(8, (0, common_1.Optional)()),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         customer_messenger_service_1.CustomerMessenger,
         schedules_service_1.SchedulesService,
@@ -657,7 +742,8 @@ exports.FeatureRequestsService = FeatureRequestsService = FeatureRequestsService
         request_queue_service_1.RequestQueueService,
         object_storage_service_1.ObjectStorageService,
         jwt_1.JwtService,
-        voice_calls_service_1.VoiceCallsService])
+        voice_calls_service_1.VoiceCallsService,
+        config_1.ConfigService])
 ], FeatureRequestsService);
 function checkFiles(files, already) {
     if (already + files.length > request_attachments_1.MAX_FILES_PER_LINK)

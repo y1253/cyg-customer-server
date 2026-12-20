@@ -7,7 +7,9 @@ import {
   Logger,
   NotFoundException,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
@@ -24,10 +26,13 @@ import { spokenScript } from '../voice/voice.util';
 import {
   cleanSummary,
   defaultContactMethod,
+  FEATURE_COMMENT_SUBJECT,
+  featureCommentText,
   featureStatusSubject,
   featureStatusText,
   mayAddRequest,
   MESSAGE_STATUSES,
+  requestLink,
   statusTargets,
   TYPED_PER_DAY,
   type FeatureType,
@@ -76,6 +81,8 @@ export interface FeatureRequestView {
   /** 2026-12-09: BUG | FEATURE */
   type: string;
   staffNote: string | null;
+  /** step8 (2026-12-20, request #36): the team's comments, oldest first. */
+  comments: { id: number; text: string; createdAt: string }[];
   /** How THEY asked. */
   channel: string;
   book: string | null;
@@ -118,6 +125,11 @@ const LINK_INCLUDE = {
     include: {
       _count: { select: { customers: true } },
       queue: { where: { deletedAt: null }, select: { position: true } },
+      comments: {
+        where: { deletedAt: null },
+        orderBy: { id: 'asc' },
+        select: { id: true, text: true, createdAt: true },
+      },
     },
   },
   attachments: {
@@ -172,6 +184,11 @@ function toView(
     status: r.status,
     type: r.type,
     staffNote: r.staffNote,
+    comments: r.comments.map((c) => ({
+      id: c.id,
+      text: c.text,
+      createdAt: c.createdAt.toISOString(),
+    })),
     channel: l.channel,
     book,
     createdAt: l.createdAt.toISOString(),
@@ -206,6 +223,7 @@ function writingView(
     status: 'OPEN',
     type: 'BUG',
     staffNote: null,
+    comments: [],
     channel: 'RECORD',
     book: null,
     createdAt: s.startedAt.toISOString(),
@@ -245,7 +263,43 @@ export class FeatureRequestsService implements OnModuleInit {
     private readonly storage: ObjectStorageService,
     private readonly jwt: JwtService,
     private readonly voice: VoiceCallsService,
+    @Optional() private readonly config?: ConfigService,
   ) {}
+
+  /** step8 (2026-12-20): the link to ONE request, at the end of every update message. */
+  private linkTo(requestId: number): string {
+    const base =
+      this.config?.get<string>('PUBLIC_BASE_URL')?.trim() ||
+      'https://cygfinance.com';
+    return requestLink(base, requestId);
+  }
+
+  /**
+   * step8 (2026-12-20): claims the team's comments this link was not told about yet
+   * (`notifiedCommentId` → the newest live one) and answers their texts, oldest first.
+   * Empty = none new, or another tick claimed them.
+   */
+  private async claimComments(
+    linkId: number,
+    requestId: number,
+    seen: number | null,
+  ): Promise<string[]> {
+    const fresh = await this.prisma.featureRequestComment.findMany({
+      where: {
+        featureRequestId: requestId,
+        deletedAt: null,
+        id: { gt: seen ?? 0 },
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true, text: true },
+    });
+    if (!fresh.length) return [];
+    const claimed = await this.prisma.featureRequestCustomer.updateMany({
+      where: { id: linkId, notifiedCommentId: seen },
+      data: { notifiedCommentId: fresh[fresh.length - 1].id },
+    });
+    return claimed.count ? fresh.map((c) => c.text) : [];
+  }
 
   /** 2026-12-13: a status call nobody answered is sent again by text / email. */
   onModuleInit(): void {
@@ -741,8 +795,14 @@ export class FeatureRequestsService implements OnModuleInit {
           where: { id: d.id },
           include: NOTIFY_INCLUDE,
         });
-        const error = await this.notify(l, d.status).catch((err: unknown) =>
-          err instanceof Error ? err.message : String(err),
+        // step8 (2026-12-20): a comment written with the change goes in the same message.
+        const comments = await this.claimComments(
+          l.id,
+          l.featureRequestId,
+          l.notifiedCommentId,
+        );
+        const error = await this.notify(l, d.status, false, comments).catch(
+          (err: unknown) => (err instanceof Error ? err.message : String(err)),
         );
         const tag = `feature request #${l.featureRequestId} (customer ${l.customerId}, ${d.status})`;
         if (error) {
@@ -755,6 +815,7 @@ export class FeatureRequestsService implements OnModuleInit {
           this.logger.log(`${tag}: customer told`);
         }
       }
+      await this.commentTick();
     } catch (err) {
       this.logger.error(
         `feature request tick failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -765,14 +826,62 @@ export class FeatureRequestsService implements OnModuleInit {
   }
 
   /**
+   * step8 (2026-12-20, request #36): a comment from the team is sent to every customer who
+   * asked (links whose `notifiedCommentId` is behind the newest live comment), by their
+   * contact method — a call is a text here (the comment is read, not phoned). Runs after the
+   * status pass, which already took the comments written with a status change.
+   */
+  private async commentTick(): Promise<void> {
+    const due = await this.prisma.$queryRaw<
+      { id: number }[]
+    >`SELECT frc.id
+        FROM FeatureRequestCustomer frc
+        JOIN FeatureRequestComment c
+          ON c.featureRequestId = frc.featureRequestId AND c.deletedAt IS NULL
+       WHERE frc.customerId IS NOT NULL
+         AND frc.notifyError IS NULL
+       GROUP BY frc.id, frc.notifiedCommentId
+      HAVING MAX(c.id) > COALESCE(frc.notifiedCommentId, 0)
+       ORDER BY frc.id ASC
+       LIMIT ${BATCH}`;
+    for (const d of due) {
+      const l = await this.prisma.featureRequestCustomer.findUniqueOrThrow({
+        where: { id: Number(d.id) },
+        include: NOTIFY_INCLUDE,
+      });
+      const comments = await this.claimComments(
+        l.id,
+        l.featureRequestId,
+        l.notifiedCommentId,
+      );
+      if (!comments.length) continue;
+      const error = await this.notify(l, null, true, comments).catch(
+        (err: unknown) => (err instanceof Error ? err.message : String(err)),
+      );
+      const tag = `feature request #${l.featureRequestId} (customer ${l.customerId}, comment)`;
+      if (error) {
+        this.logger.warn(`${tag} not sent: ${error}`);
+        await this.prisma.featureRequestCustomer.update({
+          where: { id: l.id },
+          data: { notifyError: error.slice(0, 512) },
+        });
+      } else {
+        this.logger.log(`${tag}: customer told`);
+      }
+    }
+  }
+
+  /**
    * null = sent, else why not. 2026-12-13: by the request's own contact method (else the
    * account's), falling back down `statusTargets` — a call that cannot be placed is a text, a
    * text that is refused an email. `noCall` = a status call just went unanswered.
    */
   private async notify(
     l: NotifyLink,
-    status: string,
+    /** null = only the team's new comments (step8 2026-12-20). */
+    status: string | null,
     noCall = false,
+    comments: readonly string[] = [],
   ): Promise<string | null> {
     // 2026-12-13: a staff member's link (internal app) is never messaged.
     const customerId = l.customerId;
@@ -804,14 +913,27 @@ export class FeatureRequestsService implements OnModuleInit {
       },
     );
     if (!targets.length) return 'No email address or phone number to send to.';
-    const text = featureStatusText(
-      status,
-      l.featureRequest.summary,
-      l.featureRequest.staffNote,
-    );
+    // step8 (2026-12-20): written messages end with the request's link; a call says the
+    // same without it (a URL read aloud helps nobody).
+    const textOf = (link: string | null) =>
+      status === null
+        ? featureCommentText(l.featureRequest.summary, comments, link)
+        : featureStatusText(
+            status,
+            l.featureRequest.summary,
+            l.featureRequest.staffNote,
+            { comments, link },
+          );
+    const link = this.linkTo(l.featureRequestId);
+    const message = {
+      subject:
+        status === null ? FEATURE_COMMENT_SUBJECT : featureStatusSubject(status),
+      text: textOf(link),
+      spoken: textOf(null),
+    };
     const errors: string[] = [];
     for (const target of targets) {
-      const error = await this.sendTo(l, customerId, target, status, text);
+      const error = await this.sendTo(l, customerId, target, message);
       if (error === null) return null;
       errors.push(error);
     }
@@ -823,9 +945,9 @@ export class FeatureRequestsService implements OnModuleInit {
     l: NotifyLink,
     customerId: number,
     target: StatusTarget,
-    status: string,
-    text: string,
+    message: { subject: string; text: string; spoken: string },
   ): Promise<string | null> {
+    const { text } = message;
     if (target.channel === 'CALL') {
       const scope =
         l.bookId !== null
@@ -835,7 +957,7 @@ export class FeatureRequestsService implements OnModuleInit {
         scope,
         peer: target.to,
         purpose: 'REQUEST_UPDATE',
-        script: spokenScript(text),
+        script: spokenScript(message.spoken),
       });
       if ('error' in placed) return `The call was not placed (${placed.error}).`;
       // An unanswered call finds the link by it (`callMissed`).
@@ -873,7 +995,7 @@ export class FeatureRequestsService implements OnModuleInit {
       return null;
     }
     return this.schedules.email(target.to, {
-      subject: featureStatusSubject(status),
+      subject: message.subject,
       text,
       html: answerHtml(text),
       attachments: [],
