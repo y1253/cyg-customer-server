@@ -21,6 +21,7 @@ const bookkeeping_module_1 = require("./bookkeeping/bookkeeping.module");
 const comm_usage_module_1 = require("./comm-usage/comm-usage.module");
 const contact_module_1 = require("./contact/contact.module");
 const customer_auth_module_1 = require("./customer-auth/customer-auth.module");
+const customer_location_module_1 = require("./customer-location/customer-location.module");
 const feature_requests_module_1 = require("./feature-requests/feature-requests.module");
 const request_filing_module_1 = require("./feature-requests/request-filing.module");
 const mail_module_1 = require("./mail/mail.module");
@@ -47,6 +48,7 @@ exports.AppModule = AppModule = __decorate([
             subscription_module_1.SubscriptionModule,
             contact_module_1.ContactModule,
             customer_auth_module_1.CustomerAuthModule,
+            customer_location_module_1.CustomerLocationModule,
             bookkeeping_module_1.BookkeepingModule,
             billing_module_1.BillingModule,
             ai_contacts_module_1.AiContactsModule,

@@ -12,6 +12,7 @@ import { BookkeepingModule } from './bookkeeping/bookkeeping.module';
 import { CommUsageModule } from './comm-usage/comm-usage.module';
 import { ContactModule } from './contact/contact.module';
 import { CustomerAuthModule } from './customer-auth/customer-auth.module';
+import { CustomerLocationModule } from './customer-location/customer-location.module';
 import { FeatureRequestsModule } from './feature-requests/feature-requests.module';
 import { RequestFilingModule } from './feature-requests/request-filing.module';
 import { MailModule } from './mail/mail.module';
@@ -35,6 +36,7 @@ import { SubscriptionModule } from './billing/subscription.module';
     SubscriptionModule,
     ContactModule,
     CustomerAuthModule,
+    CustomerLocationModule,
     BookkeepingModule,
     BillingModule,
     AiContactsModule,
