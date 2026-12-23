@@ -489,7 +489,7 @@ export class QboPullService {
               ),
             }
           : {}),
-        ...this.qboFields(t, target, ours, fromQbo),
+        ...this.qboFields(t, target, ours),
       },
     });
     if (fromQbo) await this.writeSplits(scope, [{ id: row.id, txn: t }], ours);
@@ -499,7 +499,6 @@ export class QboPullService {
     t: PullTxn,
     target: Target | null,
     ours: (c: string) => string,
-    withBank: boolean,
   ) {
     const accounts: Record<string, string> = {};
     for (const l of t.lines)
@@ -517,7 +516,8 @@ export class QboPullService {
             }
           : null,
       accounts,
-      ...(withBank && t.bankAccountId
+      // 2026-12-22 (request #46): a bank-feed row too — it stays in the account it is in there.
+      ...(t.bankAccountId
         ? { bank: { id: t.bankAccountId, kind: t.bankKind } }
         : {}),
       ...(t.locked ? { locked: true } : {}),
@@ -618,7 +618,7 @@ export class QboPullService {
           offsetAccount: category,
           ...doubleEntry(amount, folder, category),
           externalId: `qbo:${t.type}:${t.qboId}`,
-          ...this.qboFields(t, target, ours, true),
+          ...this.qboFields(t, target, ours),
         });
       } catch (err) {
         errors.push(`transaction ${t.type} ${t.qboId}: ${msg(err)}`);

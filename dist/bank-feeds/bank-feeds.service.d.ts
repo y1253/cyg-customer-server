@@ -1,7 +1,9 @@
 import { ConfigService } from '@nestjs/config';
 import { type BookScope } from '../bookkeeping/scope';
 import { PrismaService } from '../prisma/prisma.service';
+import { QuickBooksSyncService } from '../quickbooks-sync/quickbooks-sync.service';
 import { BankFeedSyncService, type ItemStatus } from './bank-feed-sync.service';
+import { type QboChoice } from './qbo-account-choice.util';
 import { PlaidClient } from './plaid.client';
 export interface BankConnectionView {
     id: number;
@@ -26,6 +28,21 @@ export interface BankConnectionView {
         currency: string | null;
         currentBalance: number | null;
         startDate: string | null;
+        qboAccountId: string | null;
+    }>;
+}
+export interface QboAccountsView {
+    connected: boolean;
+    reason: string | null;
+    accounts: Array<{
+        id: string;
+        name: string;
+        acctNum: string | null;
+        type: string;
+        usedBy: {
+            id: number;
+            name: string;
+        } | null;
     }>;
 }
 export declare class BankFeedsService {
@@ -33,9 +50,10 @@ export declare class BankFeedsService {
     private readonly plaid;
     private readonly sync;
     private readonly config;
+    private readonly qbo;
     private readonly logger;
     private readonly keys;
-    constructor(prisma: PrismaService, plaid: PlaidClient, sync: BankFeedSyncService, config: ConfigService);
+    constructor(prisma: PrismaService, plaid: PlaidClient, sync: BankFeedSyncService, config: ConfigService, qbo: QuickBooksSyncService);
     private get key();
     get enabled(): boolean;
     list(scope: BookScope): Promise<BankConnectionView[]>;
@@ -47,8 +65,14 @@ export declare class BankFeedsService {
     exchange(scope: BookScope, publicToken: string): Promise<BankConnectionView>;
     reconnected(scope: BookScope, id: number): Promise<BankConnectionView>;
     refresh(scope: BookScope, id: number): Promise<BankConnectionView>;
+    private checkStartDates;
     setStartDates(scope: BookScope, id: number, accounts: ReadonlyArray<{
         id: number;
+        startDate?: string | null;
+    }>): Promise<BankConnectionView>;
+    private qboUse;
+    qboAccounts(scope: BookScope): Promise<QboAccountsView>;
+    setupAccounts(scope: BookScope, id: number, accounts: ReadonlyArray<QboChoice & {
         startDate?: string | null;
     }>): Promise<BankConnectionView>;
     remove(scope: BookScope, id: number): Promise<void>;

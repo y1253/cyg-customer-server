@@ -30,6 +30,7 @@ import {
   filterProducts,
   orphanItemRules,
   orphanNameRuleIds,
+  rulesInQuickBooks,
 } from './staff-rules-pages.util';
 import {
   TaxService,
@@ -41,6 +42,7 @@ import {
   QuickBooksSyncService,
   type QboRenameResult,
 } from '../quickbooks-sync/quickbooks-sync.service';
+import type { QboPayee } from '../quickbooks-sync/qbo-relink.util';
 import { nameTaxKey } from './tax.util';
 import {
   buildPayeeRows,
@@ -107,9 +109,15 @@ export interface StaffNamesPage extends NamesPage {
     tax: TaxSettingsView;
     columns: CustomColumnView[];
     nameAnswers: CustomNameAnswerView[];
-    /** Every name of the book plus the orphan NAME rules, whatever the search. */
+    /**
+     * The Names badge, whatever the search: QuickBooks' payees (not connected: every name of
+     * the book) plus the orphan NAME rules.
+     */
     count: number;
-    /** NAME rules for names the book does not have (no transactions yet). */
+    /**
+     * NAME rules for names the book does not have (no transactions yet). Connected to
+     * QuickBooks: only those QuickBooks has a payee for (request #45).
+     */
     orphanRuleIds: number[];
   };
 }
@@ -212,6 +220,25 @@ export class StaffRulesService {
     return { name };
   }
 
+  /** QuickBooks' live payees, or why they cannot be read. */
+  private async readPayees(
+    companyId: number | null,
+  ): Promise<{ payees: QboPayee[] } | { payees: null; reason: string }> {
+    const no = (reason: string) => ({ payees: null, reason });
+    if (!companyId) return no('This book has no company.');
+    const file = await this.prisma.quickBooksAccount.findUnique({
+      where: { companyId },
+      select: { lastError: true },
+    });
+    if (!file) return no('QuickBooks is not connected.');
+    if (file.lastError) return no('QuickBooks needs to be reconnected.');
+    try {
+      return { payees: await this.qbo.livePayees(companyId) };
+    } catch (err) {
+      return no(`QuickBooks could not be read: ${String(err)}`);
+    }
+  }
+
   /** step8 (2026-12-03): the Names list as QuickBooks lays out its payees (`buildPayeeRows`). */
   async payeesPage(
     scope: BookScope,
@@ -239,18 +266,9 @@ export class StaffRulesService {
       }),
     });
     if (!scope.companyId) return empty('This book has no company.');
-    const file = await this.prisma.quickBooksAccount.findUnique({
-      where: { companyId: scope.companyId },
-      select: { lastError: true },
-    });
-    if (!file) return empty('QuickBooks is not connected.');
-    if (file.lastError) return empty('QuickBooks needs to be reconnected.');
-    let payees;
-    try {
-      payees = await this.qbo.livePayees(scope.companyId);
-    } catch (err) {
-      return empty(`QuickBooks could not be read: ${String(err)}`);
-    }
+    const read = await this.readPayees(scope.companyId);
+    if (!read.payees) return empty(read.reason);
+    const { payees } = read;
     const [loaded, names, subs] = await Promise.all([
       this.namesQuery.load(scope, q),
       this.prisma.ledgerName.findMany({
@@ -325,22 +343,26 @@ export class StaffRulesService {
       limit,
     );
     if (offset !== 0) return page;
-    const [tax, columns, rules] = await Promise.all([
+    const [tax, columns, rules, { payees }] = await Promise.all([
       this.tax.settings(scope),
       this.columns.view(scope),
       this.prisma.customerNameRule.findMany({
         where: { ...scopeWhere(scope), matchType: 'NAME' },
         select: { id: true, matchKey: true, name: true },
       }),
+      this.readPayees(scope.companyId),
     ]);
-    const orphanRuleIds = orphanNameRuleIds(rules, view.names);
+    const orphanRuleIds = orphanNameRuleIds(
+      payees ? rulesInQuickBooks(rules, payees) : rules,
+      view.names,
+    );
     return {
       ...page,
       staffHead: {
         tax,
         columns: columns.columns,
         nameAnswers: columns.nameAnswers,
-        count: view.names.length + orphanRuleIds.length,
+        count: (payees ?? view.names).length + orphanRuleIds.length,
         orphanRuleIds,
       },
     };
@@ -378,7 +400,7 @@ export class StaffRulesService {
   }
 
   async view(scope: BookScope): Promise<StaffRulesView> {
-    const [rules, items, rows, categories] = await Promise.all([
+    const [rules, items, rows, categories, { payees }] = await Promise.all([
       this.prisma.customerNameRule.findMany({
         // step9: a one-time edit of one row (EXCEPTION) is not a rule staff manage.
         where: { ...scopeWhere(scope), matchType: { not: 'EXCEPTION' } },
@@ -393,6 +415,7 @@ export class StaffRulesService {
         select: { description: true, name: true },
       }),
       this.accounts.list(scope),
+      this.readPayees(scope.companyId),
     ]);
 
     const byDescription = new Map<string, { rows: number; example: string }>();
@@ -445,9 +468,15 @@ export class StaffRulesService {
       }),
     );
 
+    // Request #45 (2026-12-22): connected to QuickBooks, a rule for a name with no transactions
+    // that QuickBooks does not have is not served. It stays saved, and still files new rows.
+    const nameViews = views.filter((v) => v.matchType === 'NAME');
+    const known = payees
+      ? new Set(rulesInQuickBooks(nameViews, payees).map((v) => v.id))
+      : null;
     return {
       descriptions: views.filter((v) => v.matchType !== 'NAME'),
-      names: views.filter((v) => v.matchType === 'NAME'),
+      names: nameViews.filter((v) => v.rows > 0 || !known || known.has(v.id)),
       items: items.map((i) => ({
         id: i.id,
         itemKey: i.itemKey,

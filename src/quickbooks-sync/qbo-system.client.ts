@@ -78,6 +78,21 @@ export class QboSystemClient {
     return this.post(companyId, 'rename-payee', { entity, id, displayName });
   }
 
+  /**
+   * Request #46 (2026-12-22): a new Bank / Credit Card account an admin asked for. Allowed
+   * whenever the file is connected — the push on or off.
+   */
+  createBankAccount(
+    companyId: number,
+    name: string,
+    type: 'Bank' | 'Credit Card',
+  ) {
+    return this.post<{ Account?: { Id?: string } }>(companyId, 'bank-account', {
+      name,
+      type,
+    });
+  }
+
   remove(companyId: number, entity: 'Purchase' | 'Deposit', id: string) {
     return this.post(companyId, 'remove', { entity, id });
   }

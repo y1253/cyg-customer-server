@@ -43,6 +43,12 @@ let QboSystemClient = class QboSystemClient {
     renamePayee(companyId, entity, id, displayName) {
         return this.post(companyId, 'rename-payee', { entity, id, displayName });
     }
+    createBankAccount(companyId, name, type) {
+        return this.post(companyId, 'bank-account', {
+            name,
+            type,
+        });
+    }
     remove(companyId, entity, id) {
         return this.post(companyId, 'remove', { entity, id });
     }

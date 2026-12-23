@@ -3,6 +3,7 @@ import { type BookScope } from '../bookkeeping/scope';
 import { TaxService } from '../bookkeeping/tax.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { qboAccountType, type QboPayeeLink } from './qbo-mapping.util';
+import { type QboBankAccount } from './qbo-bank-match.util';
 import { type QboPayee } from './qbo-relink.util';
 import { QboSystemClient } from './qbo-system.client';
 export type QboRenameResult = {
@@ -22,6 +23,7 @@ export declare class QuickBooksSyncService {
     private readonly timers;
     private sweeping;
     private readonly groupsSynced;
+    private readonly payeeReads;
     private readonly payeeCache;
     constructor(prisma: PrismaService, client: QboSystemClient, tax: TaxService);
     syncSoon(bookId: number): void;
@@ -67,6 +69,13 @@ export declare class QuickBooksSyncService {
     private qboAccounts;
     private bankAccountId;
     private matchBankAccount;
+    bankAccountChoices(companyId: number): Promise<QboBankAccount[]>;
+    createBankAccount(companyId: number, name: string, type: 'Bank' | 'Credit Card'): Promise<string>;
+    setBankAccount(account: {
+        id: number;
+        kind: string;
+        qboAccountId: string | null;
+    }, qboAccountId: string | null): Promise<void>;
     private qboBankAccounts;
     private recentQboTxns;
     private entityFor;

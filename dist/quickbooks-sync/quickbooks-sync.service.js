@@ -89,6 +89,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
     timers = new Map();
     sweeping = false;
     groupsSynced = new Set();
+    payeeReads = new Map();
     payeeCache = new Map();
     constructor(prisma, client, tax) {
         this.prisma = prisma;
@@ -722,9 +723,17 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         const hit = this.payeeCache.get(companyId);
         if (hit && Date.now() - hit.at < PAYEE_CACHE_MS)
             return hit.payees;
-        const payees = await this.qboPayees(companyId);
-        this.payeeCache.set(companyId, { at: Date.now(), payees });
-        return payees;
+        const running = this.payeeReads.get(companyId);
+        if (running)
+            return running;
+        const read = this.qboPayees(companyId)
+            .then((payees) => {
+            this.payeeCache.set(companyId, { at: Date.now(), payees });
+            return payees;
+        })
+            .finally(() => this.payeeReads.delete(companyId));
+        this.payeeReads.set(companyId, read);
+        return read;
     }
     forgetPayees(companyId) {
         this.payeeCache.delete(companyId);
@@ -1123,6 +1132,8 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         const moneyOut = family.cents < 0;
         const before = (0, qbo_refs_util_1.parseQboRefs)(row.qboRefs);
         const stored = { payee: null, accounts: {} };
+        if (before.bank && (row.qboId || !row.statement.plaidAccount))
+            stored.bank = before.bank;
         const accountIds = new Map();
         let live = null;
         for (const line of [...family.lines, ...(family.untaxedLines ?? [])]) {
@@ -1253,8 +1264,10 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
     }
     async bankAccountId(companyId, scope, row, cache) {
         const account = row.statement.plaidAccount;
+        const bank = (0, qbo_refs_util_1.parseQboRefs)(row.qboRefs).bank;
+        if (account && row.qboId && bank)
+            return bank.id;
         if (!account) {
-            const bank = (0, qbo_refs_util_1.parseQboRefs)(row.qboRefs).bank;
             if (!bank)
                 throw new Error('No QuickBooks bank account for this row');
             return bank.id;
@@ -1292,7 +1305,8 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             const taken = new Set((await this.prisma.plaidAccount.findMany({
                 where: {
                     qboAccountId: { not: null },
-                    item: { bookId: scope.bookId },
+                    shared: true,
+                    item: { bookId: scope.bookId, deletedAt: null },
                     id: { not: plaidAccountId },
                 },
                 select: { qboAccountId: true },
@@ -1340,6 +1354,40 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
             this.logger.warn(`company #${companyId}: QuickBooks account match failed: ${err instanceof Error ? err.message : String(err)}`);
             return null;
         }
+    }
+    bankAccountChoices(companyId) {
+        return this.qboBankAccounts(companyId);
+    }
+    async createBankAccount(companyId, name, type) {
+        const res = await this.client.createBankAccount(companyId, name, type);
+        const id = res.Account?.Id;
+        if (!id)
+            throw new Error("QuickBooks did not return the new account's id");
+        this.logger.log(`company #${companyId}: created QuickBooks ${type} account ${id} "${name}" (picked by staff)`);
+        return id;
+    }
+    async setBankAccount(account, qboAccountId) {
+        if (account.qboAccountId === qboAccountId)
+            return;
+        await this.prisma.$transaction(async (tx) => {
+            if (account.qboAccountId) {
+                const kind = account.kind === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'BANK';
+                await tx.$executeRaw `
+          UPDATE BankTransaction t
+          JOIN BankStatement s ON s.id = t.statementId
+          SET t.qboRefs = JSON_SET(
+            IF(JSON_TYPE(t.qboRefs) = 'OBJECT', t.qboRefs,
+               JSON_OBJECT('payee', NULL, 'accounts', JSON_OBJECT())),
+            '$.bank', JSON_OBJECT('id', ${account.qboAccountId}, 'kind', ${kind}))
+          WHERE s.plaidAccountId = ${account.id}
+            AND t.qboId IS NOT NULL
+            AND (t.qboRefs IS NULL OR JSON_EXTRACT(t.qboRefs, '$.bank') IS NULL)`;
+            }
+            await tx.plaidAccount.update({
+                where: { id: account.id },
+                data: { qboAccountId },
+            });
+        });
     }
     async qboBankAccounts(companyId) {
         const out = [];

@@ -2,6 +2,7 @@ import {
   filterProducts,
   orphanItemRules,
   orphanNameRuleIds,
+  rulesInQuickBooks,
 } from './staff-rules-pages.util';
 import type { ProductView } from './product-memory.util';
 
@@ -54,5 +55,25 @@ describe('staff-rules-pages.util', () => {
       { id: 3, matchKey: 'costco', name: null },
     ];
     expect(orphanNameRuleIds(rules, [{ name: 'Walmart' }])).toEqual([3]);
+  });
+
+  it('keeps only the rules QuickBooks has a payee for (request #45)', () => {
+    const rules = [
+      { id: 1, matchKey: 'td bank', name: null },
+      { id: 2, matchKey: '2 - cad:quality fish', name: null }, // a sub-customer
+      { id: 3, matchKey: 'wal-mart', name: 'Walmart' },
+      { id: 4, matchKey: 'acme-mix', name: null },
+    ];
+    const kept = rulesInQuickBooks(rules, [
+      {
+        id: '7',
+        type: 'Customer',
+        name: 'Quality Fish',
+        fullName: '2 - CAD:Quality Fish',
+      },
+      { id: '8', type: 'Vendor', name: 'Walmart' },
+      { id: '9', type: 'Vendor', name: 'Acme-mix' },
+    ]);
+    expect(kept.map((r) => r.id)).toEqual([2, 3]);
   });
 });

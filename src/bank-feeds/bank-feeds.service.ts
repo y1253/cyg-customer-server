@@ -9,8 +9,14 @@ import { ConfigService } from '@nestjs/config';
 import type { PlaidAccount, PlaidItem } from '@prisma/client';
 import { scopeWhere, type BookScope } from '../bookkeeping/scope';
 import { PrismaService } from '../prisma/prisma.service';
+import { QuickBooksSyncService } from '../quickbooks-sync/quickbooks-sync.service';
 import { BankFeedSyncService, type ItemStatus } from './bank-feed-sync.service';
 import { decrypt, encrypt } from './crypto.util';
+import {
+  changedChoices,
+  qboChoiceProblem,
+  type QboChoice,
+} from './qbo-account-choice.util';
 import {
   PlaidApiError,
   PlaidClient,
@@ -68,6 +74,23 @@ export interface BankConnectionView {
     currentBalance: number | null;
     /** YYYY-MM-DD — the first day filed; null = all the history there is. */
     startDate: string | null;
+    /** The QuickBooks account its transactions go to; null = found or made at the first send. */
+    qboAccountId: string | null;
+  }>;
+}
+
+/** Request #46 (2026-12-22): the QuickBooks accounts staff may pick for a bank. */
+export interface QboAccountsView {
+  /** false = QuickBooks is not connected or cannot be read (`reason`). */
+  connected: boolean;
+  reason: string | null;
+  accounts: Array<{
+    id: string;
+    name: string;
+    acctNum: string | null;
+    type: string;
+    /** The connected bank account that posts to it now. */
+    usedBy: { id: number; name: string } | null;
   }>;
 }
 
@@ -103,6 +126,7 @@ function viewOf(
         currentBalance:
           a.currentBalance === null ? null : Number(a.currentBalance),
         startDate: a.startDate ? isoDay(a.startDate) : null,
+        qboAccountId: a.qboAccountId,
       })),
   };
 }
@@ -123,6 +147,7 @@ export class BankFeedsService {
     private readonly plaid: PlaidClient,
     private readonly sync: BankFeedSyncService,
     private readonly config: ConfigService,
+    private readonly qbo: QuickBooksSyncService,
   ) {}
 
   private get key(): string {
@@ -324,20 +349,15 @@ export class BankFeedsService {
     return { ...(await this.view(item.id)), refreshNote };
   }
 
-  /**
-   * The customer's first day per account (null = all the history). Confirms the setup
-   * (`setupAt`), so the months are filed from now on; a later date removes earlier ones.
-   */
-  async setStartDates(
-    scope: BookScope,
-    id: number,
+  /** Every account is one this connection shares, and no start date is in the future. */
+  private async checkStartDates(
+    itemId: number,
     accounts: ReadonlyArray<{ id: number; startDate?: string | null }>,
-  ): Promise<BankConnectionView> {
-    const item = await this.owned(scope, id);
+  ): Promise<void> {
     const own = new Set(
       (
         await this.prisma.plaidAccount.findMany({
-          where: { plaidItemId: item.id, shared: true },
+          where: { plaidItemId: itemId, shared: true },
           select: { id: true },
         })
       ).map((a) => a.id),
@@ -349,6 +369,19 @@ export class BankFeedsService {
         throw new BadRequestException('A start date cannot be in the future');
       }
     }
+  }
+
+  /**
+   * The customer's first day per account (null = all the history). Confirms the setup
+   * (`setupAt`), so the months are filed from now on; a later date removes earlier ones.
+   */
+  async setStartDates(
+    scope: BookScope,
+    id: number,
+    accounts: ReadonlyArray<{ id: number; startDate?: string | null }>,
+  ): Promise<BankConnectionView> {
+    const item = await this.owned(scope, id);
+    await this.checkStartDates(item.id, accounts);
     for (const a of accounts) {
       await this.prisma.plaidAccount.update({
         where: { id: a.id },
@@ -366,6 +399,118 @@ export class BankFeedsService {
     // The sync rebuilds the months afterwards, one run at a time with any in progress.
     this.sync.syncSoon(item.id);
     return this.view(item.id);
+  }
+
+  /** Which connected bank account of the book posts to each QuickBooks account. */
+  private async qboUse(scope: BookScope) {
+    const rows = await this.prisma.plaidAccount.findMany({
+      where: {
+        shared: true,
+        qboAccountId: { not: null },
+        item: { bookId: scope.bookId, deletedAt: null },
+      },
+      select: {
+        id: true,
+        plaidItemId: true,
+        name: true,
+        mask: true,
+        qboAccountId: true,
+      },
+    });
+    return rows.map((r) => ({
+      id: r.id,
+      itemId: r.plaidItemId,
+      name: r.mask ? `${r.name} ••${r.mask}` : r.name,
+      qboAccountId: r.qboAccountId!,
+    }));
+  }
+
+  /** Request #46: QuickBooks' Bank / Credit Card accounts and who uses each. */
+  async qboAccounts(scope: BookScope): Promise<QboAccountsView> {
+    const no = (reason: string) => ({
+      connected: false,
+      reason,
+      accounts: [],
+    });
+    if (!scope.companyId) return no('This book has no company.');
+    const file = await this.prisma.quickBooksAccount.findUnique({
+      where: { companyId: scope.companyId },
+      select: { lastError: true },
+    });
+    if (!file) return no('QuickBooks is not connected.');
+    if (file.lastError) return no('QuickBooks needs to be reconnected.');
+    try {
+      const [live, use] = await Promise.all([
+        this.qbo.bankAccountChoices(scope.companyId),
+        this.qboUse(scope),
+      ]);
+      return {
+        connected: true,
+        reason: null,
+        accounts: live
+          .map((a) => {
+            const by = use.find((u) => u.qboAccountId === a.id);
+            return { ...a, usedBy: by ? { id: by.id, name: by.name } : null };
+          })
+          .sort((a, b) => a.name.localeCompare(b.name)),
+      };
+    } catch (err) {
+      return no(
+        `QuickBooks could not be read: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * Request #46: STAFF's account setup — the start dates plus the QuickBooks account each bank
+   * account posts to. The QuickBooks part goes first: once the dates are saved the months are
+   * filed and sent, and they must already go to the right account.
+   */
+  async setupAccounts(
+    scope: BookScope,
+    id: number,
+    accounts: ReadonlyArray<QboChoice & { startDate?: string | null }>,
+  ): Promise<BankConnectionView> {
+    const item = await this.owned(scope, id);
+    const own = await this.prisma.plaidAccount.findMany({
+      where: { plaidItemId: item.id, shared: true },
+      select: { id: true, name: true, kind: true, qboAccountId: true },
+    });
+    await this.checkStartDates(item.id, accounts);
+    const changed = changedChoices(own, accounts);
+    if (changed.length) {
+      const view = await this.qboAccounts(scope);
+      if (!view.connected || !scope.companyId)
+        throw new BadRequestException(
+          view.reason ?? 'QuickBooks is not connected.',
+        );
+      const elsewhere = new Map(
+        (await this.qboUse(scope))
+          .filter((u) => u.itemId !== item.id)
+          .map((u) => [u.qboAccountId, u.name]),
+      );
+      const problem = qboChoiceProblem(own, changed, view.accounts, elsewhere);
+      if (problem) throw new BadRequestException(problem);
+      for (const c of changed) {
+        const account = own.find((a) => a.id === c.id)!;
+        let qboAccountId = c.qboAccountId ?? null;
+        if (c.qboCreate) {
+          try {
+            qboAccountId = await this.qbo.createBankAccount(
+              scope.companyId,
+              c.qboCreate.name.trim(),
+              c.qboCreate.type,
+            );
+          } catch (err) {
+            throw new BadRequestException(
+              `QuickBooks did not make the account: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+        await this.qbo.setBankAccount(account, qboAccountId);
+      }
+    }
+    return this.setStartDates(scope, id, accounts);
   }
 
   /**

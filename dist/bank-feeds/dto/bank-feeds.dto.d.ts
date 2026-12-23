@@ -8,3 +8,14 @@ export declare class StartDateDto {
 export declare class StartDatesDto {
     accounts: StartDateDto[];
 }
+export declare class QboCreateDto {
+    name: string;
+    type: 'Bank' | 'Credit Card';
+}
+export declare class StaffAccountSetupDto extends StartDateDto {
+    qboAccountId?: string | null;
+    qboCreate?: QboCreateDto;
+}
+export declare class StaffAccountsSetupDto {
+    accounts: StaffAccountSetupDto[];
+}

@@ -19,6 +19,11 @@ export declare class QboSystemClient {
         TotalAmt?: number;
     } | undefined>>;
     renamePayee(companyId: number, entity: 'Vendor' | 'Customer' | 'Employee', id: string, displayName: string): Promise<unknown>;
+    createBankAccount(companyId: number, name: string, type: 'Bank' | 'Credit Card'): Promise<{
+        Account?: {
+            Id?: string;
+        };
+    }>;
     remove(companyId: number, entity: 'Purchase' | 'Deposit', id: string): Promise<unknown>;
     private post;
 }

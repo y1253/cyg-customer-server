@@ -1,3 +1,4 @@
+import { relinkKey, type QboPayee } from '../quickbooks-sync/qbo-relink.util';
 import type { ProductView } from './product-memory.util';
 
 /**
@@ -42,4 +43,26 @@ export function orphanNameRuleIds(
         !shown.has(lower(r.matchKey)) && !(r.name && shown.has(lower(r.name))),
     )
     .map((r) => r.id);
+}
+
+/**
+ * step8 (2026-12-22, request #45): the NAME rules whose payee (or the name it is renamed to)
+ * QuickBooks has — by its DisplayName or, for a sub-customer, its "Parent:Child" full name.
+ * A "-mix" payee is ours (one transaction in several categories), so it never counts.
+ */
+export function rulesInQuickBooks<
+  T extends { matchKey: string; name: string | null },
+>(rules: readonly T[], payees: readonly QboPayee[]): T[] {
+  const known = new Set<string>();
+  for (const p of payees) {
+    if (/-mix\s*$/i.test(p.name)) continue;
+    known.add(relinkKey(p.name));
+    if (p.fullName) known.add(relinkKey(p.fullName));
+  }
+  known.delete('');
+  return rules.filter(
+    (r) =>
+      known.has(relinkKey(r.matchKey)) ||
+      (!!r.name && known.has(relinkKey(r.name))),
+  );
 }

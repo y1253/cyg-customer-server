@@ -31,6 +31,9 @@ let StaffBankFeedsController = StaffBankFeedsController_1 = class StaffBankFeeds
     list(staff) {
         return this.feeds.list(staff.scope);
     }
+    qboAccounts(staff) {
+        return this.feeds.qboAccounts(staff.scope);
+    }
     linkToken(_companyId, staff, itemId, accounts) {
         if (itemId !== undefined && !/^[1-9]\d{0,9}$/.test(itemId)) {
             throw new common_1.BadRequestException('Invalid connection');
@@ -45,8 +48,8 @@ let StaffBankFeedsController = StaffBankFeedsController_1 = class StaffBankFeeds
     reconnected(staff, id) {
         return this.feeds.reconnected(staff.scope, id);
     }
-    setStartDates(staff, id, dto) {
-        return this.feeds.setStartDates(staff.scope, id, dto.accounts);
+    setupAccounts(staff, id, dto) {
+        return this.feeds.setupAccounts(staff.scope, id, dto.accounts);
     }
     refresh(staff, id) {
         return this.feeds.refresh(staff.scope, id);
@@ -73,6 +76,13 @@ __decorate([
     __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", Promise)
 ], StaffBankFeedsController.prototype, "list", null);
+__decorate([
+    (0, common_1.Get)('qbo-accounts'),
+    __param(0, (0, staff_book_guard_1.Staff)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], StaffBankFeedsController.prototype, "qboAccounts", null);
 __decorate([
     (0, common_1.Post)('link-token'),
     __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
@@ -106,9 +116,9 @@ __decorate([
     __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
     __param(2, (0, common_1.Body)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, Number, bank_feeds_dto_1.StartDatesDto]),
+    __metadata("design:paramtypes", [Object, Number, bank_feeds_dto_1.StaffAccountsSetupDto]),
     __metadata("design:returntype", Promise)
-], StaffBankFeedsController.prototype, "setStartDates", null);
+], StaffBankFeedsController.prototype, "setupAccounts", null);
 __decorate([
     (0, common_1.Post)(':id/sync'),
     __param(0, (0, staff_book_guard_1.Staff)()),

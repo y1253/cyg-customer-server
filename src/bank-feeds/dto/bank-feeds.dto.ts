@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsIn,
   IsInt,
   IsISO8601,
   IsOptional,
@@ -42,4 +43,43 @@ export class StartDatesDto {
   @ValidateNested({ each: true })
   @Type(() => StartDateDto)
   accounts!: StartDateDto[];
+}
+
+/** Request #46 (2026-12-22): a new account to make in QuickBooks. */
+export class QboCreateDto {
+  /** QuickBooks takes 100 characters and no ":" (its sub-account separator). */
+  @IsString()
+  @MaxLength(100)
+  @Matches(/^\s*[^\s:][^:]*$/, {
+    message: 'An account name cannot be empty or contain ":"',
+  })
+  name!: string;
+
+  @IsIn(['Bank', 'Credit Card'])
+  type!: 'Bank' | 'Credit Card';
+}
+
+/**
+ * Request #46: STAFF only — the start date plus the QuickBooks account the bank posts to:
+ * `qboAccountId` (absent = as it is, null = automatic) or `qboCreate`.
+ */
+export class StaffAccountSetupDto extends StartDateDto {
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{1,20}$/, { message: 'Invalid QuickBooks account' })
+  qboAccountId?: string | null;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => QboCreateDto)
+  qboCreate?: QboCreateDto;
+}
+
+export class StaffAccountsSetupDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => StaffAccountSetupDto)
+  accounts!: StaffAccountSetupDto[];
 }

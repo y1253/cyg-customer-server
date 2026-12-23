@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.StartDatesDto = exports.StartDateDto = exports.ExchangeDto = void 0;
+exports.StaffAccountsSetupDto = exports.StaffAccountSetupDto = exports.QboCreateDto = exports.StartDatesDto = exports.StartDateDto = exports.ExchangeDto = void 0;
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
 class ExchangeDto {
@@ -52,4 +52,50 @@ __decorate([
     (0, class_transformer_1.Type)(() => StartDateDto),
     __metadata("design:type", Array)
 ], StartDatesDto.prototype, "accounts", void 0);
+class QboCreateDto {
+    name;
+    type;
+}
+exports.QboCreateDto = QboCreateDto;
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(100),
+    (0, class_validator_1.Matches)(/^\s*[^\s:][^:]*$/, {
+        message: 'An account name cannot be empty or contain ":"',
+    }),
+    __metadata("design:type", String)
+], QboCreateDto.prototype, "name", void 0);
+__decorate([
+    (0, class_validator_1.IsIn)(['Bank', 'Credit Card']),
+    __metadata("design:type", String)
+], QboCreateDto.prototype, "type", void 0);
+class StaffAccountSetupDto extends StartDateDto {
+    qboAccountId;
+    qboCreate;
+}
+exports.StaffAccountSetupDto = StaffAccountSetupDto;
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.Matches)(/^\d{1,20}$/, { message: 'Invalid QuickBooks account' }),
+    __metadata("design:type", Object)
+], StaffAccountSetupDto.prototype, "qboAccountId", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.ValidateNested)(),
+    (0, class_transformer_1.Type)(() => QboCreateDto),
+    __metadata("design:type", QboCreateDto)
+], StaffAccountSetupDto.prototype, "qboCreate", void 0);
+class StaffAccountsSetupDto {
+    accounts;
+}
+exports.StaffAccountsSetupDto = StaffAccountsSetupDto;
+__decorate([
+    (0, class_validator_1.IsArray)(),
+    (0, class_validator_1.ArrayMinSize)(1),
+    (0, class_validator_1.ArrayMaxSize)(100),
+    (0, class_validator_1.ValidateNested)({ each: true }),
+    (0, class_transformer_1.Type)(() => StaffAccountSetupDto),
+    __metadata("design:type", Array)
+], StaffAccountsSetupDto.prototype, "accounts", void 0);
 //# sourceMappingURL=bank-feeds.dto.js.map

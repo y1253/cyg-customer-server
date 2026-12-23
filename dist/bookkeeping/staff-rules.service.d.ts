@@ -80,6 +80,7 @@ export declare class StaffRulesService {
     adoptPayee(scope: BookScope, qboId: string): Promise<{
         name: string;
     }>;
+    private readPayees;
     payeesPage(scope: BookScope, q: string, filter: PayeeFilter, offset: number, limit: number): Promise<StaffPayeesPage>;
     namesPage(scope: BookScope, q: string, offset: number, limit: number): Promise<StaffNamesPage>;
     itemsPage(scope: BookScope, q: string, offset: number, limit: number): Promise<StaffItemsPage>;

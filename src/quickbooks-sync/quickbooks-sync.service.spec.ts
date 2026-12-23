@@ -130,6 +130,40 @@ describe('QuickBooksSyncService — step11 part 3', () => {
       }
     ).matchBankAccount(3, scope, 11, cache);
     expect(id).toBe('35');
+    // 2026-12-22: a disconnected bank does not hold its account.
+    expect(prisma.plaidAccount.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          shared: true,
+          item: { bookId: 2, deletedAt: null },
+        }) as unknown,
+      }),
+    );
+  });
+
+  it('keeps a sent row in the account it is in after the bank is changed (request #46)', async () => {
+    const service = new QuickBooksSyncService(
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const accountOf = (qboId: string | null) =>
+      (
+        service as never as {
+          bankAccountId: (...a: unknown[]) => Promise<string>;
+        }
+      ).bankAccountId(
+        3,
+        scope,
+        {
+          qboId,
+          qboRefs: { bank: { id: '35', kind: 'BANK' } },
+          statement: { plaidAccount: { id: 11, qboAccountId: '40' } },
+        },
+        {},
+      );
+    await expect(accountOf('77')).resolves.toBe('35');
+    await expect(accountOf(null)).resolves.toBe('40');
   });
 });
 

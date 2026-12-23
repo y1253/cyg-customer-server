@@ -362,13 +362,13 @@ let QboPullService = QboPullService_1 = class QboPullService {
                         description: (t.memo ?? t.payee?.name ?? row.description).slice(0, 512),
                     }
                     : {}),
-                ...this.qboFields(t, target, ours, fromQbo),
+                ...this.qboFields(t, target, ours),
             },
         });
         if (fromQbo)
             await this.writeSplits(scope, [{ id: row.id, txn: t }], ours);
     }
-    qboFields(t, target, ours, withBank) {
+    qboFields(t, target, ours) {
         const accounts = {};
         for (const l of t.lines)
             if (l.accountId && !(ours(l.category) in accounts))
@@ -384,7 +384,7 @@ let QboPullService = QboPullService_1 = class QboPullService {
                 }
                 : null,
             accounts,
-            ...(withBank && t.bankAccountId
+            ...(t.bankAccountId
                 ? { bank: { id: t.bankAccountId, kind: t.bankKind } }
                 : {}),
             ...(t.locked ? { locked: true } : {}),
@@ -464,7 +464,7 @@ let QboPullService = QboPullService_1 = class QboPullService {
                     offsetAccount: category,
                     ...(0, ledger_util_1.doubleEntry)(amount, folder, category),
                     externalId: `qbo:${t.type}:${t.qboId}`,
-                    ...this.qboFields(t, target, ours, true),
+                    ...this.qboFields(t, target, ours),
                 });
             }
             catch (err) {

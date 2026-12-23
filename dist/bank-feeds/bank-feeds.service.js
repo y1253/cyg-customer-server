@@ -15,8 +15,10 @@ const common_1 = require("@nestjs/common");
 const config_1 = require("@nestjs/config");
 const scope_1 = require("../bookkeeping/scope");
 const prisma_service_1 = require("../prisma/prisma.service");
+const quickbooks_sync_service_1 = require("../quickbooks-sync/quickbooks-sync.service");
 const bank_feed_sync_service_1 = require("./bank-feed-sync.service");
 const crypto_util_1 = require("./crypto.util");
+const qbo_account_choice_util_1 = require("./qbo-account-choice.util");
 const plaid_client_1 = require("./plaid.client");
 const plaid_webhook_util_1 = require("./plaid-webhook.util");
 const plaid_error_util_1 = require("./plaid-error.util");
@@ -49,6 +51,7 @@ function viewOf(item, syncing) {
             currency: a.currency,
             currentBalance: a.currentBalance === null ? null : Number(a.currentBalance),
             startDate: a.startDate ? isoDay(a.startDate) : null,
+            qboAccountId: a.qboAccountId,
         })),
     };
 }
@@ -57,13 +60,15 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
     plaid;
     sync;
     config;
+    qbo;
     logger = new common_1.Logger(BankFeedsService_1.name);
     keys = new Map();
-    constructor(prisma, plaid, sync, config) {
+    constructor(prisma, plaid, sync, config, qbo) {
         this.prisma = prisma;
         this.plaid = plaid;
         this.sync = sync;
         this.config = config;
+        this.qbo = qbo;
     }
     get key() {
         return (this.config.get('ENCRYPTION_KEY')?.replace(/^"|"$/g, '').trim() ??
@@ -201,10 +206,9 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
         const refreshNote = await this.sync.refreshNow(item.id);
         return { ...(await this.view(item.id)), refreshNote };
     }
-    async setStartDates(scope, id, accounts) {
-        const item = await this.owned(scope, id);
+    async checkStartDates(itemId, accounts) {
         const own = new Set((await this.prisma.plaidAccount.findMany({
-            where: { plaidItemId: item.id, shared: true },
+            where: { plaidItemId: itemId, shared: true },
             select: { id: true },
         })).map((a) => a.id));
         const today = isoDay(new Date());
@@ -215,6 +219,10 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
                 throw new common_1.BadRequestException('A start date cannot be in the future');
             }
         }
+    }
+    async setStartDates(scope, id, accounts) {
+        const item = await this.owned(scope, id);
+        await this.checkStartDates(item.id, accounts);
         for (const a of accounts) {
             await this.prisma.plaidAccount.update({
                 where: { id: a.id },
@@ -231,6 +239,98 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
         }
         this.sync.syncSoon(item.id);
         return this.view(item.id);
+    }
+    async qboUse(scope) {
+        const rows = await this.prisma.plaidAccount.findMany({
+            where: {
+                shared: true,
+                qboAccountId: { not: null },
+                item: { bookId: scope.bookId, deletedAt: null },
+            },
+            select: {
+                id: true,
+                plaidItemId: true,
+                name: true,
+                mask: true,
+                qboAccountId: true,
+            },
+        });
+        return rows.map((r) => ({
+            id: r.id,
+            itemId: r.plaidItemId,
+            name: r.mask ? `${r.name} ••${r.mask}` : r.name,
+            qboAccountId: r.qboAccountId,
+        }));
+    }
+    async qboAccounts(scope) {
+        const no = (reason) => ({
+            connected: false,
+            reason,
+            accounts: [],
+        });
+        if (!scope.companyId)
+            return no('This book has no company.');
+        const file = await this.prisma.quickBooksAccount.findUnique({
+            where: { companyId: scope.companyId },
+            select: { lastError: true },
+        });
+        if (!file)
+            return no('QuickBooks is not connected.');
+        if (file.lastError)
+            return no('QuickBooks needs to be reconnected.');
+        try {
+            const [live, use] = await Promise.all([
+                this.qbo.bankAccountChoices(scope.companyId),
+                this.qboUse(scope),
+            ]);
+            return {
+                connected: true,
+                reason: null,
+                accounts: live
+                    .map((a) => {
+                    const by = use.find((u) => u.qboAccountId === a.id);
+                    return { ...a, usedBy: by ? { id: by.id, name: by.name } : null };
+                })
+                    .sort((a, b) => a.name.localeCompare(b.name)),
+            };
+        }
+        catch (err) {
+            return no(`QuickBooks could not be read: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+    async setupAccounts(scope, id, accounts) {
+        const item = await this.owned(scope, id);
+        const own = await this.prisma.plaidAccount.findMany({
+            where: { plaidItemId: item.id, shared: true },
+            select: { id: true, name: true, kind: true, qboAccountId: true },
+        });
+        await this.checkStartDates(item.id, accounts);
+        const changed = (0, qbo_account_choice_util_1.changedChoices)(own, accounts);
+        if (changed.length) {
+            const view = await this.qboAccounts(scope);
+            if (!view.connected || !scope.companyId)
+                throw new common_1.BadRequestException(view.reason ?? 'QuickBooks is not connected.');
+            const elsewhere = new Map((await this.qboUse(scope))
+                .filter((u) => u.itemId !== item.id)
+                .map((u) => [u.qboAccountId, u.name]));
+            const problem = (0, qbo_account_choice_util_1.qboChoiceProblem)(own, changed, view.accounts, elsewhere);
+            if (problem)
+                throw new common_1.BadRequestException(problem);
+            for (const c of changed) {
+                const account = own.find((a) => a.id === c.id);
+                let qboAccountId = c.qboAccountId ?? null;
+                if (c.qboCreate) {
+                    try {
+                        qboAccountId = await this.qbo.createBankAccount(scope.companyId, c.qboCreate.name.trim(), c.qboCreate.type);
+                    }
+                    catch (err) {
+                        throw new common_1.BadRequestException(`QuickBooks did not make the account: ${err instanceof Error ? err.message : String(err)}`);
+                    }
+                }
+                await this.qbo.setBankAccount(account, qboAccountId);
+            }
+        }
+        return this.setStartDates(scope, id, accounts);
     }
     async remove(scope, id) {
         const item = await this.owned(scope, id);
@@ -362,6 +462,7 @@ exports.BankFeedsService = BankFeedsService = BankFeedsService_1 = __decorate([
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         plaid_client_1.PlaidClient,
         bank_feed_sync_service_1.BankFeedSyncService,
-        config_1.ConfigService])
+        config_1.ConfigService,
+        quickbooks_sync_service_1.QuickBooksSyncService])
 ], BankFeedsService);
 //# sourceMappingURL=bank-feeds.service.js.map

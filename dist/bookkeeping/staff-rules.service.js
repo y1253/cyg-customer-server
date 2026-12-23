@@ -76,6 +76,25 @@ let StaffRulesService = class StaffRulesService {
         });
         return { name };
     }
+    async readPayees(companyId) {
+        const no = (reason) => ({ payees: null, reason });
+        if (!companyId)
+            return no('This book has no company.');
+        const file = await this.prisma.quickBooksAccount.findUnique({
+            where: { companyId },
+            select: { lastError: true },
+        });
+        if (!file)
+            return no('QuickBooks is not connected.');
+        if (file.lastError)
+            return no('QuickBooks needs to be reconnected.');
+        try {
+            return { payees: await this.qbo.livePayees(companyId) };
+        }
+        catch (err) {
+            return no(`QuickBooks could not be read: ${String(err)}`);
+        }
+    }
     async payeesPage(scope, q, filter, offset, limit) {
         const empty = (reason) => ({
             rows: [],
@@ -97,21 +116,10 @@ let StaffRulesService = class StaffRulesService {
         });
         if (!scope.companyId)
             return empty('This book has no company.');
-        const file = await this.prisma.quickBooksAccount.findUnique({
-            where: { companyId: scope.companyId },
-            select: { lastError: true },
-        });
-        if (!file)
-            return empty('QuickBooks is not connected.');
-        if (file.lastError)
-            return empty('QuickBooks needs to be reconnected.');
-        let payees;
-        try {
-            payees = await this.qbo.livePayees(scope.companyId);
-        }
-        catch (err) {
-            return empty(`QuickBooks could not be read: ${String(err)}`);
-        }
+        const read = await this.readPayees(scope.companyId);
+        if (!read.payees)
+            return empty(read.reason);
+        const { payees } = read;
         const [loaded, names, subs] = await Promise.all([
             this.namesQuery.load(scope, q),
             this.prisma.ledgerName.findMany({
@@ -168,22 +176,23 @@ let StaffRulesService = class StaffRulesService {
         const { page, view } = await this.namesQuery.pageWithView(scope, { filter: 'ALL', q }, offset, limit);
         if (offset !== 0)
             return page;
-        const [tax, columns, rules] = await Promise.all([
+        const [tax, columns, rules, { payees }] = await Promise.all([
             this.tax.settings(scope),
             this.columns.view(scope),
             this.prisma.customerNameRule.findMany({
                 where: { ...(0, scope_1.scopeWhere)(scope), matchType: 'NAME' },
                 select: { id: true, matchKey: true, name: true },
             }),
+            this.readPayees(scope.companyId),
         ]);
-        const orphanRuleIds = (0, staff_rules_pages_util_1.orphanNameRuleIds)(rules, view.names);
+        const orphanRuleIds = (0, staff_rules_pages_util_1.orphanNameRuleIds)(payees ? (0, staff_rules_pages_util_1.rulesInQuickBooks)(rules, payees) : rules, view.names);
         return {
             ...page,
             staffHead: {
                 tax,
                 columns: columns.columns,
                 nameAnswers: columns.nameAnswers,
-                count: view.names.length + orphanRuleIds.length,
+                count: (payees ?? view.names).length + orphanRuleIds.length,
                 orphanRuleIds,
             },
         };
@@ -213,7 +222,7 @@ let StaffRulesService = class StaffRulesService {
         };
     }
     async view(scope) {
-        const [rules, items, rows, categories] = await Promise.all([
+        const [rules, items, rows, categories, { payees }] = await Promise.all([
             this.prisma.customerNameRule.findMany({
                 where: { ...(0, scope_1.scopeWhere)(scope), matchType: { not: 'EXCEPTION' } },
                 orderBy: { updatedAt: 'desc' },
@@ -227,6 +236,7 @@ let StaffRulesService = class StaffRulesService {
                 select: { description: true, name: true },
             }),
             this.accounts.list(scope),
+            this.readPayees(scope.companyId),
         ]);
         const byDescription = new Map();
         const byName = new Map();
@@ -275,9 +285,13 @@ let StaffRulesService = class StaffRulesService {
                 updatedAt: r.updatedAt.toISOString(),
             };
         }));
+        const nameViews = views.filter((v) => v.matchType === 'NAME');
+        const known = payees
+            ? new Set((0, staff_rules_pages_util_1.rulesInQuickBooks)(nameViews, payees).map((v) => v.id))
+            : null;
         return {
             descriptions: views.filter((v) => v.matchType !== 'NAME'),
-            names: views.filter((v) => v.matchType === 'NAME'),
+            names: nameViews.filter((v) => v.rows > 0 || !known || known.has(v.id)),
             items: items.map((i) => ({
                 id: i.id,
                 itemKey: i.itemKey,

@@ -228,6 +228,8 @@ export class QuickBooksSyncService {
   private sweeping = false;
   /** step11 part 6: books whose linked names took QuickBooks' group since this process started. */
   private readonly groupsSynced = new Set<number>();
+  /** Payee reads under way, by company. */
+  private readonly payeeReads = new Map<number, Promise<QboPayee[]>>();
   private readonly payeeCache = new Map<
     number,
     { at: number; payees: QboPayee[] }
@@ -488,14 +490,16 @@ export class QuickBooksSyncService {
       if (file.lastError)
         return {
           renamed: false,
-          reason: 'QuickBooks needs to be reconnected — it was not renamed there.',
+          reason:
+            'QuickBooks needs to be reconnected — it was not renamed there.',
         };
       const wanted = qboText(row.name);
       const current = await this.displayNameOf(companyId, type, row.qboId);
       if (!current)
         return {
           renamed: false,
-          reason: 'Its QuickBooks payee is gone or inactive — nothing was renamed there.',
+          reason:
+            'Its QuickBooks payee is gone or inactive — nothing was renamed there.',
         };
       const save = (linkedAs: string) =>
         'subNameId' in target
@@ -912,7 +916,9 @@ export class QuickBooksSyncService {
         });
       }
       // step8 (2026-12-03): names the spelling could not link — by the payee their rows carry.
-      const linkedNames = new Set(nameChanges.filter((c) => c.id > 0).map((c) => c.id));
+      const linkedNames = new Set(
+        nameChanges.filter((c) => c.id > 0).map((c) => c.id),
+      );
       const linkedSubs = new Set(subChanges.map((c) => c.id));
       const unlinkedName = new Map<string, number>();
       for (const n of names)
@@ -1034,9 +1040,17 @@ export class QuickBooksSyncService {
   async livePayees(companyId: number): Promise<QboPayee[]> {
     const hit = this.payeeCache.get(companyId);
     if (hit && Date.now() - hit.at < PAYEE_CACHE_MS) return hit.payees;
-    const payees = await this.qboPayees(companyId);
-    this.payeeCache.set(companyId, { at: Date.now(), payees });
-    return payees;
+    // The Rules tab asks from several requests at once: one read answers them all.
+    const running = this.payeeReads.get(companyId);
+    if (running) return running;
+    const read = this.qboPayees(companyId)
+      .then((payees) => {
+        this.payeeCache.set(companyId, { at: Date.now(), payees });
+        return payees;
+      })
+      .finally(() => this.payeeReads.delete(companyId));
+    this.payeeReads.set(companyId, read);
+    return read;
   }
 
   /** Drops the cached payee list (after a rename here). */
@@ -1561,6 +1575,10 @@ export class QuickBooksSyncService {
     const moneyOut = family.cents < 0;
     const before = parseQboRefs(row.qboRefs);
     const stored: QboRowRefs = { payee: null, accounts: {} };
+    // step8 (2026-12-22): the account a row is in there stays with it (a row brought in from
+    // QuickBooks has no other; a bank whose account was changed keeps its sent rows there).
+    if (before.bank && (row.qboId || !row.statement.plaidAccount))
+      stored.bank = before.bank;
     const accountIds = new Map<string, string>();
     let live: Set<string> | null = null;
     for (const line of [...family.lines, ...(family.untaxedLines ?? [])]) {
@@ -1741,8 +1759,10 @@ export class QuickBooksSyncService {
     cache: RunCache,
   ): Promise<string> {
     const account = row.statement.plaidAccount;
+    const bank = parseQboRefs(row.qboRefs).bank;
+    // Request #46 (2026-12-22): already in QuickBooks = it stays in the account it is in.
+    if (account && row.qboId && bank) return bank.id;
     if (!account) {
-      const bank = parseQboRefs(row.qboRefs).bank;
       if (!bank) throw new Error('No QuickBooks bank account for this row');
       return bank.id;
     }
@@ -1791,7 +1811,10 @@ export class QuickBooksSyncService {
           await this.prisma.plaidAccount.findMany({
             where: {
               qboAccountId: { not: null },
-              item: { bookId: scope.bookId },
+              // 2026-12-22: a disconnected bank no longer holds its account — connected
+              // again, it must find it (it made a duplicate).
+              shared: true,
+              item: { bookId: scope.bookId, deletedAt: null },
               id: { not: plaidAccountId },
             },
             select: { qboAccountId: true },
@@ -1850,6 +1873,60 @@ export class QuickBooksSyncService {
       );
       return null;
     }
+  }
+
+  /**
+   * Request #46 (2026-12-22): QuickBooks' live Bank / Credit Card accounts, for staff to pick
+   * the one a connected bank posts to. Throws when QuickBooks cannot be read.
+   */
+  bankAccountChoices(companyId: number): Promise<QboBankAccount[]> {
+    return this.qboBankAccounts(companyId);
+  }
+
+  /** Request #46: a new Bank / Credit Card account in QuickBooks (the push on or off). */
+  async createBankAccount(
+    companyId: number,
+    name: string,
+    type: 'Bank' | 'Credit Card',
+  ): Promise<string> {
+    const res = await this.client.createBankAccount(companyId, name, type);
+    const id = res.Account?.Id;
+    if (!id) throw new Error("QuickBooks did not return the new account's id");
+    this.logger.log(
+      `company #${companyId}: created QuickBooks ${type} account ${id} "${name}" (picked by staff)`,
+    );
+    return id;
+  }
+
+  /**
+   * Request #46: the QuickBooks account a connected bank account posts to from now on (null =
+   * found or made at the next send). User's decision: what was already sent stays where it is —
+   * those rows are marked with the old account, so a later edit does not move them either.
+   */
+  async setBankAccount(
+    account: { id: number; kind: string; qboAccountId: string | null },
+    qboAccountId: string | null,
+  ): Promise<void> {
+    if (account.qboAccountId === qboAccountId) return;
+    await this.prisma.$transaction(async (tx) => {
+      if (account.qboAccountId) {
+        const kind = account.kind === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'BANK';
+        await tx.$executeRaw`
+          UPDATE BankTransaction t
+          JOIN BankStatement s ON s.id = t.statementId
+          SET t.qboRefs = JSON_SET(
+            IF(JSON_TYPE(t.qboRefs) = 'OBJECT', t.qboRefs,
+               JSON_OBJECT('payee', NULL, 'accounts', JSON_OBJECT())),
+            '$.bank', JSON_OBJECT('id', ${account.qboAccountId}, 'kind', ${kind}))
+          WHERE s.plaidAccountId = ${account.id}
+            AND t.qboId IS NOT NULL
+            AND (t.qboRefs IS NULL OR JSON_EXTRACT(t.qboRefs, '$.bank') IS NULL)`;
+      }
+      await tx.plaidAccount.update({
+        where: { id: account.id },
+        data: { qboAccountId },
+      });
+    });
   }
 
   /** QuickBooks' live Bank and Credit Card accounts. */

@@ -22,8 +22,9 @@ import {
 import {
   BankFeedsService,
   type BankConnectionView,
+  type QboAccountsView,
 } from './bank-feeds.service';
-import { ExchangeDto, StartDatesDto } from './dto/bank-feeds.dto';
+import { ExchangeDto, StaffAccountsSetupDto } from './dto/bank-feeds.dto';
 
 /**
  * `/api/staff/books/:companyId/bank-feeds` — step11 (internal, 2026-11-23): the internal
@@ -47,6 +48,12 @@ export class StaffBankFeedsController {
   @Get()
   list(@Staff() staff: StaffBook): Promise<BankConnectionView[]> {
     return this.feeds.list(staff.scope);
+  }
+
+  /** Request #46 (2026-12-22): the QuickBooks accounts a bank can post to. */
+  @Get('qbo-accounts')
+  qboAccounts(@Staff() staff: StaffBook): Promise<QboAccountsView> {
+    return this.feeds.qboAccounts(staff.scope);
   }
 
   @Post('link-token')
@@ -74,7 +81,10 @@ export class StaffBankFeedsController {
     @Body() dto: ExchangeDto,
   ): Promise<BankConnectionView> {
     const view = await this.feeds.exchange(staff.scope, dto.publicToken);
-    this.log(staff, `connected ${view.institutionName ?? 'a bank'} (#${view.id})`);
+    this.log(
+      staff,
+      `connected ${view.institutionName ?? 'a bank'} (#${view.id})`,
+    );
     return view;
   }
 
@@ -87,12 +97,12 @@ export class StaffBankFeedsController {
   }
 
   @Put(':id/accounts')
-  setStartDates(
+  setupAccounts(
     @Staff() staff: StaffBook,
     @Param('id', ParseIntPipe) id: number,
-    @Body() dto: StartDatesDto,
+    @Body() dto: StaffAccountsSetupDto,
   ): Promise<BankConnectionView> {
-    return this.feeds.setStartDates(staff.scope, id, dto.accounts);
+    return this.feeds.setupAccounts(staff.scope, id, dto.accounts);
   }
 
   @Post(':id/sync')
