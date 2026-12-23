@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsISO8601,
@@ -73,6 +74,11 @@ export class StaffAccountSetupDto extends StartDateDto {
   @ValidateNested()
   @Type(() => QboCreateDto)
   qboCreate?: QboCreateDto;
+
+  /** step12 (request #48): move what was already sent to the picked account (absent = it stays). */
+  @IsOptional()
+  @IsBoolean()
+  moveSent?: boolean;
 }
 
 export class StaffAccountsSetupDto {

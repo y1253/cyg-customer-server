@@ -76,6 +76,35 @@ let StaffRulesService = class StaffRulesService {
         });
         return { name };
     }
+    async separatePayee(scope, qboId, history) {
+        const read = await this.readPayees(scope.companyId);
+        if (!read.payees)
+            throw new common_1.BadRequestException(read.reason);
+        const payee = read.payees.find((p) => p.id === qboId);
+        if (!payee)
+            throw new common_1.NotFoundException('QuickBooks has no such payee');
+        if (/-mix\s*$/i.test(payee.name))
+            throw new common_1.BadRequestException(`${payee.name} is for transactions split into several categories — it cannot be separated.`);
+        const file = await this.prisma.quickBooksAccount.findUnique({
+            where: { companyId: scope.companyId },
+            select: { updateQuickbooks: true },
+        });
+        if (!file?.updateQuickbooks)
+            throw new common_1.BadRequestException('Turn on sending to QuickBooks first — the new names are made there.');
+        const subs = await this.prisma.subName.findMany({
+            where: { bookId: scope.bookId, qboId, splitKey: '' },
+            select: { id: true, name: true },
+            orderBy: { id: 'asc' },
+        });
+        if (subs.length < 2)
+            throw new common_1.BadRequestException(`${payee.name} has one category here — there is nothing to separate.`);
+        try {
+            return await this.qbo.separatePayee(scope, payee, subs, history);
+        }
+        catch (err) {
+            throw new common_1.BadRequestException(`QuickBooks did not make the new names: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
     async readPayees(companyId) {
         const no = (reason) => ({ payees: null, reason });
         if (!companyId)

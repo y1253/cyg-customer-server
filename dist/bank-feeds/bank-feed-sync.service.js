@@ -25,6 +25,7 @@ const account_identity_util_1 = require("../bookkeeping/account-identity.util");
 const chart_of_accounts_1 = require("../bookkeeping/chart-of-accounts");
 const ledger_util_1 = require("../bookkeeping/ledger.util");
 const name_memory_service_1 = require("../bookkeeping/name-memory.service");
+const row_takeover_1 = require("../bookkeeping/row-takeover");
 const split_rules_service_1 = require("../bookkeeping/split-rules.service");
 const statement_errors_service_1 = require("../bookkeeping/statement-errors.service");
 const name_memory_util_1 = require("../bookkeeping/name-memory.util");
@@ -33,12 +34,15 @@ const customer_messenger_service_1 = require("../messaging/customer-messenger.se
 const subscription_service_1 = require("../billing/subscription.service");
 const prisma_service_1 = require("../prisma/prisma.service");
 const bank_feed_util_1 = require("./bank-feed.util");
+const adopt_rows_util_1 = require("./adopt-rows.util");
 const bank_row_categorizer_1 = require("./bank-row-categorizer");
+const earlier_connections_1 = require("./earlier-connections");
 const crypto_util_1 = require("./crypto.util");
 const plaid_client_1 = require("./plaid.client");
 const transaction_alert_util_1 = require("./transaction-alert.util");
 const change_feed_1 = require("../assistant/change-feed");
 const plaid_error_util_1 = require("./plaid-error.util");
+const qbo_refs_util_1 = require("../quickbooks-sync/qbo-refs.util");
 const quickbooks_sync_service_1 = require("../quickbooks-sync/quickbooks-sync.service");
 const statement_source_1 = require("../bookkeeping/statement-source");
 const LOGIN_CODES = new Set([
@@ -234,7 +238,8 @@ let BankFeedSyncService = BankFeedSyncService_1 = class BankFeedSyncService {
     }
     async sendAlerts(item) {
         if (this.subscriptions &&
-            !(await this.subscriptions.state(item.customerId).catch(() => null))?.active) {
+            !(await this.subscriptions.state(item.customerId).catch(() => null))
+                ?.active) {
             await this.prisma.plaidTransaction.updateMany({
                 where: { alert: 'DUE', account: { plaidItemId: item.id } },
                 data: { alert: 'SKIPPED' },
@@ -515,8 +520,19 @@ let BankFeedSyncService = BankFeedSyncService_1 = class BankFeedSyncService {
                 accountKind: kind,
             }, known) ?? (0, bank_feed_util_1.defaultAccountName)(item.institutionName, a);
             known.push({ name: accountName, kind });
+            const earlier = await (0, earlier_connections_1.earlierConnections)(this.prisma, { id: 0, mask: common.mask, kind }, item);
+            const before = earlier.find((e) => e.qboAccountId)?.qboAccountId ?? null;
+            const taken = before !== null &&
+                (await this.prisma.plaidAccount.count({
+                    where: {
+                        qboAccountId: before,
+                        shared: true,
+                        item: { bookId: item.bookId, deletedAt: null },
+                    },
+                })) > 0;
             byId.set(a.account_id, await this.prisma.plaidAccount.create({
                 data: {
+                    qboAccountId: taken ? null : before,
                     ...common,
                     plaidItemId: item.id,
                     accountId: a.account_id,
@@ -741,7 +757,128 @@ let BankFeedSyncService = BankFeedSyncService_1 = class BankFeedSyncService {
             }
             live.push({ statement, plan });
         }
+        await this.adoptEarlier(scope, item, account, live, byId);
         await this.syncRows(scope, item, live, byId);
+    }
+    async adoptEarlier(scope, item, account, live, txns) {
+        const earlier = await (0, earlier_connections_1.earlierConnections)(this.prisma, account, item);
+        if (!earlier.length)
+            return;
+        const old = await this.prisma.bankTransaction.findMany({
+            where: {
+                ...(0, scope_1.scopeWhere)(scope),
+                splitOfId: null,
+                externalId: { not: null },
+                statement: {
+                    plaidAccountId: { in: earlier.map((e) => e.id) },
+                    source: 'PLAID',
+                    deletedAt: null,
+                },
+            },
+            select: {
+                id: true,
+                postingDate: true,
+                pendingDate: true,
+                amount: true,
+                description: true,
+                qboId: true,
+                qboRefs: true,
+                statement: { select: { plaidAccountId: true } },
+            },
+            orderBy: { id: 'asc' },
+        });
+        if (!old.length)
+            return;
+        const places = new Map();
+        for (const { statement, plan } of live)
+            plan.txnIds.forEach((id, position) => places.set(id, { statement, position }));
+        const have = new Set((await this.prisma.bankTransaction.findMany({
+            where: { externalId: { in: [...places.keys()] } },
+            select: { externalId: true },
+        })).map((r) => r.externalId));
+        let free = [...places.keys()]
+            .filter((id) => !have.has(id) && txns.has(id))
+            .map((id) => {
+            const t = txns.get(id);
+            return {
+                id,
+                date: day(t.date),
+                cents: (0, bank_feed_util_1.feedCents)(t.amount.toString()),
+                description: t.name.slice(0, 512),
+            };
+        });
+        if (!free.length)
+            return;
+        const rows = old.flatMap((r) => {
+            const d = r.postingDate ?? r.pendingDate;
+            return d
+                ? [
+                    {
+                        ...r,
+                        date: day(d),
+                        cents: Math.round(Number(r.amount) * 100),
+                    },
+                ]
+                : [];
+        });
+        let adopted = 0;
+        for (const group of [
+            rows.filter((r) => r.qboId),
+            rows.filter((r) => !r.qboId),
+        ]) {
+            const pairs = (0, adopt_rows_util_1.adoptMatches)(group, free);
+            const used = new Set(pairs.map((p) => p.txn.id));
+            free = free.filter((t) => !used.has(t.id));
+            for (const { row, txn } of pairs) {
+                const t = txns.get(txn.id);
+                const { statement, position } = places.get(txn.id);
+                const was = earlier.find((e) => e.id === row.statement.plaidAccountId)?.qboAccountId;
+                const refs = (0, qbo_refs_util_1.parseQboRefs)(row.qboRefs);
+                const mark = row.qboId && !refs.bank && was && was !== account.qboAccountId
+                    ? {
+                        qboRefs: {
+                            ...refs,
+                            bank: {
+                                id: was,
+                                kind: account.kind === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'BANK',
+                            },
+                        },
+                    }
+                    : {};
+                await this.prisma.$transaction((tx) => (0, row_takeover_1.takeOverRow)(tx, row.id, {
+                    externalId: txn.id,
+                    statementId: statement.id,
+                    accountName: statement.accountName ?? account.accountName,
+                    position,
+                    postingDate: t.date,
+                    pendingDate: t.authorizedDate,
+                    description: t.name,
+                }, { data: mark }));
+                adopted++;
+            }
+        }
+        if (!adopted)
+            return;
+        await this.tidyMonths(earlier.map((e) => e.id));
+        this.logger.log(`account #${account.id}: connected again — took over ${adopted} row(s) of ${earlier.map((e) => `#${e.id}`).join(', ')}`);
+    }
+    async tidyMonths(accountIds) {
+        const months = await this.prisma.bankStatement.findMany({
+            where: { plaidAccountId: { in: accountIds }, deletedAt: null },
+            select: { id: true, transactionCount: true },
+        });
+        for (const m of months) {
+            const left = await this.prisma.bankTransaction.count({
+                where: { statementId: m.id, splitOfId: null },
+            });
+            if (!left)
+                await this.prisma.bankStatement.delete({ where: { id: m.id } });
+            else if (left !== m.transactionCount)
+                await this.prisma.bankStatement.update({
+                    where: { id: m.id },
+                    data: { transactionCount: left },
+                });
+        }
     }
     async syncRows(scope, item, live, txns) {
         const desired = new Map();

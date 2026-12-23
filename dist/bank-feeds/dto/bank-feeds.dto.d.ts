@@ -15,6 +15,7 @@ export declare class QboCreateDto {
 export declare class StaffAccountSetupDto extends StartDateDto {
     qboAccountId?: string | null;
     qboCreate?: QboCreateDto;
+    moveSent?: boolean;
 }
 export declare class StaffAccountsSetupDto {
     accounts: StaffAccountSetupDto[];

@@ -18,6 +18,7 @@ const prisma_service_1 = require("../prisma/prisma.service");
 const quickbooks_sync_service_1 = require("../quickbooks-sync/quickbooks-sync.service");
 const bank_feed_sync_service_1 = require("./bank-feed-sync.service");
 const crypto_util_1 = require("./crypto.util");
+const earlier_connections_1 = require("./earlier-connections");
 const qbo_account_choice_util_1 = require("./qbo-account-choice.util");
 const plaid_client_1 = require("./plaid.client");
 const plaid_webhook_util_1 = require("./plaid-webhook.util");
@@ -262,11 +263,32 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
             qboAccountId: r.qboAccountId,
         }));
     }
+    async sentCounts(scope) {
+        const accounts = await this.prisma.plaidAccount.findMany({
+            where: { shared: true, item: { bookId: scope.bookId, deletedAt: null } },
+            select: {
+                id: true,
+                mask: true,
+                kind: true,
+                item: { select: { bookId: true, institutionId: true } },
+            },
+        });
+        const out = {};
+        for (const a of accounts) {
+            const earlier = await (0, earlier_connections_1.earlierConnections)(this.prisma, a, a.item);
+            out[a.id] = await this.qbo.sentByBankAccount([
+                a.id,
+                ...earlier.map((e) => e.id),
+            ]);
+        }
+        return out;
+    }
     async qboAccounts(scope) {
         const no = (reason) => ({
             connected: false,
             reason,
             accounts: [],
+            sent: {},
         });
         if (!scope.companyId)
             return no('This book has no company.');
@@ -279,9 +301,10 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
         if (file.lastError)
             return no('QuickBooks needs to be reconnected.');
         try {
-            const [live, use] = await Promise.all([
+            const [live, use, sent] = await Promise.all([
                 this.qbo.bankAccountChoices(scope.companyId),
                 this.qboUse(scope),
+                this.sentCounts(scope),
             ]);
             return {
                 connected: true,
@@ -292,6 +315,7 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
                     return { ...a, usedBy: by ? { id: by.id, name: by.name } : null };
                 })
                     .sort((a, b) => a.name.localeCompare(b.name)),
+                sent,
             };
         }
         catch (err) {
@@ -302,7 +326,13 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
         const item = await this.owned(scope, id);
         const own = await this.prisma.plaidAccount.findMany({
             where: { plaidItemId: item.id, shared: true },
-            select: { id: true, name: true, kind: true, qboAccountId: true },
+            select: {
+                id: true,
+                name: true,
+                kind: true,
+                mask: true,
+                qboAccountId: true,
+            },
         });
         await this.checkStartDates(item.id, accounts);
         const changed = (0, qbo_account_choice_util_1.changedChoices)(own, accounts);
@@ -327,9 +357,24 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
                         throw new common_1.BadRequestException(`QuickBooks did not make the account: ${err instanceof Error ? err.message : String(err)}`);
                     }
                 }
-                await this.qbo.setBankAccount(account, qboAccountId);
+                await this.qbo.setBankAccount(account, qboAccountId, {
+                    moveSent: c.moveSent,
+                    earlier: await (0, earlier_connections_1.earlierConnections)(this.prisma, account, item),
+                });
             }
         }
+        const moving = accounts.filter((c) => c.moveSent && !changed.some((x) => x.id === c.id));
+        for (const c of moving) {
+            const account = own.find((a) => a.id === c.id);
+            if (!account.qboAccountId)
+                continue;
+            await this.qbo.setBankAccount(account, account.qboAccountId, {
+                moveSent: true,
+                earlier: await (0, earlier_connections_1.earlierConnections)(this.prisma, account, item),
+            });
+        }
+        if (accounts.some((a) => a.moveSent))
+            this.qbo.syncSoon(scope.bookId);
         return this.setStartDates(scope, id, accounts);
     }
     async remove(scope, id) {

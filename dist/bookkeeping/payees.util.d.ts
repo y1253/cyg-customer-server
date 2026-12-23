@@ -19,6 +19,7 @@ export interface PayeeRow {
     empty: boolean;
     mix: boolean;
     entries: PayeeEntry[];
+    wrapper?: string;
     categories: string[];
     rows: number;
     total: number;

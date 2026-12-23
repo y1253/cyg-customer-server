@@ -14,7 +14,7 @@ export declare class QboSystemClient {
         Id?: string;
         TotalAmt?: number;
     } | undefined>>;
-    update(companyId: number, entity: Entity, id: string, body: Record<string, unknown>): Promise<Record<string, {
+    update(companyId: number, entity: Entity, id: string, body: Record<string, unknown>, full?: boolean): Promise<Record<string, {
         Id?: string;
         TotalAmt?: number;
     } | undefined>>;

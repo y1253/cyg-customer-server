@@ -560,8 +560,10 @@ describe('step11 part 6 — one account, one vendor, tax codes, memo', () => {
       Line: [
         {
           Amount: 100,
-          TaxInclusiveAmt: 114.98,
-          AccountBasedExpenseLineDetail: { TaxCodeRef: { value: '8' } },
+          AccountBasedExpenseLineDetail: {
+            TaxCodeRef: { value: '8' },
+            TaxInclusiveAmt: 114.98,
+          },
         },
       ],
     });

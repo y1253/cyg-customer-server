@@ -72,6 +72,7 @@ __decorate([
 class StaffAccountSetupDto extends StartDateDto {
     qboAccountId;
     qboCreate;
+    moveSent;
 }
 exports.StaffAccountSetupDto = StaffAccountSetupDto;
 __decorate([
@@ -86,6 +87,11 @@ __decorate([
     (0, class_transformer_1.Type)(() => QboCreateDto),
     __metadata("design:type", QboCreateDto)
 ], StaffAccountSetupDto.prototype, "qboCreate", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], StaffAccountSetupDto.prototype, "moveSent", void 0);
 class StaffAccountsSetupDto {
     accounts;
 }

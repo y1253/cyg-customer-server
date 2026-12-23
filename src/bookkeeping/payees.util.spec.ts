@@ -80,6 +80,26 @@ describe('buildPayeeRows (step8 2026-12-03)', () => {
     });
   });
 
+  it('a payee of several categories carries the whole name (requests #49 / #50)', () => {
+    const subs = [
+      sub(1, 'BP Pharmacy', 'BP Pharmacy - Office', 'Office'),
+      sub(2, 'BP Pharmacy', 'BP Pharmacy - Loan', 'Loan'),
+      sub(3, 'Other', 'Other - Loan', 'Loan'),
+    ];
+    const payees = [payee('64', 'Vendor', 'BP Pharmacy')];
+    const link = (qboId: string | null) => ({ qboId, splitKey: '' });
+    const all = [name('BP Pharmacy'), name('Other')];
+    const wrapperOf = (links: Record<number, StoredLink>) =>
+      build(payees, all, subs, { 'bp pharmacy': { qboId: '64' } }, links)[0]
+        .wrapper;
+    expect(wrapperOf({ 1: link('64'), 2: link('64') })).toBe('BP Pharmacy');
+    // One entry is that sub-name itself; two different names are not one name.
+    expect(wrapperOf({ 1: link('64') })).toBeUndefined();
+    expect(wrapperOf({ 1: link('64'), 3: link('64') })).toBeUndefined();
+    // Separated: nothing is linked to it but the name.
+    expect(wrapperOf({ 1: link('70'), 2: link('71') })).toBe('BP Pharmacy');
+  });
+
   it('a payee with nothing linked is empty; a dead link or a split sub-name is no row', () => {
     const rows = build(
       [payee('20', 'Customer', 'New client')],

@@ -61,6 +61,7 @@ import {
   NamesPageDto,
   namesPageOf,
   PayeesPageDto,
+  SeparatePayeeDto,
 } from './dto/names-page.dto';
 import { parsePayeeFilter } from './payees.util';
 import {
@@ -358,6 +359,22 @@ export class StaffRulesController {
     return this.rules.adoptPayee(staff.scope, qboId);
   }
 
+  /**
+   * step12 (request #49): a payee our categories share becomes one QuickBooks payee per category.
+   * Write route — the guard needs `canEdit`.
+   */
+  @Post('payees/:qboId/separate')
+  separatePayee(
+    @Param('companyId', ParseIntPipe) _companyId: number,
+    @Param('qboId') qboId: string,
+    @Staff() staff: StaffBook,
+    @Body() dto: SeparatePayeeDto,
+  ): Promise<{ names: string[]; moved: number; locked: number }> {
+    if (!/^\d{1,20}$/.test(qboId))
+      throw new BadRequestException('Not a QuickBooks id');
+    return this.rules.separatePayee(staff.scope, qboId, dto.history);
+  }
+
   /** 2026-12-01: the Rules tab's Receipt items one page at a time (100), searched here. */
   @Get('items-page')
   itemsPage(
@@ -530,7 +547,11 @@ export class StaffRulesController {
     @Staff() staff: StaffBook,
     @Body() dto: AddColumnOptionDto,
   ): Promise<{ id: number; label: string; inQuickBooks: boolean }> {
-    const option = await this.columns.addOption(staff.scope, columnId, dto.label);
+    const option = await this.columns.addOption(
+      staff.scope,
+      columnId,
+      dto.label,
+    );
     const inQuickBooks =
       option.qboKind === 'CLASS'
         ? await this.qbo.ensureClass(staff.scope, option.label)
@@ -548,7 +569,10 @@ export class StaffRulesController {
     @Body() dto: CreateAgencyDto,
   ): Promise<StaffNamesFull & { createdId: number }> {
     const made = await this.tax.createAgency(staff.scope, dto);
-    const full = await this.changed(staff, `made the split rule "${made.name}"`);
+    const full = await this.changed(
+      staff,
+      `made the split rule "${made.name}"`,
+    );
     return { ...full, createdId: made.id };
   }
 
@@ -582,7 +606,10 @@ export class StaffRulesController {
     @Body() dto: SplitGroupDto,
   ): Promise<StaffNamesFull & { createdId: number }> {
     const made = await this.tax.createGroup(staff.scope, dto);
-    const full = await this.changed(staff, `made the split group "${made.name}"`);
+    const full = await this.changed(
+      staff,
+      `made the split group "${made.name}"`,
+    );
     return { ...full, createdId: made.id };
   }
 

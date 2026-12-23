@@ -8,7 +8,7 @@ import { NameMemoryService } from './name-memory.service';
 import { ProductMemoryService } from './product-memory.service';
 import { type StaffNameView } from './merge-names';
 import { type StaffBook } from './staff-book.guard';
-import { NamesPageDto, PayeesPageDto } from './dto/names-page.dto';
+import { NamesPageDto, PayeesPageDto, SeparatePayeeDto } from './dto/names-page.dto';
 import { StaffRulesService, type StaffItemsPage, type StaffNamesPage, type StaffPayeesPage, type StaffRulesView } from './staff-rules.service';
 import { SubNamesService, type SubNameView } from './sub-names.service';
 import { TaxService, type NamesView, type TaxSettingsView } from './tax.service';
@@ -49,6 +49,11 @@ export declare class StaffRulesController {
     payeesPage(_companyId: number, staff: StaffBook, dto: PayeesPageDto): Promise<StaffPayeesPage>;
     adoptPayee(_companyId: number, qboId: string, staff: StaffBook): Promise<{
         name: string;
+    }>;
+    separatePayee(_companyId: number, qboId: string, staff: StaffBook, dto: SeparatePayeeDto): Promise<{
+        names: string[];
+        moved: number;
+        locked: number;
     }>;
     itemsPage(_companyId: number, staff: StaffBook, dto: NamesPageDto): Promise<StaffItemsPage>;
     namesList(_companyId: number, staff: StaffBook): Promise<StaffNameView[]>;

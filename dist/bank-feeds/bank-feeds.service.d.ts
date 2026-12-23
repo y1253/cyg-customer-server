@@ -44,6 +44,7 @@ export interface QboAccountsView {
             name: string;
         } | null;
     }>;
+    sent: Record<number, Record<string, number>>;
 }
 export declare class BankFeedsService {
     private readonly prisma;
@@ -71,6 +72,7 @@ export declare class BankFeedsService {
         startDate?: string | null;
     }>): Promise<BankConnectionView>;
     private qboUse;
+    private sentCounts;
     qboAccounts(scope: BookScope): Promise<QboAccountsView>;
     setupAccounts(scope: BookScope, id: number, accounts: ReadonlyArray<QboChoice & {
         startDate?: string | null;

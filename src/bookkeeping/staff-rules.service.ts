@@ -220,6 +220,50 @@ export class StaffRulesService {
     return { name };
   }
 
+  /**
+   * step12 (2026-12-23, request #49): one QuickBooks payee our category sub-names share becomes a
+   * payee per category ("BP Pharmacy - Office expenses", "… - Owners Loan Card").
+   * `QuickBooksSyncService.separatePayee` says what `history` does.
+   */
+  async separatePayee(
+    scope: BookScope,
+    qboId: string,
+    history: 'ALL' | 'NEW',
+  ): Promise<{ names: string[]; moved: number; locked: number }> {
+    const read = await this.readPayees(scope.companyId);
+    if (!read.payees) throw new BadRequestException(read.reason);
+    const payee = read.payees.find((p) => p.id === qboId);
+    if (!payee) throw new NotFoundException('QuickBooks has no such payee');
+    if (/-mix\s*$/i.test(payee.name))
+      throw new BadRequestException(
+        `${payee.name} is for transactions split into several categories — it cannot be separated.`,
+      );
+    const file = await this.prisma.quickBooksAccount.findUnique({
+      where: { companyId: scope.companyId! },
+      select: { updateQuickbooks: true },
+    });
+    if (!file?.updateQuickbooks)
+      throw new BadRequestException(
+        'Turn on sending to QuickBooks first — the new names are made there.',
+      );
+    const subs = await this.prisma.subName.findMany({
+      where: { bookId: scope.bookId, qboId, splitKey: '' },
+      select: { id: true, name: true },
+      orderBy: { id: 'asc' },
+    });
+    if (subs.length < 2)
+      throw new BadRequestException(
+        `${payee.name} has one category here — there is nothing to separate.`,
+      );
+    try {
+      return await this.qbo.separatePayee(scope, payee, subs, history);
+    } catch (err) {
+      throw new BadRequestException(
+        `QuickBooks did not make the new names: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   /** QuickBooks' live payees, or why they cannot be read. */
   private async readPayees(
     companyId: number | null,

@@ -15,18 +15,22 @@ const common_1 = require("@nestjs/common");
 const schedule_1 = require("@nestjs/schedule");
 const chart_of_accounts_1 = require("../bookkeeping/chart-of-accounts");
 const scope_1 = require("../bookkeeping/scope");
+const row_takeover_1 = require("../bookkeeping/row-takeover");
 const sub_name_parents_1 = require("../bookkeeping/sub-name-parents");
 const tax_service_1 = require("../bookkeeping/tax.service");
 const prisma_service_1 = require("../prisma/prisma.service");
 const qbo_group_lock_1 = require("../bookkeeping/qbo-group-lock");
 const qbo_mapping_util_1 = require("./qbo-mapping.util");
 const qbo_bank_match_util_1 = require("./qbo-bank-match.util");
+const qbo_deposit_util_1 = require("./qbo-deposit.util");
 const qbo_push_state_1 = require("./qbo-push-state");
 const qbo_relink_util_1 = require("./qbo-relink.util");
 const qbo_refs_util_1 = require("./qbo-refs.util");
 const qbo_system_client_1 = require("./qbo-system.client");
 const MAX_PER_RUN = 150;
 const DEBOUNCE_MS = 2_000;
+const REFUSED_RETRY_MS = 6 * 3_600_000;
+const EXISTING_DAYS = 3;
 const MATCH_DAYS = 90;
 const MATCH_PAGE = 1000;
 const PAYEE_CACHE_MS = 2 * 60_000;
@@ -50,9 +54,13 @@ const ROW_SELECT = {
     qboType: true,
     qboHash: true,
     qboRefs: true,
+    qboError: true,
+    statementId: true,
+    position: true,
     statement: {
         select: {
             source: true,
+            accountName: true,
             plaidAccount: {
                 select: { id: true, kind: true, accountName: true, qboAccountId: true },
             },
@@ -88,6 +96,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
     again = new Set();
     timers = new Map();
     sweeping = false;
+    refused = new Map();
     groupsSynced = new Set();
     payeeReads = new Map();
     payeeCache = new Map();
@@ -437,11 +446,9 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                     select: { id: true },
                 })).map((a) => a.id));
             }
+            const fresh = [];
+            const retries = [];
             for (const row of rows) {
-                if (writes >= MAX_PER_RUN) {
-                    this.again.add(bookId);
-                    break;
-                }
                 if ((0, qbo_refs_util_1.parseQboRefs)(row.qboRefs).locked)
                     continue;
                 const family = this.familyOf(row, subNames, linked, tax);
@@ -456,6 +463,21 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                         data: { qboHash: hash },
                     });
                     continue;
+                }
+                const before = this.refused.get(row.id);
+                if (before?.hash === hash) {
+                    if (Date.now() - before.at >= REFUSED_RETRY_MS)
+                        retries.push({ row, family, hash });
+                }
+                else if (row.qboError && !before)
+                    retries.push({ row, family, hash });
+                else
+                    fresh.push({ row, family, hash });
+            }
+            for (const { row, family, hash } of [...fresh, ...retries]) {
+                if (writes >= MAX_PER_RUN) {
+                    this.again.add(bookId);
+                    break;
                 }
                 cache ??= await newCache();
                 writes++;
@@ -980,6 +1002,8 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
     async push(companyId, scope, row, family, hash, cache) {
         const type = (0, qbo_mapping_util_1.qboTypeOf)(family);
         try {
+            if (await this.takeExisting(companyId, scope, row, cache))
+                return;
             const { refs, stored } = await this.refsFor(companyId, scope, row, family, cache);
             let id = row.qboId;
             if (id && row.qboType !== type) {
@@ -1054,11 +1078,55 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                     qboRefs: stored,
                 },
             });
+            this.refused.delete(row.id);
         }
         catch (err) {
             this.stopOn(err);
+            if (!(err instanceof qbo_system_client_1.QboCallError) ||
+                (err.status < 500 && err.status !== 429))
+                this.refused.set(row.id, { hash, at: Date.now() });
             await this.fail(row.id, err);
         }
+    }
+    async takeExisting(companyId, scope, row, cache) {
+        const account = row.statement.plaidAccount;
+        const date = row.postingDate ?? row.pendingDate;
+        if (row.qboId || !account || !row.externalId || !date)
+            return false;
+        const bankId = await this.bankAccountId(companyId, scope, row, cache);
+        const span = EXISTING_DAYS * 86_400_000;
+        const same = await this.prisma.bankTransaction.findMany({
+            where: {
+                bookId: scope.bookId,
+                splitOfId: null,
+                qboId: { not: null },
+                amount: row.amount,
+                postingDate: {
+                    gte: new Date(date.getTime() - span),
+                    lte: new Date(date.getTime() + span),
+                },
+                statement: { source: 'QUICKBOOKS', deletedAt: null },
+            },
+            select: { id: true, postingDate: true, qboId: true, qboRefs: true },
+            orderBy: { id: 'asc' },
+        });
+        const apart = (r) => Math.abs((r.postingDate?.getTime() ?? 0) - date.getTime());
+        const [found] = same
+            .filter((r) => (0, qbo_refs_util_1.parseQboRefs)(r.qboRefs).bank?.id === bankId)
+            .sort((a, b) => apart(a) - apart(b));
+        if (!found)
+            return false;
+        await this.prisma.$transaction((tx) => (0, row_takeover_1.takeOverRow)(tx, found.id, {
+            externalId: row.externalId,
+            statementId: row.statementId,
+            accountName: row.statement.accountName ?? account.accountName,
+            position: row.position,
+            postingDate: row.postingDate,
+            pendingDate: row.pendingDate,
+            description: row.description,
+        }, { dropId: row.id, data: { qboHash: exports.QBO_PULLED_HASH } }));
+        this.logger.log(`book #${scope.bookId}: bank row #${row.id} is already in QuickBooks (${found.qboId}) — linked, not added`);
+        return true;
     }
     async write(companyId, type, id, body) {
         const totalOf = (res) => {
@@ -1067,6 +1135,20 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         };
         if (id) {
             try {
+                if (type === 'Deposit') {
+                    const live = await this.liveDeposit(companyId, id);
+                    if (live) {
+                        if (!(0, qbo_deposit_util_1.depositUpdatesOn)())
+                            throw new Error(qbo_deposit_util_1.DEPOSIT_UPDATES_HELD);
+                        const problem = (0, qbo_deposit_util_1.depositProblem)(live);
+                        if (problem)
+                            throw new Error(problem);
+                        const next = (0, qbo_deposit_util_1.depositUpdate)(live, body);
+                        const res = await this.client.update(companyId, type, id, next.body, next.full);
+                        return { id, total: totalOf(res) };
+                    }
+                    throw new qbo_system_client_1.QboCallError(400, 'Object not found');
+                }
                 const res = await this.client.update(companyId, type, id, body);
                 return { id, total: totalOf(res) };
             }
@@ -1081,6 +1163,10 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         if (!made)
             throw new Error(`QuickBooks did not return the new ${type}'s id`);
         return { id: made, total: totalOf(res) };
+    }
+    async liveDeposit(companyId, id) {
+        const res = await this.client.query(companyId, `select * from Deposit where Id = ${(0, qbo_mapping_util_1.qboQuote)(id)}`);
+        return res.Deposit?.[0] ?? null;
     }
     async classId(companyId, name, cache) {
         if (cache.classes.has(name))
@@ -1366,20 +1452,44 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         this.logger.log(`company #${companyId}: created QuickBooks ${type} account ${id} "${name}" (picked by staff)`);
         return id;
     }
-    async setBankAccount(account, qboAccountId) {
+    async setBankAccount(account, qboAccountId, options = {}) {
+        const kind = account.kind === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'BANK';
+        const all = [account, ...(options.earlier ?? [])];
+        if (options.moveSent && qboAccountId) {
+            await this.prisma.$transaction(async (tx) => {
+                for (const a of all) {
+                    await tx.$executeRaw `
+            UPDATE BankTransaction t
+            JOIN BankStatement s ON s.id = t.statementId
+            SET t.qboRefs = JSON_REMOVE(t.qboRefs, '$.bank'), t.qboHash = NULL
+            WHERE s.plaidAccountId = ${a.id}
+              AND s.deletedAt IS NULL
+              AND t.qboId IS NOT NULL
+              AND COALESCE(
+                JSON_UNQUOTE(JSON_EXTRACT(t.qboRefs, '$.bank.id')),
+                ${a.qboAccountId ?? ''}) <> ${qboAccountId}`;
+                    await tx.plaidAccount.update({
+                        where: { id: a.id },
+                        data: { qboAccountId },
+                    });
+                }
+            });
+            return;
+        }
         if (account.qboAccountId === qboAccountId)
             return;
         await this.prisma.$transaction(async (tx) => {
-            if (account.qboAccountId) {
-                const kind = account.kind === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'BANK';
+            for (const a of all) {
+                if (!a.qboAccountId || a.qboAccountId === qboAccountId)
+                    continue;
                 await tx.$executeRaw `
           UPDATE BankTransaction t
           JOIN BankStatement s ON s.id = t.statementId
           SET t.qboRefs = JSON_SET(
             IF(JSON_TYPE(t.qboRefs) = 'OBJECT', t.qboRefs,
                JSON_OBJECT('payee', NULL, 'accounts', JSON_OBJECT())),
-            '$.bank', JSON_OBJECT('id', ${account.qboAccountId}, 'kind', ${kind}))
-          WHERE s.plaidAccountId = ${account.id}
+            '$.bank', JSON_OBJECT('id', ${a.qboAccountId}, 'kind', ${kind}))
+          WHERE s.plaidAccountId = ${a.id}
             AND t.qboId IS NOT NULL
             AND (t.qboRefs IS NULL OR JSON_EXTRACT(t.qboRefs, '$.bank') IS NULL)`;
             }
@@ -1388,6 +1498,98 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
                 data: { qboAccountId },
             });
         });
+    }
+    async sentByBankAccount(accountIds) {
+        const out = {};
+        for (const id of accountIds) {
+            const rows = await this.prisma.$queryRaw `SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(t.qboRefs, '$.bank.id')), a.qboAccountId) AS bank,
+          COUNT(*) AS n
+        FROM BankTransaction t
+        JOIN BankStatement s ON s.id = t.statementId
+        JOIN PlaidAccount a ON a.id = s.plaidAccountId
+        WHERE a.id = ${id} AND s.deletedAt IS NULL
+          AND t.splitOfId IS NULL AND t.qboId IS NOT NULL
+        GROUP BY bank`;
+            for (const r of rows)
+                if (r.bank)
+                    out[r.bank] = (out[r.bank] ?? 0) + Number(r.n);
+        }
+        return out;
+    }
+    async separatePayee(scope, payee, subs, history) {
+        const companyId = scope.companyId;
+        const made = [];
+        for (const sub of subs) {
+            const name = (0, qbo_mapping_util_1.qboText)(sub.name);
+            if (!name || (0, qbo_relink_util_1.relinkKey)(name) === (0, qbo_relink_util_1.relinkKey)(payee.name))
+                continue;
+            const entity = (await this.findEntity(companyId, name)) ?? {
+                id: await this.created(companyId, payee.type, { DisplayName: name }),
+                type: payee.type,
+            };
+            made.push({ sub, entity });
+        }
+        let moved = 0;
+        let locked = 0;
+        for (const { sub, entity } of made) {
+            const rows = await this.prisma.bankTransaction.findMany({
+                where: {
+                    bookId: scope.bookId,
+                    subNameId: sub.id,
+                    splitOfId: null,
+                    qboId: { not: null },
+                },
+                select: { id: true, name: true, subNameId: true, qboRefs: true },
+            });
+            for (const row of rows) {
+                const refs = (0, qbo_refs_util_1.parseQboRefs)(row.qboRefs);
+                if (refs.payee?.mix)
+                    continue;
+                if (refs.payee && refs.payee.id !== payee.id)
+                    continue;
+                if (history === 'NEW') {
+                    const next = refs.payee
+                        ? (0, qbo_refs_util_1.rekeyPayee)(refs, row)
+                        : {
+                            ...refs,
+                            payee: {
+                                name: row.name,
+                                subNameId: row.subNameId,
+                                mix: false,
+                                id: payee.id,
+                                type: payee.type,
+                            },
+                        };
+                    if (next)
+                        await this.prisma.bankTransaction.update({
+                            where: { id: row.id },
+                            data: { qboRefs: next },
+                        });
+                    continue;
+                }
+                if (refs.locked) {
+                    locked++;
+                    continue;
+                }
+                await this.prisma.bankTransaction.update({
+                    where: { id: row.id },
+                    data: {
+                        qboRefs: {
+                            ...refs,
+                            payee: null,
+                        },
+                        qboHash: null,
+                    },
+                });
+                this.refused.delete(row.id);
+                moved++;
+            }
+            await this.saveLink(scope, { subNameId: sub.id }, entity, sub.name);
+        }
+        this.forgetPayees(companyId);
+        this.logger.log(`book #${scope.bookId}: QuickBooks "${payee.name}" separated into ${made.map((m) => `"${m.sub.name}"`).join(', ')} (${history}: ${moved} to move, ${locked} locked)`);
+        this.syncSoon(scope.bookId);
+        return { names: made.map((m) => m.sub.name), moved, locked };
     }
     async qboBankAccounts(companyId) {
         const out = [];

@@ -37,8 +37,8 @@ let QboSystemClient = class QboSystemClient {
     create(companyId, entity, body) {
         return this.post(companyId, 'create', { entity, body });
     }
-    update(companyId, entity, id, body) {
-        return this.post(companyId, 'update', { entity, id, body });
+    update(companyId, entity, id, body, full = false) {
+        return this.post(companyId, 'update', { entity, id, body, ...(full ? { full } : {}) });
     }
     renamePayee(companyId, entity, id, displayName) {
         return this.post(companyId, 'rename-payee', { entity, id, displayName });

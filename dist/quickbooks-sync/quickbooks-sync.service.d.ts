@@ -22,6 +22,7 @@ export declare class QuickBooksSyncService {
     private readonly again;
     private readonly timers;
     private sweeping;
+    private readonly refused;
     private readonly groupsSynced;
     private readonly payeeReads;
     private readonly payeeCache;
@@ -61,7 +62,9 @@ export declare class QuickBooksSyncService {
     private linkedAnswers;
     private familyOf;
     private push;
+    private takeExisting;
     private write;
+    private liveDeposit;
     private classId;
     private listId;
     private refsFor;
@@ -75,7 +78,22 @@ export declare class QuickBooksSyncService {
         id: number;
         kind: string;
         qboAccountId: string | null;
-    }, qboAccountId: string | null): Promise<void>;
+    }, qboAccountId: string | null, options?: {
+        moveSent?: boolean;
+        earlier?: ReadonlyArray<{
+            id: number;
+            qboAccountId: string | null;
+        }>;
+    }): Promise<void>;
+    sentByBankAccount(accountIds: readonly number[]): Promise<Record<string, number>>;
+    separatePayee(scope: BookScope, payee: QboPayee, subs: ReadonlyArray<{
+        id: number;
+        name: string;
+    }>, history: 'ALL' | 'NEW'): Promise<{
+        names: string[];
+        moved: number;
+        locked: number;
+    }>;
     private qboBankAccounts;
     private recentQboTxns;
     private entityFor;

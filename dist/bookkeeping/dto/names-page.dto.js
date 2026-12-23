@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.NamesSearchDto = exports.PayeesPageDto = exports.NamesPageDto = void 0;
+exports.NamesSearchDto = exports.SeparatePayeeDto = exports.PayeesPageDto = exports.NamesPageDto = void 0;
 exports.namesPageOf = namesPageOf;
 const class_validator_1 = require("class-validator");
 const INT = /^\d+$/;
@@ -78,6 +78,14 @@ __decorate([
     (0, class_validator_1.MaxLength)(200),
     __metadata("design:type", String)
 ], PayeesPageDto.prototype, "q", void 0);
+class SeparatePayeeDto {
+    history;
+}
+exports.SeparatePayeeDto = SeparatePayeeDto;
+__decorate([
+    (0, class_validator_1.IsIn)(['ALL', 'NEW']),
+    __metadata("design:type", String)
+], SeparatePayeeDto.prototype, "history", void 0);
 class NamesSearchDto {
     q;
 }

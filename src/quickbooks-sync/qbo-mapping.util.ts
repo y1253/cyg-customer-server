@@ -509,10 +509,8 @@ export function qboBody(
   const taxed = lines.some((l) => taxOf(l));
   const amounts = (l: QboLine): Record<string, unknown> => {
     const tax = taxed ? taxOf(l) : undefined;
-    if (!tax) return { Amount: money(l.cents) };
     return {
-      Amount: money(inclusiveNetCents(l.cents, tax.rates)),
-      TaxInclusiveAmt: money(l.cents),
+      Amount: money(tax ? inclusiveNetCents(l.cents, tax.rates) : l.cents),
     };
   };
   const taxRef = (l: QboLine, deposit: boolean): Record<string, unknown> => {
@@ -520,7 +518,11 @@ export function qboBody(
     if (!tax) return {};
     return {
       TaxCodeRef: { value: tax.id },
-      ...(deposit ? { TaxApplicableOn: 'Sales' } : {}),
+      // step12 (2026-12-23): a field of the expense line's DETAIL — on the line itself QuickBooks
+      // refuses the whole write ("failed to parse json object"). A deposit line has none.
+      ...(deposit
+        ? { TaxApplicableOn: 'Sales' }
+        : { TaxInclusiveAmt: money(l.cents) }),
     };
   };
   const taxHeader = taxed ? { GlobalTaxCalculation: 'TaxInclusive' } : {};

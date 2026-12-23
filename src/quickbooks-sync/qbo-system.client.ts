@@ -54,15 +54,17 @@ export class QboSystemClient {
     >(companyId, 'create', { entity, body });
   }
 
+  /** Sparse (only the fields given change), or `full` = the whole object is replaced. */
   update(
     companyId: number,
     entity: Entity,
     id: string,
     body: Record<string, unknown>,
+    full = false,
   ) {
     return this.post<
       Record<string, { Id?: string; TotalAmt?: number } | undefined>
-    >(companyId, 'update', { entity, id, body });
+    >(companyId, 'update', { entity, id, body, ...(full ? { full } : {}) });
   }
 
   /**

@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import type { Prisma } from '@prisma/client';
 import { typeFor, type TypeContext } from '../bookkeeping/chart-of-accounts';
 import { scopeWhere, type BookScope } from '../bookkeeping/scope';
+import { takeOverRow } from '../bookkeeping/row-takeover';
 import { ledgerNameId } from '../bookkeeping/sub-name-parents';
 import { parseNameFields, TaxService } from '../bookkeeping/tax.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -40,6 +41,13 @@ import {
   type DatedCents,
   type QboBankAccount,
 } from './qbo-bank-match.util';
+import {
+  DEPOSIT_UPDATES_HELD,
+  depositProblem,
+  depositUpdate,
+  depositUpdatesOn,
+  type LiveDeposit,
+} from './qbo-deposit.util';
 import { qboPushState } from './qbo-push-state';
 import {
   refLinkPlan,
@@ -51,6 +59,7 @@ import {
 } from './qbo-relink.util';
 import {
   parseQboRefs,
+  rekeyPayee,
   reusableAccount,
   reusablePayee,
   type QboRowRefs,
@@ -60,6 +69,10 @@ import { QboCallError, QboSystemClient } from './qbo-system.client';
 /** At most this many QuickBooks writes per book per run — the next run takes the rest. */
 const MAX_PER_RUN = 150;
 const DEBOUNCE_MS = 2_000;
+/** step12 (2026-12-23): a row QuickBooks refused is sent again, unchanged, only this often. */
+const REFUSED_RETRY_MS = 6 * 3_600_000;
+/** How far apart a bank row and the QuickBooks transaction it already is may be dated. */
+const EXISTING_DAYS = 3;
 /** step11 part 3: how far back a bank account's transactions are compared (days). */
 const MATCH_DAYS = 90;
 /** QuickBooks transactions read per query for that comparison (its maximum). */
@@ -128,9 +141,13 @@ const ROW_SELECT = {
   qboType: true,
   qboHash: true,
   qboRefs: true,
+  qboError: true,
+  statementId: true,
+  position: true,
   statement: {
     select: {
       source: true,
+      accountName: true,
       plaidAccount: {
         select: { id: true, kind: true, accountName: true, qboAccountId: true },
       },
@@ -226,6 +243,8 @@ export class QuickBooksSyncService {
   private readonly again = new Set<number>();
   private readonly timers = new Map<number, NodeJS.Timeout>();
   private sweeping = false;
+  /** Rows QuickBooks refused, with the version refused (in memory: a restart tries once more). */
+  private readonly refused = new Map<number, { hash: string; at: number }>();
   /** step11 part 6: books whose linked names took QuickBooks' group since this process started. */
   private readonly groupsSynced = new Set<number>();
   /** Payee reads under way, by company. */
@@ -686,11 +705,11 @@ export class QuickBooksSyncService {
           ).map((a) => a.id),
         );
       }
+      // step12 (2026-12-23): new and changed rows first, then those QuickBooks refused before —
+      // 330 refused rows, tried again every run, kept company 93's new ones from ever being sent.
+      const fresh: Array<{ row: Row; family: QboFamily; hash: string }> = [];
+      const retries: typeof fresh = [];
       for (const row of rows) {
-        if (writes >= MAX_PER_RUN) {
-          this.again.add(bookId);
-          break;
-        }
         if (parseQboRefs(row.qboRefs).locked) continue;
         const family = this.familyOf(row, subNames, linked, tax);
         if (!family) continue;
@@ -703,6 +722,18 @@ export class QuickBooksSyncService {
             data: { qboHash: hash },
           });
           continue;
+        }
+        const before = this.refused.get(row.id);
+        if (before?.hash === hash) {
+          if (Date.now() - before.at >= REFUSED_RETRY_MS)
+            retries.push({ row, family, hash });
+        } else if (row.qboError && !before) retries.push({ row, family, hash });
+        else fresh.push({ row, family, hash });
+      }
+      for (const { row, family, hash } of [...fresh, ...retries]) {
+        if (writes >= MAX_PER_RUN) {
+          this.again.add(bookId);
+          break;
         }
         cache ??= await newCache();
         writes++;
@@ -1348,6 +1379,7 @@ export class QuickBooksSyncService {
   ): Promise<void> {
     const type = qboTypeOf(family);
     try {
+      if (await this.takeExisting(companyId, scope, row, cache)) return;
       const { refs, stored } = await this.refsFor(
         companyId,
         scope,
@@ -1440,10 +1472,78 @@ export class QuickBooksSyncService {
           qboRefs: stored as unknown as Prisma.InputJsonValue,
         },
       });
+      this.refused.delete(row.id);
     } catch (err) {
       this.stopOn(err);
+      // Busy (429) or down (5xx) is not a refusal — the next run tries it again.
+      if (
+        !(err instanceof QboCallError) ||
+        (err.status < 500 && err.status !== 429)
+      )
+        this.refused.set(row.id, { hash, at: Date.now() });
       await this.fail(row.id, err);
     }
+  }
+
+  /**
+   * step12 (2026-12-23, request #48): a bank row not sent yet that QuickBooks already HAS in the
+   * same account (typed there by hand; the book holds it as a row brought in from QuickBooks) is
+   * never added a second time: that row takes the bank row's place, with QuickBooks' name and
+   * category, and stays linked. Same amount, at most EXISTING_DAYS apart, each used once.
+   */
+  private async takeExisting(
+    companyId: number,
+    scope: BookScope,
+    row: Row,
+    cache: RunCache,
+  ): Promise<boolean> {
+    const account = row.statement.plaidAccount;
+    const date = row.postingDate ?? row.pendingDate;
+    if (row.qboId || !account || !row.externalId || !date) return false;
+    const bankId = await this.bankAccountId(companyId, scope, row, cache);
+    const span = EXISTING_DAYS * 86_400_000;
+    const same = await this.prisma.bankTransaction.findMany({
+      where: {
+        bookId: scope.bookId,
+        splitOfId: null,
+        qboId: { not: null },
+        amount: row.amount,
+        postingDate: {
+          gte: new Date(date.getTime() - span),
+          lte: new Date(date.getTime() + span),
+        },
+        statement: { source: 'QUICKBOOKS', deletedAt: null },
+      },
+      select: { id: true, postingDate: true, qboId: true, qboRefs: true },
+      orderBy: { id: 'asc' },
+    });
+    const apart = (r: { postingDate: Date | null }) =>
+      Math.abs((r.postingDate?.getTime() ?? 0) - date.getTime());
+    const [found] = same
+      .filter((r) => parseQboRefs(r.qboRefs).bank?.id === bankId)
+      .sort((a, b) => apart(a) - apart(b));
+    if (!found) return false;
+    await this.prisma.$transaction((tx) =>
+      takeOverRow(
+        tx,
+        found.id,
+        {
+          externalId: row.externalId!,
+          statementId: row.statementId,
+          accountName: row.statement.accountName ?? account.accountName,
+          position: row.position,
+          postingDate: row.postingDate,
+          pendingDate: row.pendingDate,
+          description: row.description,
+        },
+        // Just as QuickBooks has it: the next run adopts it, nothing is written there.
+        { dropId: row.id, data: { qboHash: QBO_PULLED_HASH } },
+      ),
+    );
+    this.logger.log(
+      `book #${scope.bookId}: bank row #${row.id} is already in QuickBooks (${found.qboId}) — linked, not added`,
+    );
+    return true;
   }
 
   /** Updates the QuickBooks transaction, or creates it (again); answers its id and total. */
@@ -1461,6 +1561,24 @@ export class QuickBooksSyncService {
     };
     if (id) {
       try {
+        if (type === 'Deposit') {
+          const live = await this.liveDeposit(companyId, id);
+          if (live) {
+            if (!depositUpdatesOn()) throw new Error(DEPOSIT_UPDATES_HELD);
+            const problem = depositProblem(live);
+            if (problem) throw new Error(problem);
+            const next = depositUpdate(live, body);
+            const res = await this.client.update(
+              companyId,
+              type,
+              id,
+              next.body,
+              next.full,
+            );
+            return { id, total: totalOf(res) };
+          }
+          throw new QboCallError(400, 'Object not found');
+        }
         const res = await this.client.update(companyId, type, id, body);
         return { id, total: totalOf(res) };
       } catch (err) {
@@ -1474,6 +1592,17 @@ export class QuickBooksSyncService {
     if (!made)
       throw new Error(`QuickBooks did not return the new ${type}'s id`);
     return { id: made, total: totalOf(res) };
+  }
+
+  private async liveDeposit(
+    companyId: number,
+    id: string,
+  ): Promise<LiveDeposit | null> {
+    const res = await this.client.query<{ Deposit?: LiveDeposit[] }>(
+      companyId,
+      `select * from Deposit where Id = ${qboQuote(id)}`,
+    );
+    return res.Deposit?.[0] ?? null;
   }
 
   /**
@@ -1902,23 +2031,53 @@ export class QuickBooksSyncService {
    * Request #46: the QuickBooks account a connected bank account posts to from now on (null =
    * found or made at the next send). User's decision: what was already sent stays where it is —
    * those rows are marked with the old account, so a later edit does not move them either.
+   * step12 (2026-12-23, request #48): unless staff ask to MOVE them (`moveSent`): then every sent
+   * row that is in another account is sent again, and QuickBooks moves the same transaction.
+   * `earlier` = the disconnected connections of the same card, whose rows it takes over.
    */
   async setBankAccount(
     account: { id: number; kind: string; qboAccountId: string | null },
     qboAccountId: string | null,
+    options: {
+      moveSent?: boolean;
+      earlier?: ReadonlyArray<{ id: number; qboAccountId: string | null }>;
+    } = {},
   ): Promise<void> {
+    const kind = account.kind === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'BANK';
+    const all = [account, ...(options.earlier ?? [])];
+    if (options.moveSent && qboAccountId) {
+      await this.prisma.$transaction(async (tx) => {
+        for (const a of all) {
+          await tx.$executeRaw`
+            UPDATE BankTransaction t
+            JOIN BankStatement s ON s.id = t.statementId
+            SET t.qboRefs = JSON_REMOVE(t.qboRefs, '$.bank'), t.qboHash = NULL
+            WHERE s.plaidAccountId = ${a.id}
+              AND s.deletedAt IS NULL
+              AND t.qboId IS NOT NULL
+              AND COALESCE(
+                JSON_UNQUOTE(JSON_EXTRACT(t.qboRefs, '$.bank.id')),
+                ${a.qboAccountId ?? ''}) <> ${qboAccountId}`;
+          await tx.plaidAccount.update({
+            where: { id: a.id },
+            data: { qboAccountId },
+          });
+        }
+      });
+      return;
+    }
     if (account.qboAccountId === qboAccountId) return;
     await this.prisma.$transaction(async (tx) => {
-      if (account.qboAccountId) {
-        const kind = account.kind === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'BANK';
+      for (const a of all) {
+        if (!a.qboAccountId || a.qboAccountId === qboAccountId) continue;
         await tx.$executeRaw`
           UPDATE BankTransaction t
           JOIN BankStatement s ON s.id = t.statementId
           SET t.qboRefs = JSON_SET(
             IF(JSON_TYPE(t.qboRefs) = 'OBJECT', t.qboRefs,
                JSON_OBJECT('payee', NULL, 'accounts', JSON_OBJECT())),
-            '$.bank', JSON_OBJECT('id', ${account.qboAccountId}, 'kind', ${kind}))
-          WHERE s.plaidAccountId = ${account.id}
+            '$.bank', JSON_OBJECT('id', ${a.qboAccountId}, 'kind', ${kind}))
+          WHERE s.plaidAccountId = ${a.id}
             AND t.qboId IS NOT NULL
             AND (t.qboRefs IS NULL OR JSON_EXTRACT(t.qboRefs, '$.bank') IS NULL)`;
       }
@@ -1927,6 +2086,124 @@ export class QuickBooksSyncService {
         data: { qboAccountId },
       });
     });
+  }
+
+  /**
+   * step12 (request #48): how many rows of these connections are in which QuickBooks account
+   * (its id → how many) — what "move the ones already sent" would move.
+   */
+  async sentByBankAccount(
+    accountIds: readonly number[],
+  ): Promise<Record<string, number>> {
+    const out: Record<string, number> = {};
+    for (const id of accountIds) {
+      const rows = await this.prisma.$queryRaw<
+        Array<{ bank: string | null; n: bigint }>
+      >`SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(t.qboRefs, '$.bank.id')), a.qboAccountId) AS bank,
+          COUNT(*) AS n
+        FROM BankTransaction t
+        JOIN BankStatement s ON s.id = t.statementId
+        JOIN PlaidAccount a ON a.id = s.plaidAccountId
+        WHERE a.id = ${id} AND s.deletedAt IS NULL
+          AND t.splitOfId IS NULL AND t.qboId IS NOT NULL
+        GROUP BY bank`;
+      for (const r of rows)
+        if (r.bank) out[r.bank] = (out[r.bank] ?? 0) + Number(r.n);
+    }
+    return out;
+  }
+
+  /**
+   * step12 (2026-12-23, request #49): a QuickBooks payee that several of our category sub-names
+   * share ("BP Pharmacy" for Office expenses AND Owners Loan Card) is separated: each sub-name
+   * gets a payee of its own there, by its own name (found, else made, of the same type).
+   * `history` — staff choose each time: ALL = the transactions already there move to them (the
+   * name only); NEW = they keep the old payee, only later ones go to the new. A "-mix"
+   * transaction is left as it is.
+   */
+  async separatePayee(
+    scope: BookScope,
+    payee: QboPayee,
+    subs: ReadonlyArray<{ id: number; name: string }>,
+    history: 'ALL' | 'NEW',
+  ): Promise<{ names: string[]; moved: number; locked: number }> {
+    const companyId = scope.companyId!;
+    // Every payee first: one QuickBooks refuses = nothing of ours has changed.
+    const made: Array<{
+      sub: { id: number; name: string };
+      entity: { id: string; type: EntityType };
+    }> = [];
+    for (const sub of subs) {
+      const name = qboText(sub.name);
+      if (!name || relinkKey(name) === relinkKey(payee.name)) continue;
+      const entity = (await this.findEntity(companyId, name)) ?? {
+        id: await this.created(companyId, payee.type, { DisplayName: name }),
+        type: payee.type,
+      };
+      made.push({ sub, entity });
+    }
+    let moved = 0;
+    let locked = 0;
+    for (const { sub, entity } of made) {
+      const rows = await this.prisma.bankTransaction.findMany({
+        where: {
+          bookId: scope.bookId,
+          subNameId: sub.id,
+          splitOfId: null,
+          qboId: { not: null },
+        },
+        select: { id: true, name: true, subNameId: true, qboRefs: true },
+      });
+      for (const row of rows) {
+        const refs = parseQboRefs(row.qboRefs);
+        if (refs.payee?.mix) continue;
+        if (refs.payee && refs.payee.id !== payee.id) continue;
+        if (history === 'NEW') {
+          // It stays: the payee is kept under the name / sub-name the row has now.
+          const next = refs.payee
+            ? rekeyPayee(refs, row)
+            : {
+                ...refs,
+                payee: {
+                  name: row.name,
+                  subNameId: row.subNameId,
+                  mix: false,
+                  id: payee.id,
+                  type: payee.type,
+                },
+              };
+          if (next)
+            await this.prisma.bankTransaction.update({
+              where: { id: row.id },
+              data: { qboRefs: next as unknown as Prisma.InputJsonValue },
+            });
+          continue;
+        }
+        if (refs.locked) {
+          locked++;
+          continue;
+        }
+        await this.prisma.bankTransaction.update({
+          where: { id: row.id },
+          data: {
+            qboRefs: {
+              ...refs,
+              payee: null,
+            } as unknown as Prisma.InputJsonValue,
+            qboHash: null,
+          },
+        });
+        this.refused.delete(row.id);
+        moved++;
+      }
+      await this.saveLink(scope, { subNameId: sub.id }, entity, sub.name);
+    }
+    this.forgetPayees(companyId);
+    this.logger.log(
+      `book #${scope.bookId}: QuickBooks "${payee.name}" separated into ${made.map((m) => `"${m.sub.name}"`).join(', ')} (${history}: ${moved} to move, ${locked} locked)`,
+    );
+    this.syncSoon(scope.bookId);
+    return { names: made.map((m) => m.sub.name), moved, locked };
   }
 
   /** QuickBooks' live Bank and Credit Card accounts. */

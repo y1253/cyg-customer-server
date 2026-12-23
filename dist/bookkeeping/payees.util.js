@@ -12,6 +12,7 @@ const isMix = (name) => /-mix\s*$/i.test(name);
 function buildPayeeRows(input) {
     const live = new Set(input.payees.map((p) => p.id));
     const linked = new Map();
+    const parents = new Map();
     const add = (qboId, entry) => {
         if (qboId && live.has(qboId))
             linked.set(qboId, [...(linked.get(qboId) ?? []), entry]);
@@ -23,20 +24,34 @@ function buildPayeeRows(input) {
         const link = input.subLinks.get(sub.id);
         if (link?.splitKey)
             continue;
-        const { parent: _parent, ...flat } = sub;
-        void _parent;
+        const { parent, ...flat } = sub;
         add(link?.qboId, { kind: 'sub', sub: flat });
+        if (link?.qboId)
+            parents.set(link.qboId, (parents.get(link.qboId) ?? new Set()).add(parent));
     }
     for (const name of input.names) {
-        if (name.unclarified || wrappers.has(lower(name.name)))
+        if (name.unclarified)
             continue;
+        if (wrappers.has(lower(name.name))) {
+            const id = input.nameLinks.get(name.name.trim().toLowerCase())?.qboId;
+            if (id && !linked.has(id))
+                parents.set(id, new Set([name.name]));
+            continue;
+        }
         add(input.nameLinks.get(name.name.trim().toLowerCase())?.qboId, {
             kind: 'name',
             name,
         });
     }
     return input.payees
-        .map((p) => rowOf(p, linked.get(p.id) ?? []))
+        .map((p) => {
+        const row = rowOf(p, linked.get(p.id) ?? []);
+        const names = parents.get(p.id);
+        const whole = names?.size === 1 &&
+            row.entries.length !== 1 &&
+            row.entries.every((e) => e.kind === 'sub');
+        return whole ? { ...row, wrapper: [...names][0] } : row;
+    })
         .sort((a, b) => a.displayName.localeCompare(b.displayName, undefined, {
         sensitivity: 'base',
         numeric: true,

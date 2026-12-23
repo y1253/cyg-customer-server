@@ -167,6 +167,252 @@ describe('QuickBooksSyncService — step11 part 3', () => {
   });
 });
 
+/** step12 (2026-12-23): requests #48 / #49 and the stuck push of company 93. */
+describe('QuickBooksSyncService — step12', () => {
+  const scope = { customerId: 1, bookId: 2, companyId: 3 };
+  const date = new Date('2026-11-13T00:00:00Z');
+  type Any = (...a: unknown[]) => Promise<unknown>;
+  const call = (s: QuickBooksSyncService, m: string) =>
+    (s as never as Record<string, Any>)[m].bind(s);
+
+  it('sends new rows before refused ones, and a refused one not again at once', async () => {
+    const prisma = {
+      book: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ customerId: 1, companyId: 3, deletedAt: null }),
+      },
+      quickBooksAccount: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ updateQuickbooks: date, lastError: null }),
+      },
+      bankTransaction: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue(
+            [1, 2, 3].map((id) => ({ id, qboError: id < 3 ? 'x' : null })),
+          ),
+      },
+    };
+    const service = new QuickBooksSyncService(
+      prisma as never,
+      {} as never,
+      { typeContext: jest.fn().mockResolvedValue({}) } as never,
+    );
+    const sent: number[] = [];
+    Object.assign(service, {
+      removeOrphans: () => Promise.resolve(0),
+      syncLinkedGroups: () => Promise.resolve(),
+      subNamesOf: () => Promise.resolve({ names: new Map(), own: new Set() }),
+      linkedAnswers: () => Promise.resolve({ taxCodeOf: new Map() }),
+      familyOf: (r: { id: number }) => ({
+        rowId: r.id,
+        date: '2026-11-13',
+        cents: -100,
+        kind: 'BANK',
+        lines: [],
+      }),
+      push: (
+        _c: unknown,
+        _s: unknown,
+        r: { id: number },
+        _f: unknown,
+        hash: string,
+      ) => {
+        sent.push(r.id);
+        if (r.id < 3)
+          (
+            service as never as {
+              refused: Map<number, { hash: string; at: number }>;
+            }
+          ).refused.set(r.id, { hash, at: Date.now() });
+        return Promise.resolve();
+      },
+    });
+    await call(service, 'runBook')(2);
+    expect(sent).toEqual([3, 1, 2]);
+    await call(service, 'runBook')(2);
+    expect(sent).toEqual([3, 1, 2, 3]);
+  });
+
+  it('updates a deposit by its own line ids, never adding lines', async () => {
+    const before = process.env.QBO_DEPOSIT_UPDATES;
+    delete process.env.QBO_DEPOSIT_UPDATES;
+    const update = jest
+      .fn()
+      .mockResolvedValue({ Deposit: { TotalAmt: 41.39 } });
+    const query = jest.fn().mockResolvedValue({
+      Deposit: [{ Id: '129', Line: [{ Id: '1', Amount: 41.39 }] }],
+    });
+    const service = new QuickBooksSyncService(
+      {} as never,
+      { query, update } as never,
+      {} as never,
+    );
+    await expect(
+      call(service, 'write')(3, 'Deposit', '129', {
+        Line: [{ Amount: 41.39 }],
+      }),
+    ).rejects.toThrow('on hold');
+    expect(update).not.toHaveBeenCalled();
+    process.env.QBO_DEPOSIT_UPDATES = 'on';
+    await call(service, 'write')(3, 'Deposit', '129', {
+      Line: [{ Amount: 41.39 }],
+    });
+    expect(update).toHaveBeenCalledWith(
+      3,
+      'Deposit',
+      '129',
+      { Line: [{ Amount: 41.39, Id: '1' }] },
+      false,
+    );
+    if (before === undefined) delete process.env.QBO_DEPOSIT_UPDATES;
+    else process.env.QBO_DEPOSIT_UPDATES = before;
+  });
+
+  it('links a bank row QuickBooks already has in that account instead of adding it', async () => {
+    const mirror = (id: number, bank: string) => ({
+      id,
+      postingDate: date,
+      qboId: `9${id}`,
+      qboRefs: { bank: { id: bank, kind: 'CREDIT_CARD' } },
+    });
+    const tx = {
+      transactionAttachment: { updateMany: jest.fn() },
+      bankTransaction: {
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          amount: -5,
+          offsetAccount: 'Meals',
+          splits: [],
+        }),
+        delete: jest.fn(),
+        update: jest.fn(),
+      },
+    };
+    const findMany = jest
+      .fn()
+      .mockResolvedValue([mirror(7, '66'), mirror(8, '33')]);
+    const service = new QuickBooksSyncService(
+      {
+        bankTransaction: { findMany },
+        $transaction: (f: (t: unknown) => unknown) => f(tx),
+      } as never,
+      {} as never,
+      {} as never,
+    );
+    const row = {
+      id: 50,
+      qboId: null,
+      externalId: 'plaid-1',
+      amount: -5,
+      postingDate: date,
+      pendingDate: null,
+      description: 'LIPAS',
+      statementId: 4,
+      position: 1,
+      statement: {
+        accountName: 'TD 5943',
+        plaidAccount: { id: 23, qboAccountId: '33', accountName: 'TD 5943' },
+      },
+    };
+    await expect(
+      call(service, 'takeExisting')(3, scope, row, {}),
+    ).resolves.toBe(true);
+    expect(tx.bankTransaction.delete).toHaveBeenCalledWith({
+      where: { id: 50 },
+    });
+    const [arg] = tx.bankTransaction.update.mock.calls[0] as [
+      { where: unknown; data: unknown },
+    ];
+    expect(arg.where).toEqual({ id: 8 });
+    expect(arg.data).toMatchObject({
+      externalId: 'plaid-1',
+      statementId: 4,
+      debitAccount: 'Meals',
+      creditAccount: 'TD 5943',
+      qboHash: 'pulled',
+    });
+  });
+
+  describe('separatePayee', () => {
+    const refs = (mix = false) => ({
+      payee: { name: 'BP', subNameId: 9, mix, id: '64', type: 'Vendor' },
+      accounts: { Office: '67' },
+    });
+    const run = async (history: 'ALL' | 'NEW') => {
+      const rowUpdate = jest.fn();
+      const subUpdate = jest.fn();
+      const create = jest.fn().mockResolvedValue({ Vendor: { Id: '700' } });
+      const service = new QuickBooksSyncService(
+        {
+          bankTransaction: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 1, name: 'BP', subNameId: 5, qboRefs: refs() },
+              { id: 2, name: 'BP', subNameId: 5, qboRefs: refs(true) },
+              {
+                id: 3,
+                name: 'BP',
+                subNameId: 5,
+                qboRefs: { ...refs(), locked: true },
+              },
+            ]),
+            update: rowUpdate,
+          },
+          subName: { updateMany: subUpdate },
+          ledgerName: { findFirst: jest.fn().mockResolvedValue(null) },
+        } as never,
+        { query: jest.fn().mockResolvedValue({}), create } as never,
+        {} as never,
+      );
+      jest.spyOn(service, 'syncSoon').mockImplementation(() => undefined);
+      const result = await service.separatePayee(
+        scope,
+        { id: '64', type: 'Vendor', name: 'BP' },
+        [{ id: 5, name: 'BP - Office' }],
+        history,
+      );
+      return { result, rowUpdate, subUpdate, create };
+    };
+
+    it('ALL: the rows are sent again under a payee of their own', async () => {
+      const { result, rowUpdate, subUpdate, create } = await run('ALL');
+      expect(create).toHaveBeenCalledWith(3, 'Vendor', {
+        DisplayName: 'BP - Office',
+      });
+      expect(result).toEqual({ names: ['BP - Office'], moved: 1, locked: 1 });
+      expect(rowUpdate).toHaveBeenCalledTimes(1);
+      expect(rowUpdate).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: {
+          qboRefs: { payee: null, accounts: { Office: '67' } },
+          qboHash: null,
+        },
+      });
+      expect(subUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            qboId: '700',
+            qboType: 'Vendor',
+          }) as unknown,
+        }),
+      );
+    });
+
+    it('NEW: the rows keep the old payee under the sub-name they have now', async () => {
+      const { result, rowUpdate } = await run('NEW');
+      expect(result).toEqual({ names: ['BP - Office'], moved: 0, locked: 0 });
+      const [first] = rowUpdate.mock.calls[0] as [
+        { data: { qboRefs: unknown } },
+      ];
+      expect(first.data.qboRefs).toMatchObject({
+        payee: { id: '64', subNameId: 5 },
+      });
+      expect(first.data).not.toHaveProperty('qboHash');
+    });
+  });
+});
+
 /** step11 part 5 (2026-11-29): a name / sub-name is linked to its QuickBooks payee. */
 describe('QuickBooksSyncService — the payee link', () => {
   const scope = { customerId: 1, bookId: 2, companyId: 3 };

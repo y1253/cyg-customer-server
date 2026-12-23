@@ -1,4 +1,10 @@
-import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import {
+  IsIn,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
 
 const INT = /^\d+$/;
 
@@ -43,6 +49,15 @@ export class PayeesPageDto {
   @Matches(/^(ALL|Customer|Vendor|Employee|NONE)$/)
   type?: string;
   @IsOptional() @IsString() @MaxLength(200) q?: string;
+}
+
+/**
+ * step12 (request #49): `POST …/rules/payees/:qboId/separate` — ALL = the transactions already in
+ * QuickBooks move to the new payees too, NEW = only later ones.
+ */
+export class SeparatePayeeDto {
+  @IsIn(['ALL', 'NEW'])
+  history!: 'ALL' | 'NEW';
 }
 
 /** `GET bookkeeping/names/unrecognized` — the nameless descriptions the search keeps. */

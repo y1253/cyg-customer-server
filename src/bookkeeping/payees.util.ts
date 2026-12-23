@@ -35,6 +35,12 @@ export interface PayeeRow {
   /** A "<name>-mix" payee — one transaction in several categories. */
   mix: boolean;
   entries: PayeeEntry[];
+  /**
+   * step12 (requests #49 / #50): the book's name behind it when it stands for a whole name with
+   * sub-names — two or more entries, all sub-names of it (it is merged as that name, and can be
+   * separated), or none left (its sub-names have payees of their own now).
+   */
+  wrapper?: string;
   /** The categories of its entries (one, usually). */
   categories: string[];
   rows: number;
@@ -64,6 +70,7 @@ export function buildPayeeRows(input: {
 }): PayeeRow[] {
   const live = new Set(input.payees.map((p) => p.id));
   const linked = new Map<string, PayeeEntry[]>();
+  const parents = new Map<string, Set<string>>();
   const add = (qboId: string | null | undefined, entry: PayeeEntry) => {
     if (qboId && live.has(qboId))
       linked.set(qboId, [...(linked.get(qboId) ?? []), entry]);
@@ -77,19 +84,36 @@ export function buildPayeeRows(input: {
   for (const sub of input.subs) {
     const link = input.subLinks.get(sub.id);
     if (link?.splitKey) continue;
-    const { parent: _parent, ...flat } = sub;
-    void _parent;
+    const { parent, ...flat } = sub;
     add(link?.qboId, { kind: 'sub', sub: flat });
+    if (link?.qboId)
+      parents.set(
+        link.qboId,
+        (parents.get(link.qboId) ?? new Set()).add(parent),
+      );
   }
   for (const name of input.names) {
-    if (name.unclarified || wrappers.has(lower(name.name))) continue;
+    if (name.unclarified) continue;
+    if (wrappers.has(lower(name.name))) {
+      const id = input.nameLinks.get(name.name.trim().toLowerCase())?.qboId;
+      if (id && !linked.has(id)) parents.set(id, new Set([name.name]));
+      continue;
+    }
     add(input.nameLinks.get(name.name.trim().toLowerCase())?.qboId, {
       kind: 'name',
       name,
     });
   }
   return input.payees
-    .map((p) => rowOf(p, linked.get(p.id) ?? []))
+    .map((p) => {
+      const row = rowOf(p, linked.get(p.id) ?? []);
+      const names = parents.get(p.id);
+      const whole =
+        names?.size === 1 &&
+        row.entries.length !== 1 &&
+        row.entries.every((e) => e.kind === 'sub');
+      return whole ? { ...row, wrapper: [...names][0] } : row;
+    })
     .sort((a, b) =>
       a.displayName.localeCompare(b.displayName, undefined, {
         sensitivity: 'base',

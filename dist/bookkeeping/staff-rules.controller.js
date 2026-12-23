@@ -146,6 +146,11 @@ let StaffRulesController = StaffRulesController_1 = class StaffRulesController {
             throw new common_1.BadRequestException('Not a QuickBooks id');
         return this.rules.adoptPayee(staff.scope, qboId);
     }
+    separatePayee(_companyId, qboId, staff, dto) {
+        if (!/^\d{1,20}$/.test(qboId))
+            throw new common_1.BadRequestException('Not a QuickBooks id');
+        return this.rules.separatePayee(staff.scope, qboId, dto.history);
+    }
     itemsPage(_companyId, staff, dto) {
         const { q, offset } = (0, names_page_dto_1.namesPageOf)(dto);
         const limit = Math.min(Math.max(Number(dto.limit ?? 100), 1), 200);
@@ -380,6 +385,16 @@ __decorate([
     __metadata("design:paramtypes", [Number, String, Object]),
     __metadata("design:returntype", Promise)
 ], StaffRulesController.prototype, "adoptPayee", null);
+__decorate([
+    (0, common_1.Post)('payees/:qboId/separate'),
+    __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Param)('qboId')),
+    __param(2, (0, staff_book_guard_1.Staff)()),
+    __param(3, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, String, Object, names_page_dto_1.SeparatePayeeDto]),
+    __metadata("design:returntype", Promise)
+], StaffRulesController.prototype, "separatePayee", null);
 __decorate([
     (0, common_1.Get)('items-page'),
     __param(0, (0, common_1.Param)('companyId', common_1.ParseIntPipe)),

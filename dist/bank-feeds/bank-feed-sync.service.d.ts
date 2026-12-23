@@ -54,6 +54,8 @@ export declare class BankFeedSyncService {
     rebuildItem(itemId: number): Promise<void>;
     private dropAccount;
     private rebuildAccount;
+    private adoptEarlier;
+    private tidyMonths;
     private syncRows;
     private insertRows;
     private guess;

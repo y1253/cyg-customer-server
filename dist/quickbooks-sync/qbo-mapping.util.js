@@ -256,11 +256,8 @@ function qboBody(family, refs, omit = {}) {
     const taxed = lines.some((l) => taxOf(l));
     const amounts = (l) => {
         const tax = taxed ? taxOf(l) : undefined;
-        if (!tax)
-            return { Amount: money(l.cents) };
         return {
-            Amount: money(inclusiveNetCents(l.cents, tax.rates)),
-            TaxInclusiveAmt: money(l.cents),
+            Amount: money(tax ? inclusiveNetCents(l.cents, tax.rates) : l.cents),
         };
     };
     const taxRef = (l, deposit) => {
@@ -269,7 +266,9 @@ function qboBody(family, refs, omit = {}) {
             return {};
         return {
             TaxCodeRef: { value: tax.id },
-            ...(deposit ? { TaxApplicableOn: 'Sales' } : {}),
+            ...(deposit
+                ? { TaxApplicableOn: 'Sales' }
+                : { TaxInclusiveAmt: money(l.cents) }),
         };
     };
     const taxHeader = taxed ? { GlobalTaxCalculation: 'TaxInclusive' } : {};

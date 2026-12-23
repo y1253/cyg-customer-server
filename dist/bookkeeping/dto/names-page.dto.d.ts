@@ -16,6 +16,9 @@ export declare class PayeesPageDto {
     type?: string;
     q?: string;
 }
+export declare class SeparatePayeeDto {
+    history: 'ALL' | 'NEW';
+}
 export declare class NamesSearchDto {
     q?: string;
 }

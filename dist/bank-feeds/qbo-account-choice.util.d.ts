@@ -12,6 +12,7 @@ export interface QboChoice {
         name: string;
         type: 'Bank' | 'Credit Card';
     };
+    moveSent?: boolean;
 }
 export declare const qboTypeForKind: (kind: string) => "Bank" | "Credit Card";
 export declare function changedChoices(own: readonly ChoiceAccount[], choices: readonly QboChoice[]): QboChoice[];

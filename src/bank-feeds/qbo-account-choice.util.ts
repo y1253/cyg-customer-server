@@ -15,6 +15,8 @@ export interface QboChoice {
   /** undefined = as it is; null = automatic. */
   qboAccountId?: string | null;
   qboCreate?: { name: string; type: 'Bank' | 'Credit Card' };
+  /** step12 (request #48): the transactions already sent move to the picked account too. */
+  moveSent?: boolean;
 }
 
 /** The QuickBooks account type a feed posts to: QuickBooks refuses a card expense on a bank account. */
