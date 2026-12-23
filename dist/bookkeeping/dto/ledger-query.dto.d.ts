@@ -17,6 +17,7 @@ export declare class LedgerQueryDto {
     nearAmount?: string;
     nearDate?: string;
     near?: string;
+    expand?: string;
 }
 export declare function ledgerQueryOf(dto: LedgerQueryDto): {
     query: LedgerQuery;

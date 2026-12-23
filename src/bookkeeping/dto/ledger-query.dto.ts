@@ -34,6 +34,8 @@ export class LedgerQueryDto {
   @IsOptional() @Matches(ISO_DAY) nearDate?: string;
   /** Rank by `nearAmount` / `nearDate` (either may be absent). */
   @IsOptional() @Matches(/^1$/) near?: string;
+  /** step8 (2026-12-22, request #43): families whose other parts are shown — all, or top ids. */
+  @IsOptional() @MaxLength(4000) @Matches(/^(all|\d+(,\d+)*)$/) expand?: string;
 }
 
 const MAX_PAGE = 500;
@@ -87,6 +89,12 @@ export function ledgerQueryOf(dto: LedgerQueryDto): {
               date: dto.nearDate ?? null,
             }
           : undefined,
+      expand:
+        dto.expand === 'all'
+          ? 'all'
+          : dto.expand
+            ? dto.expand.split(',').map(Number)
+            : undefined,
     },
     offset: dto.offset ? Number(dto.offset) : 0,
     limit: Math.min(MAX_PAGE, Math.max(1, dto.limit ? Number(dto.limit) : 100)),

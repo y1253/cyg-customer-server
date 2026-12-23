@@ -137,6 +137,12 @@ export interface LedgerQuery {
    * (absolute) and day first — "Choose the transaction" for a file.
    */
   near?: { amount?: number | null; date?: string | null };
+  /**
+   * step8 (2026-12-22, request #43): the families whose OTHER parts are added back when a
+   * filter (an account, a name …) kept only some of them — `'all'` or their top ids. Those
+   * rows come `outside: true` and are never counted.
+   */
+  expand?: 'all' | number[];
 }
 
 /** A custom column, for sorting / filtering on its answers. */
@@ -153,8 +159,24 @@ export interface QueryContext {
   answerText?: (columnId: number, transactionId: number) => string | null;
 }
 
-/** A transaction row with its splits' money added back — what it shows folded. */
-export type LedgerRow = TransactionView & { fullAmount?: number };
+/** Where a row sits in its split family: part `index` of `count` (the transaction = 1). */
+export interface SplitPart {
+  index: number;
+  count: number;
+  /** The transaction the family hangs from. */
+  topId: number;
+}
+
+/**
+ * A transaction row with its splits' money added back — what it shows folded. step8
+ * (2026-12-22, request #43): `splitPart` on every row of a family with splits; `outside` = a
+ * part the query did not keep, shown only because its family was expanded (never counted).
+ */
+export type LedgerRow = TransactionView & {
+  fullAmount?: number;
+  splitPart?: SplitPart;
+  outside?: boolean;
+};
 
 export interface CategoryTotal {
   category: string;
@@ -345,11 +367,48 @@ export function queryLedger(
   }
   const ordered = sortedHeads.map((head) => byHead.get(head) ?? [head]);
 
-  const families: LedgerRow[][] = ordered.map((g) =>
-    g.map((t) =>
-      !t.kind && splitCents.has(t.id) ? { ...t, fullAmount: fullOf(t) } : t,
-    ),
-  );
+  // step8 (2026-12-22, request #43): every family of the WHOLE book — a filter (an account)
+  // may keep only some of its parts, and the row still says which part it is.
+  const familyOf = new Map<number, TransactionView[]>();
+  for (const t of all) {
+    if (t.kind && t.kind !== 'split') continue;
+    const top = t.kind === 'split' ? (t.splitOfId ?? t.id) : t.id;
+    const f = familyOf.get(top) ?? [];
+    if (t.kind) f.push(t);
+    else f.unshift(t);
+    familyOf.set(top, f);
+  }
+  const topOf = (t: TransactionView): number | null =>
+    t.kind === 'split' ? (t.splitOfId ?? t.id) : t.kind ? null : t.id;
+  const expandAll = query.expand === 'all';
+  const expandIds = new Set(Array.isArray(query.expand) ? query.expand : []);
+  const decorate = (
+    t: TransactionView,
+    fam: TransactionView[] | undefined,
+    outside: boolean,
+  ): LedgerRow => {
+    const row: LedgerRow =
+      !t.kind && splitCents.has(t.id) ? { ...t, fullAmount: fullOf(t) } : t;
+    if (!fam || fam.length < 2) return outside ? { ...row, outside } : row;
+    return {
+      ...row,
+      splitPart: {
+        index: fam.findIndex((m) => m.key === t.key) + 1,
+        count: fam.length,
+        topId: topOf(fam[0])!,
+      },
+      ...(outside ? { outside } : {}),
+    };
+  };
+  const families: LedgerRow[][] = ordered.map((g) => {
+    const top = topOf(g[0]);
+    const fam = top !== null ? familyOf.get(top) : undefined;
+    if (!fam || fam.length < 2 || !(expandAll || expandIds.has(top!)))
+      return g.map((t) => decorate(t, fam, false));
+    // Expanded: the whole family in its own order, the parts not kept marked `outside`.
+    const keptKeys = new Set(g.map((t) => t.key));
+    return fam.map((t) => decorate(t, fam, !keptKeys.has(t.key)));
+  });
 
   // Totals over every row kept — the net change is the same folded or not.
   const rows = ordered.flat();

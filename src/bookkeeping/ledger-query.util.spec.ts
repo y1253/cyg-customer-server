@@ -146,3 +146,100 @@ describe('queryLedger', () => {
     expect(pageOfFamilies(families, 2, 5)).toMatchObject({ nextOffset: null });
   });
 });
+
+// step8 (2026-12-22, request #43): an account's ledger keeps only its own parts of a split.
+describe('queryLedger — split parts in an account view', () => {
+  const sale = (over: Partial<TransactionView>) =>
+    row({
+      name: 'Acme',
+      description: 'DEPOSIT ACME',
+      creditAccount: 'Sales',
+      debitAccount: 'TD 1234',
+      offsetAccount: 'Sales',
+      ...over,
+    });
+  const book = [
+    sale({ id: 1, amount: 100 }),
+    sale({
+      id: 11,
+      key: 's:11',
+      kind: 'split',
+      splitOfId: 1,
+      amount: 5,
+      offsetAccount: 'GST',
+      creditAccount: 'GST',
+    }),
+    sale({
+      id: 12,
+      key: 's:12',
+      kind: 'split',
+      splitOfId: 1,
+      amount: 9.98,
+      offsetAccount: 'QST',
+      creditAccount: 'QST',
+    }),
+    sale({ id: 2, amount: 50, postingDate: '2026-01-12' }),
+    sale({
+      id: 21,
+      key: 's:21',
+      kind: 'split',
+      splitOfId: 2,
+      amount: 2.5,
+      offsetAccount: 'GST',
+      creditAccount: 'GST',
+    }),
+    sale({ id: 3, amount: 7 }),
+  ];
+  const ids = (fs: { id: number; outside?: boolean }[][]) =>
+    fs.map((f) => f.map((t) => (t.outside ? `(${t.id})` : `${t.id}`)));
+
+  it('says which part of its split each kept row is', () => {
+    const { families } = queryLedger(book, { account: 'Sales' }, ctx);
+    expect(ids(families)).toEqual([['1'], ['2'], ['3']]);
+    expect(families[0][0].splitPart).toEqual({ index: 1, count: 3, topId: 1 });
+    expect(families[1][0].splitPart).toEqual({ index: 1, count: 2, topId: 2 });
+    expect(families[2][0].splitPart).toBeUndefined();
+    const gst = queryLedger(book, { account: 'GST' }, ctx).families;
+    expect(gst[0][0].splitPart).toEqual({ index: 2, count: 3, topId: 1 });
+  });
+
+  it('expand all adds the other parts, outside and never counted', () => {
+    const plain = queryLedger(book, { account: 'Sales' }, ctx).summary;
+    const { families, summary } = queryLedger(
+      book,
+      { account: 'Sales', expand: 'all' },
+      ctx,
+    );
+    expect(ids(families)).toEqual([
+      ['1', '(11)', '(12)'],
+      ['2', '(21)'],
+      ['3'],
+    ]);
+    expect(summary).toEqual(plain);
+    expect(families[0][1].splitPart).toEqual({ index: 2, count: 3, topId: 1 });
+  });
+
+  it('expands only the families asked for', () => {
+    const { families } = queryLedger(
+      book,
+      { account: 'Sales', expand: [2] },
+      ctx,
+    );
+    expect(ids(families)).toEqual([['1'], ['2', '(21)'], ['3']]);
+  });
+
+  it('gives a lone split its transaction back, first', () => {
+    const { families, summary } = queryLedger(
+      book,
+      { account: 'QST', expand: [1] },
+      ctx,
+    );
+    expect(ids(families)).toEqual([['(1)', '(11)', '12']]);
+    expect(summary.net).toBe(9.98);
+  });
+
+  it('adds nothing when no filter cut the family', () => {
+    const { families } = queryLedger(book, { expand: 'all' }, ctx);
+    expect(families.flat().some((t) => t.outside)).toBe(false);
+  });
+});

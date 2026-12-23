@@ -194,7 +194,43 @@ function queryLedger(all, query, ctx) {
             .map((x) => x.t);
     }
     const ordered = sortedHeads.map((head) => byHead.get(head) ?? [head]);
-    const families = ordered.map((g) => g.map((t) => !t.kind && splitCents.has(t.id) ? { ...t, fullAmount: fullOf(t) } : t));
+    const familyOf = new Map();
+    for (const t of all) {
+        if (t.kind && t.kind !== 'split')
+            continue;
+        const top = t.kind === 'split' ? (t.splitOfId ?? t.id) : t.id;
+        const f = familyOf.get(top) ?? [];
+        if (t.kind)
+            f.push(t);
+        else
+            f.unshift(t);
+        familyOf.set(top, f);
+    }
+    const topOf = (t) => t.kind === 'split' ? (t.splitOfId ?? t.id) : t.kind ? null : t.id;
+    const expandAll = query.expand === 'all';
+    const expandIds = new Set(Array.isArray(query.expand) ? query.expand : []);
+    const decorate = (t, fam, outside) => {
+        const row = !t.kind && splitCents.has(t.id) ? { ...t, fullAmount: fullOf(t) } : t;
+        if (!fam || fam.length < 2)
+            return outside ? { ...row, outside } : row;
+        return {
+            ...row,
+            splitPart: {
+                index: fam.findIndex((m) => m.key === t.key) + 1,
+                count: fam.length,
+                topId: topOf(fam[0]),
+            },
+            ...(outside ? { outside } : {}),
+        };
+    };
+    const families = ordered.map((g) => {
+        const top = topOf(g[0]);
+        const fam = top !== null ? familyOf.get(top) : undefined;
+        if (!fam || fam.length < 2 || !(expandAll || expandIds.has(top)))
+            return g.map((t) => decorate(t, fam, false));
+        const keptKeys = new Set(g.map((t) => t.key));
+        return fam.map((t) => decorate(t, fam, !keptKeys.has(t.key)));
+    });
     const rows = ordered.flat();
     const foreign = rows.some((t) => t.currency);
     const homeCents = (t) => t.kind === 'fx'

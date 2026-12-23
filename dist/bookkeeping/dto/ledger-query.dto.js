@@ -34,6 +34,7 @@ class LedgerQueryDto {
     nearAmount;
     nearDate;
     near;
+    expand;
 }
 exports.LedgerQueryDto = LedgerQueryDto;
 __decorate([
@@ -127,6 +128,12 @@ __decorate([
     (0, class_validator_1.Matches)(/^1$/),
     __metadata("design:type", String)
 ], LedgerQueryDto.prototype, "near", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.MaxLength)(4000),
+    (0, class_validator_1.Matches)(/^(all|\d+(,\d+)*)$/),
+    __metadata("design:type", String)
+], LedgerQueryDto.prototype, "expand", void 0);
 const MAX_PAGE = 500;
 function json(text, what) {
     if (!text)
@@ -168,6 +175,11 @@ function ledgerQueryOf(dto) {
                     date: dto.nearDate ?? null,
                 }
                 : undefined,
+            expand: dto.expand === 'all'
+                ? 'all'
+                : dto.expand
+                    ? dto.expand.split(',').map(Number)
+                    : undefined,
         },
         offset: dto.offset ? Number(dto.offset) : 0,
         limit: Math.min(MAX_PAGE, Math.max(1, dto.limit ? Number(dto.limit) : 100)),

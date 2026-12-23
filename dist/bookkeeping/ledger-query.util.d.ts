@@ -38,6 +38,7 @@ export interface LedgerQuery {
         amount?: number | null;
         date?: string | null;
     };
+    expand?: 'all' | number[];
 }
 export interface QueryColumn {
     id: number;
@@ -48,8 +49,15 @@ export interface QueryContext {
     columns?: readonly QueryColumn[];
     answerText?: (columnId: number, transactionId: number) => string | null;
 }
+export interface SplitPart {
+    index: number;
+    count: number;
+    topId: number;
+}
 export type LedgerRow = TransactionView & {
     fullAmount?: number;
+    splitPart?: SplitPart;
+    outside?: boolean;
 };
 export interface CategoryTotal {
     category: string;
