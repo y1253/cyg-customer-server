@@ -72,7 +72,6 @@ function fakePrisma() {
       ),
     },
     intakeNumber: { findMany: jest.fn(() => []) },
-    customerInboxAccount: { findFirst: jest.fn(() => null) },
     customerVoiceSettings: { findUnique: jest.fn(() => Promise.resolve(null)) },
     aiMessage: {
       findMany: jest.fn(({ where }: { where: { conversationId?: number } }) =>

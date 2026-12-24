@@ -223,7 +223,7 @@ let CustomerAuthService = CustomerAuthService_1 = class CustomerAuthService {
         }
         if (!this.mail.configured) {
             store.delete(entry.email);
-            this.logger.error(`${kind} code not sent: SMTP_USER / SMTP_PASS are not set`);
+            this.logger.error(`${kind} code not sent: the mail service is not set up (CUSTOMER_JWT_SECRET)`);
             throw new common_1.ServiceUnavailableException(kind === 'signup'
                 ? 'We could not send the verification email right now. Please try again later.'
                 : 'We could not send the email right now. Please try again later.');

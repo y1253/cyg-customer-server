@@ -68,6 +68,7 @@ export class CustomerOutbox {
         };
       try {
         await this.mail.send({
+          kind: 'AGENT',
           to: c.email,
           subject:
             subject?.trim().slice(0, 150) || 'From your CYG Finance assistant',
@@ -76,7 +77,7 @@ export class CustomerOutbox {
           fromName: 'CYG Finance',
         });
       } catch (err) {
-        // The SMTP detail is ours, not the customer's business: logged, not told.
+        // The mail service's detail is ours, not the customer's business: logged, not told.
         this.logger.warn(
           `assistant email FAILED: ${err instanceof Error ? err.message : String(err)}`,
         );

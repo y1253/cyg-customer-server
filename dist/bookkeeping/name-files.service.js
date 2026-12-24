@@ -13,7 +13,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 };
 var NameFilesService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.NameFilesService = exports.CUSTOMER_SYSTEM_TOKEN_TYPE = exports.PHONE_UPLOAD_TOKEN_TYPE = void 0;
+exports.NameFilesService = exports.PHONE_UPLOAD_TOKEN_TYPE = void 0;
 const common_1 = require("@nestjs/common");
 const config_1 = require("@nestjs/config");
 const jwt_1 = require("@nestjs/jwt");
@@ -22,8 +22,8 @@ const prisma_service_1 = require("../prisma/prisma.service");
 const attachment_name_util_1 = require("./attachment-name.util");
 const attachments_service_1 = require("./attachments.service");
 const scope_1 = require("./scope");
+const mail_service_1 = require("../mail/mail.service");
 exports.PHONE_UPLOAD_TOKEN_TYPE = 'phone-upload';
-exports.CUSTOMER_SYSTEM_TOKEN_TYPE = 'customer-system';
 const PHONE_UPLOAD_TTL = '30m';
 const WELCOME_EVERY_MS = 10 * 60_000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -237,7 +237,7 @@ let NameFilesService = NameFilesService_1 = class NameFilesService {
                 });
         }
         const base = (this.config.get('INTERNAL_API_URL') ?? 'http://localhost:3000/api').replace(/\/+$/, '');
-        const token = this.jwt.sign({ typ: exports.CUSTOMER_SYSTEM_TOKEN_TYPE }, { expiresIn: '2m' });
+        const token = this.jwt.sign({ typ: mail_service_1.CUSTOMER_SYSTEM_TOKEN_TYPE }, { expiresIn: '2m' });
         try {
             const res = await fetch(`${base}/customer-inbox/welcome`, {
                 method: 'POST',
@@ -258,7 +258,7 @@ let NameFilesService = NameFilesService_1 = class NameFilesService {
                 return {
                     ok: false,
                     message: res.status === 503
-                        ? 'Our email inbox is not connected right now — please try again later.'
+                        ? 'Our email address is not set up right now — please try again later.'
                         : 'We could not send the email right now — please try again later.',
                 };
             }

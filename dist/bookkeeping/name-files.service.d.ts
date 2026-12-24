@@ -23,7 +23,6 @@ export interface AttachmentEmailView {
     }>;
 }
 export declare const PHONE_UPLOAD_TOKEN_TYPE = "phone-upload";
-export declare const CUSTOMER_SYSTEM_TOKEN_TYPE = "customer-system";
 export interface PhoneUploadClaims {
     typ: typeof PHONE_UPLOAD_TOKEN_TYPE;
     sub: number;

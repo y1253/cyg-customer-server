@@ -54,6 +54,7 @@ let CustomerOutbox = CustomerOutbox_1 = class CustomerOutbox {
                 };
             try {
                 await this.mail.send({
+                    kind: 'AGENT',
                     to: c.email,
                     subject: subject?.trim().slice(0, 150) || 'From your CYG Finance assistant',
                     text: body,

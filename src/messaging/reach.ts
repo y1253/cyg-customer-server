@@ -1,4 +1,5 @@
 import type { ConfigService } from '@nestjs/config';
+import { systemAddresses } from '../mail/mail.service';
 import type { PrismaService } from '../prisma/prisma.service';
 
 /**
@@ -13,7 +14,7 @@ export interface FirmReach {
   whatsapp: string[];
   /** Calling a receipt number reaches the AI (the admin's switch, SignalWire, OpenAI). */
   voice: boolean;
-  /** The customer inbox address, or null when none is connected. */
+  /** The customer inbox address (agent@, step11 2026-12-24), or null when not set up. */
   email: string | null;
 }
 
@@ -28,10 +29,7 @@ export async function firmReach(
       orderBy: { createdAt: 'asc' },
       select: { phoneNumber: true, whatsappStatus: true },
     }),
-    prisma.customerInboxAccount.findFirst({
-      orderBy: { id: 'desc' },
-      select: { emailAddress: true },
-    }),
+    systemAddresses(config),
     prisma.customerVoiceSettings
       .findUnique({ where: { singleton: 'GLOBAL' }, select: { enabled: true } })
       .catch(() => null),
@@ -48,7 +46,7 @@ export async function firmReach(
       env('SIGNALWIRE_API_TOKEN') &&
       env('SIGNALWIRE_SPACE_URL') &&
       env('OPENAI_API_KEY'),
-    email: inbox?.emailAddress ?? null,
+    email: inbox.agent,
   };
 }
 

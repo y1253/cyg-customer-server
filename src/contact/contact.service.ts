@@ -63,7 +63,7 @@ export class ContactService {
 
     if (!this.mail.configured) {
       this.logger.error(
-        'contact form submitted but SMTP_USER / SMTP_PASS are not set',
+        'contact form submitted but the mail service is not set up (CUSTOMER_JWT_SECRET)',
       );
       throw new ServiceUnavailableException(
         'Our contact form is temporarily unavailable. Please email office@cygfinance.com.',

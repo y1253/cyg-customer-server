@@ -15,6 +15,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { nameKeyOf } from './attachment-name.util';
 import { cleanName } from './attachments.service';
 import { bookScope, scopeWhere, type BookScope } from './scope';
+import { CUSTOMER_SYSTEM_TOKEN_TYPE } from '../mail/mail.service';
 
 /** step2 (2026-11-11): a subfolder inside a name's folder on the Names tab. */
 export interface NameFolderView {
@@ -41,8 +42,6 @@ export interface AttachmentEmailView {
 
 /** The claim on a QR-code upload link (`POST bookkeeping/phone-upload-link`). */
 export const PHONE_UPLOAD_TOKEN_TYPE = 'phone-upload';
-/** The claim on this API's calls to the internal API (`POST customer-inbox/welcome`). */
-export const CUSTOMER_SYSTEM_TOKEN_TYPE = 'customer-system';
 
 export interface PhoneUploadClaims {
   typ: typeof PHONE_UPLOAD_TOKEN_TYPE;
@@ -357,7 +356,7 @@ export class NameFilesService {
           ok: false,
           message:
             res.status === 503
-              ? 'Our email inbox is not connected right now — please try again later.'
+              ? 'Our email address is not set up right now — please try again later.'
               : 'We could not send the email right now — please try again later.',
         };
       }

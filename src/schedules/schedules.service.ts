@@ -502,6 +502,7 @@ export class SchedulesService implements OnModuleInit {
   ): Promise<string | null> {
     try {
       await this.mail.send({
+        kind: 'AGENT',
         to,
         subject: m.subject,
         text: m.text,

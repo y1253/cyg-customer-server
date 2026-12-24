@@ -406,14 +406,14 @@ export class CustomerAuthService {
       this.config.get<string>('CUSTOMER_SIGNUP_LOG_CODE') === '1' &&
       process.env.NODE_ENV !== 'production'
     ) {
-      // Dev only: SMTP is unreachable from the office network.
+      // Dev only: the office filter can block mail from a dev machine.
       this.logger.warn(`[dev] ${kind} code for ${entry.email}: ${code}`);
       return;
     }
     if (!this.mail.configured) {
       store.delete(entry.email);
       this.logger.error(
-        `${kind} code not sent: SMTP_USER / SMTP_PASS are not set`,
+        `${kind} code not sent: the mail service is not set up (CUSTOMER_JWT_SECRET)`,
       );
       throw new ServiceUnavailableException(
         kind === 'signup'

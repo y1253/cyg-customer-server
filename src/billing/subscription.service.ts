@@ -423,6 +423,7 @@ export class SubscriptionService implements OnModuleInit {
     if (c.email)
       await this.mail
         .send({
+          kind: 'AGENT',
           to: c.email,
           subject,
           text: `${c.name ? `Hi ${c.name},\n\n` : ''}${text}\n\n— CYG Finance`,

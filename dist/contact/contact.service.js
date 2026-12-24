@@ -52,7 +52,7 @@ let ContactService = ContactService_1 = class ContactService {
         }
         this.throttle(ip);
         if (!this.mail.configured) {
-            this.logger.error('contact form submitted but SMTP_USER / SMTP_PASS are not set');
+            this.logger.error('contact form submitted but the mail service is not set up (CUSTOMER_JWT_SECRET)');
             throw new common_1.ServiceUnavailableException('Our contact form is temporarily unavailable. Please email office@cygfinance.com.');
         }
         const to = oneLine(this.config.get('CONTACT_TO')) || 'office@cygfinance.com';

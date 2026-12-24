@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.firmReach = firmReach;
 exports.reachWords = reachWords;
+const mail_service_1 = require("../mail/mail.service");
 async function firmReach(prisma, config) {
     const env = (k) => !!config.get(k)?.trim();
     const [numbers, inbox, voice] = await Promise.all([
@@ -10,10 +11,7 @@ async function firmReach(prisma, config) {
             orderBy: { createdAt: 'asc' },
             select: { phoneNumber: true, whatsappStatus: true },
         }),
-        prisma.customerInboxAccount.findFirst({
-            orderBy: { id: 'desc' },
-            select: { emailAddress: true },
-        }),
+        (0, mail_service_1.systemAddresses)(config),
         prisma.customerVoiceSettings
             .findUnique({ where: { singleton: 'GLOBAL' }, select: { enabled: true } })
             .catch(() => null),
@@ -29,7 +27,7 @@ async function firmReach(prisma, config) {
             env('SIGNALWIRE_API_TOKEN') &&
             env('SIGNALWIRE_SPACE_URL') &&
             env('OPENAI_API_KEY'),
-        email: inbox?.emailAddress ?? null,
+        email: inbox.agent,
     };
 }
 function reachWords(r) {

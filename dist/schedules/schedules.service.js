@@ -352,6 +352,7 @@ let SchedulesService = SchedulesService_1 = class SchedulesService {
     async email(to, m) {
         try {
             await this.mail.send({
+                kind: 'AGENT',
                 to,
                 subject: m.subject,
                 text: m.text,
