@@ -699,6 +699,7 @@ let AssistantService = AssistantService_1 = class AssistantService {
             rules: await this.rules.promptBlock(scope),
             preferredContact: await this.preferredContact(scope.customerId),
             reach: await (0, reach_1.firmReach)(this.prisma, this.config).catch(() => null),
+            ownEmail: await this.ownEmail(scope.customerId),
             nameUnknown: await this.nameUnknown(scope.customerId),
             attachment: extra.attachment ?? aboutFile,
             statement: await this.statementContext(about ?? conversation),
@@ -741,6 +742,18 @@ let AssistantService = AssistantService_1 = class AssistantService {
             .findUnique({ where: { id: customerId }, select: { name: true } })
             .catch(() => null);
         return !!c && !c.name.trim();
+    }
+    async ownEmail(customerId) {
+        try {
+            const c = await this.prisma.customer.findUnique({
+                where: { id: customerId },
+                select: { email: true },
+            });
+            return c ? c.email?.trim() || null : undefined;
+        }
+        catch {
+            return undefined;
+        }
     }
     async preferredContact(customerId) {
         try {

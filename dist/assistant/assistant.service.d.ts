@@ -159,6 +159,7 @@ export declare class AssistantService {
     isOverLimit(customerId: number): Promise<boolean>;
     private overLimit;
     private nameUnknown;
+    private ownEmail;
     private preferredContact;
     private bookLabel;
     save(conversation: AiConversation, role: 'USER' | 'ASSISTANT', text: string, extra?: {

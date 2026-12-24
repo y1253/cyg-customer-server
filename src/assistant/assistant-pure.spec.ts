@@ -4,6 +4,8 @@ import {
   channelStyle,
   bookCandidates,
   isSwitchRequest,
+  maskEmail,
+  ownEmailLine,
   parseBookChoice,
   systemPrompt,
   whichBookQuestion,
@@ -222,6 +224,53 @@ describe('systemPrompt', () => {
     });
     expect(p).not.toContain('ONE FILE');
   });
+
+  it('tells a call it CAN email the saved address, masked', () => {
+    const p = systemPrompt({
+      channel: 'VOICE',
+      today: 'x',
+      bookLabel: 'y',
+      rules: '',
+      ownEmail: 'sarah@example.com',
+    });
+    expect(p).toContain('You CAN email the customer');
+    expect(p).toContain('s***@example.com');
+    expect(p).not.toContain('sarah@');
+    expect(p).toContain('send_message (channel EMAIL)');
+  });
+
+  it('with no email saved, never takes one said on the call', () => {
+    const p = systemPrompt({
+      channel: 'SMS',
+      today: 'x',
+      bookLabel: 'y',
+      rules: '',
+      ownEmail: null,
+    });
+    expect(p).toContain('cannot email them');
+    expect(p).toContain('Never take, save or use an email address');
+    expect(ownEmailLine(null)).toContain('Account page');
+    expect(maskEmail('bad')).toBe('***');
+  });
+
+  it('no inbox is about emailing US, not them', () => {
+    const p = systemPrompt({
+      channel: 'VOICE',
+      today: 'x',
+      bookLabel: 'y',
+      rules: '',
+      reach: {
+        numbers: ['+18555550100'],
+        whatsapp: [],
+        voice: true,
+        email: null,
+      },
+    });
+    expect(p).toContain(
+      'customers cannot email us (this is not about emailing THEM)',
+    );
+    expect(p).not.toContain('no email inbox');
+  });
 });
 
 describe('agentBody', () => {
@@ -289,8 +338,8 @@ describe('agentBody', () => {
 });
 
 describe('fileContext (step2d)', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { fileContext } = require('./assistant.service') as typeof import('./assistant.service');
+  const { fileContext } =
+    require('./assistant.service') as typeof import('./assistant.service');
   const view = (reading: Record<string, unknown> | null) =>
     ({
       id: 291,

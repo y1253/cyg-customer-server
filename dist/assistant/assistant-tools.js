@@ -480,7 +480,7 @@ const SEND_TEXT_TOOL = {
 };
 const SEND_MESSAGE_TOOL = {
     name: 'send_message',
-    description: 'Send the customer a message on a channel OTHER than this conversation — EMAIL (“email me the docs”), SMS (“text me the link”) or WHATSAPP — always to their own email / phone on the account. Put links from get_link in the text. To answer in this conversation, just reply instead. Tell them where you sent it; if it fails, say so and offer another channel.',
+    description: 'Send the customer a message on a channel OTHER than this conversation — EMAIL (“email me the docs”), SMS (“text me the link”) or WHATSAPP — always to their own email / phone on the account. On a phone call or a text this is how you email them (channel EMAIL); it only ever goes to the email saved on their account — never ask for, take or use an address they say. Put links from get_link in the text. To answer in this conversation, just reply instead. Tell them where you sent it; if it fails, say so and offer another channel.',
     parameters: obj({
         channel: { type: 'string', enum: ['EMAIL', 'SMS', 'WHATSAPP'] },
         text: str,

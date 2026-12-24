@@ -12,11 +12,14 @@ export interface PromptInput {
     rules: string;
     preferredContact?: string | null;
     reach?: FirmReach | null;
+    ownEmail?: string | null;
     nameUnknown?: boolean;
     attachment?: unknown;
     statement?: unknown;
     files?: unknown[];
 }
+export declare function maskEmail(email: string): string;
+export declare function ownEmailLine(email: string | null): string;
 export declare function systemPrompt(p: PromptInput, texts?: AssistantTexts): string;
 export interface BookOption {
     bookId: number;

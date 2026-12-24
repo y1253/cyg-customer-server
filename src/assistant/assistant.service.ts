@@ -1032,6 +1032,7 @@ export class AssistantService {
         rules: await this.rules.promptBlock(scope),
         preferredContact: await this.preferredContact(scope.customerId),
         reach: await firmReach(this.prisma, this.config).catch(() => null),
+        ownEmail: await this.ownEmail(scope.customerId),
         nameUnknown: await this.nameUnknown(scope.customerId),
         attachment: extra.attachment ?? aboutFile,
         statement: await this.statementContext(about ?? conversation),
@@ -1090,6 +1091,21 @@ export class AssistantService {
       .findUnique({ where: { id: customerId }, select: { name: true } })
       .catch(() => null);
     return !!c && !c.name.trim();
+  }
+
+  /** The email saved on the account (null = none); undefined when it could not be read. */
+  private async ownEmail(
+    customerId: number,
+  ): Promise<string | null | undefined> {
+    try {
+      const c = await this.prisma.customer.findUnique({
+        where: { id: customerId },
+        select: { email: true },
+      });
+      return c ? c.email?.trim() || null : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private async preferredContact(customerId: number): Promise<string | null> {

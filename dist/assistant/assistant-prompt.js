@@ -2,6 +2,8 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.isSwitchRequest = exports.DEFAULT_INSTRUCTIONS = exports.isChannel = exports.CHANNELS = void 0;
 exports.channelStyle = channelStyle;
+exports.maskEmail = maskEmail;
+exports.ownEmailLine = ownEmailLine;
 exports.systemPrompt = systemPrompt;
 exports.bookQuestion = bookQuestion;
 exports.bookKey = bookKey;
@@ -101,7 +103,8 @@ exports.DEFAULT_INSTRUCTIONS = {
         'like a person would: never read out tool results, descriptions or data word for word, ' +
         'and never quote them. Never read out links, ids, tables or long lists: summarise ' +
         '(count, total, the top 2 or 3) and offer to text the details or a link with send_text ' +
-        '(on a call, text a link instead of saying it). Say amounts naturally, like: about four ' +
+        '(on a call, text a link instead of saying it), or — when they ask for an email — email ' +
+        'it to them with send_message (channel EMAIL). Say amounts naturally, like: about four ' +
         'hundred and twelve dollars. If they say goodbye, say goodbye briefly.',
     contact: 'The customer prefers to be contacted by {{contact}}. ' +
         'If they ask how we will reach them, say so; they can change it on their Account page.',
@@ -209,6 +212,17 @@ exports.DEFAULT_INSTRUCTIONS = {
 function channelStyle(channel) {
     return exports.DEFAULT_INSTRUCTIONS[`channel.${channel}`];
 }
+function maskEmail(email) {
+    const at = email.lastIndexOf('@');
+    if (at < 1)
+        return '***';
+    return `${email[0]}***${email.slice(at)}`;
+}
+function ownEmailLine(email) {
+    return email
+        ? `You CAN email the customer on any channel, phone calls and texts included: send_message with channel EMAIL goes to the email saved on their account (${maskEmail(email)}). Never say you cannot send email.`
+        : 'The account has no email saved, so you cannot email them. If they ask for an email, say so, tell them they can add one on their Account page on the website, and offer a text instead. Never take, save or use an email address they say or type.';
+}
 const CONTACT_LABEL = {
     EMAIL: 'email',
     WHATSAPP: 'WhatsApp',
@@ -239,9 +253,11 @@ function systemPrompt(p, texts = instructions_util_1.NO_TEXTS) {
     if (p.reach) {
         const ways = (0, reach_1.reachWords)(p.reach);
         lines.push(ways
-            ? `How customers reach us right now: ${ways}. Offer only these${p.reach.voice ? '' : ' — calling our number does not reach you at the moment'}${p.reach.email ? '' : ', and there is no email inbox'}.`
+            ? `How customers reach us right now: ${ways}. Offer only these${p.reach.voice ? '' : ' — calling our number does not reach you at the moment'}${p.reach.email ? '' : ', and customers cannot email us (this is not about emailing THEM)'}.`
             : 'Customers can reach us only on the website right now.');
     }
+    if (p.ownEmail !== undefined)
+        lines.push(ownEmailLine(p.ownEmail));
     if (p.nameUnknown) {
         lines.push("You don't know the customer's name yet (they opened their account by text). Ask for it once, early and briefly, and save it with update_my_profile.");
     }

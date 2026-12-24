@@ -64,7 +64,8 @@ export class CustomerOutbox {
       if (!c.email)
         return {
           ok: false,
-          error: 'There is no email address on the account.',
+          error:
+            'There is no email address on the account — they can add one on the Account page of the website; offer a text instead.',
         };
       try {
         await this.mail.send({
