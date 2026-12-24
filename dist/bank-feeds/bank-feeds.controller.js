@@ -144,7 +144,8 @@ let PlaidWebhookController = PlaidWebhookController_1 = class PlaidWebhookContro
             throw new common_1.BadRequestException('Invalid body');
         }
         void this.feeds
-            .handle(body)
+            .forward(body.item_id, token, req.rawBody)
+            .then((passedOn) => (passedOn ? undefined : this.feeds.handle(body)))
             .catch((err) => this.logger.warn(`Plaid webhook handling failed: ${String(err)}`));
         return { received: true };
     }

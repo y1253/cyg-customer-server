@@ -7,9 +7,9 @@ async function qboPushState(prisma, companyId) {
         return 'OFF';
     const row = await prisma.quickBooksAccount.findUnique({
         where: { companyId },
-        select: { updateQuickbooks: true, lastError: true },
+        select: { updateQuickbooks: true, lastError: true, transferOn: true },
     });
-    if (!row?.updateQuickbooks)
+    if (!row?.updateQuickbooks || row.transferOn)
         return 'OFF';
     return row.lastError ? 'RECONNECT' : 'ON';
 }
@@ -18,8 +18,8 @@ async function qboConnected(prisma, companyId) {
         return false;
     const row = await prisma.quickBooksAccount.findUnique({
         where: { companyId },
-        select: { id: true },
+        select: { id: true, transferOn: true },
     });
-    return !!row;
+    return !!row && !row.transferOn;
 }
 //# sourceMappingURL=qbo-push-state.js.map

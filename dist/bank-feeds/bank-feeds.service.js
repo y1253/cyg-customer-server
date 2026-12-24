@@ -294,9 +294,9 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
             return no('This book has no company.');
         const file = await this.prisma.quickBooksAccount.findUnique({
             where: { companyId: scope.companyId },
-            select: { lastError: true },
+            select: { lastError: true, transferOn: true },
         });
-        if (!file)
+        if (!file || file.transferOn)
             return no('QuickBooks is not connected.');
         if (file.lastError)
             return no('QuickBooks needs to be reconnected.');
@@ -427,6 +427,29 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
             this.keys.set(kid, key);
         }
         return (0, plaid_webhook_util_1.verifyPlaidWebhook)(token, key, rawBody);
+    }
+    async forward(itemId, token, rawBody) {
+        if (!itemId)
+            return false;
+        const item = await this.prisma.companyBankItem.findUnique({
+            where: { itemId },
+            select: { id: true },
+        });
+        if (!item)
+            return false;
+        const base = (this.config.get('INTERNAL_API_URL') ?? 'http://localhost:3000/api').replace(/\/+$/, '');
+        const res = await fetch(`${base}/plaid/webhook`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'plaid-verification': token,
+            },
+            body: new Uint8Array(rawBody),
+            signal: AbortSignal.timeout(10_000),
+        });
+        if (!res.ok)
+            throw new Error(`the internal API answered ${res.status} for its webhook`);
+        return true;
     }
     async handle(body) {
         if (!body.item_id)

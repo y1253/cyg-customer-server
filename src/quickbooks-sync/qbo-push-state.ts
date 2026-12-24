@@ -14,15 +14,17 @@ export async function qboPushState(
   if (!companyId) return 'OFF';
   const row = await prisma.quickBooksAccount.findUnique({
     where: { companyId },
-    select: { updateQuickbooks: true, lastError: true },
+    select: { updateQuickbooks: true, lastError: true, transferOn: true },
   });
-  if (!row?.updateQuickbooks) return 'OFF';
+  // step9 (2026-12-23): it keeps its own QuickBooks books in the internal app.
+  if (!row?.updateQuickbooks || row.transferOn) return 'OFF';
   return row.lastError ? 'RECONNECT' : 'ON';
 }
 
 /**
  * step8 (2026-12-02): whether the company has a QuickBooks file connected at all. A linked
  * name's group follows QuickBooks — and is locked — whenever it is, push on or off (user's rule).
+ * step9 (2026-12-23): a company with its own QuickBooks books reads as not connected.
  */
 export async function qboConnected(
   prisma: PrismaService,
@@ -31,7 +33,7 @@ export async function qboConnected(
   if (!companyId) return false;
   const row = await prisma.quickBooksAccount.findUnique({
     where: { companyId },
-    select: { id: true },
+    select: { id: true, transferOn: true },
   });
-  return !!row;
+  return !!row && !row.transferOn;
 }

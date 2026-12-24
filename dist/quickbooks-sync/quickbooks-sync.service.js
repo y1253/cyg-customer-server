@@ -118,7 +118,7 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
     async relinkConnected() {
         try {
             const files = await this.prisma.quickBooksAccount.findMany({
-                where: { lastError: null },
+                where: { lastError: null, transferOn: null },
                 select: { companyId: true },
             });
             if (!files.length)
@@ -151,7 +151,11 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         this.sweeping = true;
         try {
             const on = await this.prisma.quickBooksAccount.findMany({
-                where: { updateQuickbooks: { not: null }, lastError: null },
+                where: {
+                    updateQuickbooks: { not: null },
+                    lastError: null,
+                    transferOn: null,
+                },
                 select: { companyId: true },
             });
             if (!on.length)
@@ -274,9 +278,9 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         try {
             const file = await this.prisma.quickBooksAccount.findUnique({
                 where: { companyId },
-                select: { lastError: true },
+                select: { lastError: true, transferOn: true },
             });
-            if (!file)
+            if (!file || file.transferOn)
                 return null;
             const row = 'subNameId' in target
                 ? await this.prisma.subName.findFirst({
@@ -391,9 +395,9 @@ let QuickBooksSyncService = QuickBooksSyncService_1 = class QuickBooksSyncServic
         const companyId = book.companyId;
         const qbo = await this.prisma.quickBooksAccount.findUnique({
             where: { companyId },
-            select: { updateQuickbooks: true, lastError: true },
+            select: { updateQuickbooks: true, lastError: true, transferOn: true },
         });
-        if (!qbo?.updateQuickbooks || qbo.lastError)
+        if (!qbo?.updateQuickbooks || qbo.lastError || qbo.transferOn)
             return;
         const scope = { customerId: book.customerId, bookId, companyId };
         let writes = 0;

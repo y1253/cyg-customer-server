@@ -87,9 +87,9 @@ let StaffRulesService = class StaffRulesService {
             throw new common_1.BadRequestException(`${payee.name} is for transactions split into several categories — it cannot be separated.`);
         const file = await this.prisma.quickBooksAccount.findUnique({
             where: { companyId: scope.companyId },
-            select: { updateQuickbooks: true },
+            select: { updateQuickbooks: true, transferOn: true },
         });
-        if (!file?.updateQuickbooks)
+        if (!file?.updateQuickbooks || file.transferOn)
             throw new common_1.BadRequestException('Turn on sending to QuickBooks first — the new names are made there.');
         const subs = await this.prisma.subName.findMany({
             where: { bookId: scope.bookId, qboId, splitKey: '' },
@@ -111,9 +111,9 @@ let StaffRulesService = class StaffRulesService {
             return no('This book has no company.');
         const file = await this.prisma.quickBooksAccount.findUnique({
             where: { companyId },
-            select: { lastError: true },
+            select: { lastError: true, transferOn: true },
         });
-        if (!file)
+        if (!file || file.transferOn)
             return no('QuickBooks is not connected.');
         if (file.lastError)
             return no('QuickBooks needs to be reconnected.');

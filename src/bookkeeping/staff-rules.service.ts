@@ -240,9 +240,9 @@ export class StaffRulesService {
       );
     const file = await this.prisma.quickBooksAccount.findUnique({
       where: { companyId: scope.companyId! },
-      select: { updateQuickbooks: true },
+      select: { updateQuickbooks: true, transferOn: true },
     });
-    if (!file?.updateQuickbooks)
+    if (!file?.updateQuickbooks || file.transferOn)
       throw new BadRequestException(
         'Turn on sending to QuickBooks first — the new names are made there.',
       );
@@ -272,9 +272,9 @@ export class StaffRulesService {
     if (!companyId) return no('This book has no company.');
     const file = await this.prisma.quickBooksAccount.findUnique({
       where: { companyId },
-      select: { lastError: true },
+      select: { lastError: true, transferOn: true },
     });
-    if (!file) return no('QuickBooks is not connected.');
+    if (!file || file.transferOn) return no('QuickBooks is not connected.');
     if (file.lastError) return no('QuickBooks needs to be reconnected.');
     try {
       return { payees: await this.qbo.livePayees(companyId) };

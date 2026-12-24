@@ -80,6 +80,7 @@ export declare class BankFeedsService {
     remove(scope: BookScope, id: number): Promise<void>;
     private call;
     verify(token: string | undefined, rawBody: Buffer | undefined): Promise<string | null>;
+    forward(itemId: string | undefined, token: string, rawBody: Buffer): Promise<boolean>;
     handle(body: {
         webhook_type?: string;
         webhook_code?: string;

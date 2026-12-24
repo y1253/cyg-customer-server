@@ -464,9 +464,9 @@ export class BankFeedsService {
     if (!scope.companyId) return no('This book has no company.');
     const file = await this.prisma.quickBooksAccount.findUnique({
       where: { companyId: scope.companyId },
-      select: { lastError: true },
+      select: { lastError: true, transferOn: true },
     });
-    if (!file) return no('QuickBooks is not connected.');
+    if (!file || file.transferOn) return no('QuickBooks is not connected.');
     if (file.lastError) return no('QuickBooks needs to be reconnected.');
     try {
       const [live, use, sent] = await Promise.all([
@@ -632,6 +632,41 @@ export class BankFeedsService {
       this.keys.set(kid, key);
     }
     return verifyPlaidWebhook(token, key, rawBody);
+  }
+
+  /**
+   * step9 (2026-12-23): Plaid has ONE address, this one. A bank staff connected for a company in
+   * the internal app is passed on as it came — the internal API checks Plaid's signature itself.
+   * True = it was one.
+   */
+  async forward(
+    itemId: string | undefined,
+    token: string,
+    rawBody: Buffer,
+  ): Promise<boolean> {
+    if (!itemId) return false;
+    const item = await this.prisma.companyBankItem.findUnique({
+      where: { itemId },
+      select: { id: true },
+    });
+    if (!item) return false;
+    const base = (
+      this.config.get<string>('INTERNAL_API_URL') ?? 'http://localhost:3000/api'
+    ).replace(/\/+$/, '');
+    const res = await fetch(`${base}/plaid/webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'plaid-verification': token,
+      },
+      body: new Uint8Array(rawBody),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok)
+      throw new Error(
+        `the internal API answered ${res.status} for its webhook`,
+      );
+    return true;
   }
 
   /** A verified webhook. Answers fast; the sync runs in the background. */
