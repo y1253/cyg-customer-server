@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { OpenAiClient } from '../ai/openai.client';
 import { ACCOUNT_NAMES } from '../bookkeeping/chart-of-accounts';
-import { NAME_RULE } from '../bookkeeping/statement-extractor';
+import { NAME_RULE } from '../bookkeeping/name-rule';
 
 /** Rows per request: one short line each. */
 const PER_CALL = 100;

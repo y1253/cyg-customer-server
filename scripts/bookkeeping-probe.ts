@@ -61,7 +61,14 @@ import {
   pdfTextQuality,
 } from '../src/bookkeeping/pipeline/pdf-text';
 import { describeCheck } from '../src/bookkeeping/reconcile.util';
-import { StatementExtractor } from '../src/bookkeeping/statement-extractor';
+import {
+  StatementExtractor,
+  assemble,
+} from '../src/bookkeeping/statement-extractor';
+import {
+  readTableStatement,
+  tableWords,
+} from '../src/bookkeeping/pipeline/table-statement';
 
 async function main(): Promise<void> {
   const file = process.argv[2];
@@ -83,6 +90,7 @@ async function main(): Promise<void> {
   if (process.argv.includes('--prepare')) return prepare(file, config0);
   if (process.argv.includes('--page-text')) return pageText(file);
   if (process.argv.includes('--text-pipeline')) return compare(file);
+  if (process.argv.includes('--table')) return table(file);
   if (onlyPages) {
     const pages = onlyPages
       .split('=')[1]
@@ -397,3 +405,23 @@ main().catch((err: unknown) => {
   console.error(err instanceof Error ? err.message : err);
   process.exit(1);
 });
+
+/** 2026-12-24 `--table`: the spreadsheet-statement reader + the checks, no OpenAI. */
+async function table(file: string): Promise<void> {
+  const words = await tableWords(readFileSync(file));
+  if (!words) return console.log('no text layer');
+  const t = readTableStatement(words, basename(file));
+  if (!t) return console.log('NOT a table statement - the AI reader would read it');
+  const out = assemble(t.pages);
+  console.log(
+    `table: ${t.rows} rows on ${t.pages.length} page(s); account="${out.accountName}" bank="${out.bankName}" period=${out.periodStart}..${out.periodEnd}`,
+  );
+  console.log(`stated: ${JSON.stringify(out.stated)}`);
+  console.log(`VERIFICATION: ${out.verification.verification}`);
+  for (const c of out.verification.checks)
+    console.log(`  ${c.skipped ? 'skip' : c.ok ? 'ok  ' : 'FAIL'} ${describeCheck(c)}`);
+  const all = t.pages.flatMap((p) => p.transactions);
+  for (const r of [...all.slice(0, 6), ...all.slice(-3)])
+    console.log(`  ${r.postingDate} ${String(r.amount).padStart(10)} ${String(r.balanceAfter).padStart(10)}  ${r.description.slice(0, 90)}`);
+  console.log(`types: ${[...new Set(t.types.flat())].join(', ')}`);
+}

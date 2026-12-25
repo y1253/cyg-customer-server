@@ -14,11 +14,11 @@ const common_1 = require("@nestjs/common");
 const config_1 = require("@nestjs/config");
 const openai_client_1 = require("../ai/openai.client");
 const chart_of_accounts_1 = require("../bookkeeping/chart-of-accounts");
-const statement_extractor_1 = require("../bookkeeping/statement-extractor");
+const name_rule_1 = require("../bookkeeping/name-rule");
 const PER_CALL = 100;
 exports.SYSTEM_PROMPT = `You are a bookkeeper for a small business. Each row below is \
 one transaction from the business's bank or credit-card feed. For each row give:
-- ${statement_extractor_1.NAME_RULE}
+- ${name_rule_1.NAME_RULE}
 - category: the account it belongs in, from the allowed list only. Money in (amount > 0) is \
 usually income or a transfer; money out (amount < 0) usually an expense. A payment to a \
 credit card or a transfer between the owner's own accounts is "Transfer Between Accounts" or \

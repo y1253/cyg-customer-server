@@ -37,6 +37,10 @@ const page_content_util_1 = require("./page-content.util");
 const pdf_images_1 = require("./pdf-images");
 const pdf_text_1 = require("./pipeline/pdf-text");
 const tool_results_1 = require("./pipeline/tool-results");
+const name_rule_1 = require("./name-rule");
+Object.defineProperty(exports, "NAME_RULE", { enumerable: true, get: function () { return name_rule_1.NAME_RULE; } });
+const bank_row_categorizer_1 = require("../bank-feeds/bank-row-categorizer");
+const table_statement_1 = require("./pipeline/table-statement");
 const cheque_caption_util_1 = require("./cheque-caption.util");
 const off_balance_util_1 = require("./off-balance.util");
 const statement_order_util_1 = require("./statement-order.util");
@@ -124,7 +128,6 @@ exports.EXTRACTION_SCHEMA = {
         isBankStatement: { type: 'boolean' },
     },
 };
-exports.NAME_RULE = 'name: the merchant, payee or payer in the description, as a short clean company or person name — e.g. "WALMART SUPERCENTER #1234 TORONTO" -> "Walmart", "STRIPE TRANSFER ST-X9Y8" -> "Stripe", "GOOGLE *WORKSPACE" -> "Google Workspace". Leave out store numbers, card digits, dates, cities and reference codes. null when no name can be identified (e.g. "SERVICE CHARGE", "TRANSFER 0042", "INTEREST").';
 exports.SYSTEM_PROMPT = [
     'You are a meticulous bookkeeper reading pages of a business bank or credit-card statement.',
     'Extract EVERY transaction line on these pages, in the order printed. Do not skip, merge or summarise lines.',
@@ -138,7 +141,7 @@ exports.SYSTEM_PROMPT = [
     '- postingDate: the posting/transaction date as YYYY-MM-DD. If the statement prints dates without a year, take the year from the statement period.',
     '- pendingDate: a separate pending/authorisation date if the statement shows one, else null.',
     '- description: the description text EXACTLY as printed (keep reference numbers and codes), joined into one line.',
-    '- ' + exports.NAME_RULE,
+    '- ' + name_rule_1.NAME_RULE,
     '- amount: a signed number. POSITIVE for money INTO the account (deposits, credits, refunds, transfers in). NEGATIVE for money OUT (purchases, withdrawals, fees, payments, transfers out). For a credit-card statement, purchases are NEGATIVE and payments to the card are POSITIVE.',
     '  The sign comes from the COLUMN the amount is printed in — look at the page image, because the text alone loses the columns: an amount under "Cheque/Debit", "Withdrawals" or "Debits" is NEGATIVE; under "Deposit/Credit", "Deposits" or "Credits" it is POSITIVE. Never guess the sign from the description.',
     "- offsetAccount: the bookkeeping account on the OTHER side of the bank entry, chosen ONLY from the allowed list. Examples: Walmart, Staples, Amazon office purchases -> Office Expense; Stripe, Square, Shopify payouts -> Sales Income; restaurants -> Meals & Entertainment; gas stations -> Vehicle & Fuel; bank service charges -> Bank Fees; Google Workspace, Adobe, Microsoft -> Software & Subscriptions; payroll providers -> Payroll & Wages; transfers between the owner's own accounts and payments to a credit card (Visa, Mastercard, Amex) -> Owner's Loan; owner withdrawals -> Owner Draw. If genuinely unclear, use \"" +
@@ -189,6 +192,9 @@ let StatementExtractor = StatementExtractor_1 = class StatementExtractor {
             'gpt-4.1');
     }
     async extract(pdf, filename, opts = {}) {
+        const table = await this.readAsTable(pdf, filename, opts.rules ?? '');
+        if (table)
+            return table;
         const pagesPerChunk = opts.pagesPerChunk ?? exports.PAGES_PER_CHUNK;
         const chunks = await splitPdf(pdf, pagesPerChunk);
         const totalPages = chunks.reduce((n, c) => n + c.pages, 0);
@@ -441,6 +447,54 @@ let StatementExtractor = StatementExtractor_1 = class StatementExtractor {
                 ? `, ${result.derivedBalances} balance(s) taken from the running balance`
                 : ''));
         return { ...result, calls, rereads };
+    }
+    async readAsTable(pdf, filename, rules) {
+        let table = null;
+        try {
+            const words = await (0, table_statement_1.tableWords)(pdf);
+            table = words ? (0, table_statement_1.readTableStatement)(words, filename) : null;
+        }
+        catch (err) {
+            this.logger.warn(`"${filename}": table reader failed (${errorText(err)})`);
+            return null;
+        }
+        if (!table)
+            return null;
+        const first = assemble(table.pages);
+        if (first.verification.verification === 'MISMATCH') {
+            this.logger.warn(`"${filename}": laid out as a table (${table.rows} rows) but it does not add up — reading it with the AI`);
+            return null;
+        }
+        const rows = table.pages.flatMap((p) => p.transactions);
+        const types = table.types.flat();
+        let calls = 0;
+        try {
+            const categorizer = new bank_row_categorizer_1.BankRowCategorizer(this.openai, this.config);
+            if (categorizer.configured && rows.length) {
+                calls = Math.ceil(rows.length / 100);
+                const answers = await categorizer.categorize(rows.map((t, i) => ({
+                    key: String(i),
+                    description: t.description,
+                    merchant: null,
+                    amount: t.amount,
+                    hint: types[i] ?? null,
+                })), rules);
+                rows.forEach((t, i) => {
+                    const a = answers.get(String(i));
+                    if (a) {
+                        t.name = a.name;
+                        t.offsetAccount = a.category;
+                    }
+                });
+            }
+        }
+        catch (err) {
+            this.logger.warn(`"${filename}": naming the table's rows failed, filing them Uncategorized (${errorText(err)})`);
+        }
+        const result = assemble(table.pages);
+        this.logger.log(`"${filename}": read as a table by code — ${result.transactions.length} transactions, ` +
+            `${result.verification.verification}, ${calls} naming call(s)`);
+        return { ...result, calls, rereads: 0 };
     }
     async pool(items, fn) {
         let next = 0;

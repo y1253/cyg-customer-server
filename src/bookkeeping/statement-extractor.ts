@@ -18,6 +18,13 @@ import {
   type PrintedBalances,
 } from './pipeline/pdf-text';
 import { pageTextHint } from './pipeline/tool-results';
+import { NAME_RULE } from './name-rule';
+import { BankRowCategorizer } from '../bank-feeds/bank-row-categorizer';
+import {
+  readTableStatement,
+  tableWords,
+  type TableStatement,
+} from './pipeline/table-statement';
 import { dropChequeCaptions } from './cheque-caption.util';
 import { setAsideOffBalance } from './off-balance.util';
 import { chronological } from './statement-order.util';
@@ -210,12 +217,7 @@ export const EXTRACTION_SCHEMA = {
   },
 } as const;
 
-/**
- * How the AI names the payee of a line. Shared with the backfill script
- * (`scripts/backfill-transaction-names.ts`) so the two never drift apart.
- */
-export const NAME_RULE =
-  'name: the merchant, payee or payer in the description, as a short clean company or person name — e.g. "WALMART SUPERCENTER #1234 TORONTO" -> "Walmart", "STRIPE TRANSFER ST-X9Y8" -> "Stripe", "GOOGLE *WORKSPACE" -> "Google Workspace". Leave out store numbers, card digits, dates, cities and reference codes. null when no name can be identified (e.g. "SERVICE CHARGE", "TRANSFER 0042", "INTEREST").';
+export { NAME_RULE };
 
 export const SYSTEM_PROMPT = [
   'You are a meticulous bookkeeper reading pages of a business bank or credit-card statement.',
@@ -332,6 +334,9 @@ export class StatementExtractor {
       hint?: string | null;
     } = {},
   ): Promise<ExtractedStatement> {
+    // 2026-12-24: a spreadsheet saved as a PDF is read by code (`pipeline/table-statement.ts`).
+    const table = await this.readAsTable(pdf, filename, opts.rules ?? '');
+    if (table) return table;
     const pagesPerChunk = opts.pagesPerChunk ?? PAGES_PER_CHUNK;
     const chunks = await splitPdf(pdf, pagesPerChunk);
     const totalPages = chunks.reduce((n, c) => n + c.pages, 0);
@@ -698,6 +703,74 @@ export class StatementExtractor {
           : ''),
     );
     return { ...result, calls, rereads };
+  }
+
+  /**
+   * 2026-12-24 (a customer's Chase activity export, #836): a bank's activity sheet saved
+   * as a PDF — 1,166 rows, 90 a page, which the AI page reader dropped and misread on every try.
+   * Its rows are read by CODE from the text layer and checked like any reading (`assemble`);
+   * only the names / categories are asked of the AI, as text (`BankRowCategorizer`, keyed by
+   * row, so no row can be lost). Null = not a table, or it does not add up → the AI reads it.
+   */
+  private async readAsTable(
+    pdf: Buffer,
+    filename: string,
+    rules: string,
+  ): Promise<ExtractedStatement | null> {
+    let table: TableStatement | null = null;
+    try {
+      const words = await tableWords(pdf);
+      table = words ? readTableStatement(words, filename) : null;
+    } catch (err) {
+      this.logger.warn(
+        `"${filename}": table reader failed (${errorText(err)})`,
+      );
+      return null;
+    }
+    if (!table) return null;
+    const first = assemble(table.pages);
+    if (first.verification.verification === 'MISMATCH') {
+      this.logger.warn(
+        `"${filename}": laid out as a table (${table.rows} rows) but it does not add up — reading it with the AI`,
+      );
+      return null;
+    }
+    const rows = table.pages.flatMap((p) => p.transactions);
+    const types = table.types.flat();
+    let calls = 0;
+    try {
+      const categorizer = new BankRowCategorizer(this.openai, this.config);
+      if (categorizer.configured && rows.length) {
+        calls = Math.ceil(rows.length / 100);
+        const answers = await categorizer.categorize(
+          rows.map((t, i) => ({
+            key: String(i),
+            description: t.description,
+            merchant: null,
+            amount: t.amount,
+            hint: types[i] ?? null,
+          })),
+          rules,
+        );
+        rows.forEach((t, i) => {
+          const a = answers.get(String(i));
+          if (a) {
+            t.name = a.name;
+            t.offsetAccount = a.category;
+          }
+        });
+      }
+    } catch (err) {
+      this.logger.warn(
+        `"${filename}": naming the table's rows failed, filing them Uncategorized (${errorText(err)})`,
+      );
+    }
+    const result = assemble(table.pages);
+    this.logger.log(
+      `"${filename}": read as a table by code — ${result.transactions.length} transactions, ` +
+        `${result.verification.verification}, ${calls} naming call(s)`,
+    );
+    return { ...result, calls, rereads: 0 };
   }
 
   /** Runs `fn` over `items`, `PAGE_CONCURRENCY` at a time. */
