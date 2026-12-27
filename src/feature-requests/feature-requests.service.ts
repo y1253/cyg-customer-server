@@ -34,7 +34,7 @@ import {
   MESSAGE_STATUSES,
   requestLink,
   statusTargets,
-  TYPED_PER_DAY,
+  requestsPerDay,
   type FeatureType,
   type RequestContactMethod,
   type StatusTarget,
@@ -385,7 +385,7 @@ export class FeatureRequestsService implements OnModuleInit {
     try {
       if (!(await mayAddRequest(this.prisma, customerId)))
         throw new HttpException(
-          `You can send up to ${TYPED_PER_DAY} requests a day. Please try again tomorrow.`,
+          `You can send up to ${requestsPerDay()} requests a day. Please try again tomorrow.`,
           HttpStatus.TOO_MANY_REQUESTS,
         );
       checkFiles(files, 0);

@@ -18,7 +18,7 @@ export declare function featureStatusText(status: string, summary: string, note:
 export declare function featureCommentText(summary: string, comments: readonly string[], link: string | null): string;
 export declare const FEATURE_COMMENT_SUBJECT = "A message from our team about your request";
 export declare function featureStatusSubject(status: string): string;
-export declare const TYPED_PER_DAY = 10;
+export declare function requestsPerDay(): number;
 export declare const TYPED_WINDOW_MS: number;
 export declare function mayAddRequest(prisma: PrismaService, customerId: number, now?: Date): Promise<boolean>;
 export declare const REQUEST_CONTACT_METHODS: readonly ["CALL", "SMS", "EMAIL"];

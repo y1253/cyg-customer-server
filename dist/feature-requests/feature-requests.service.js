@@ -230,7 +230,7 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
         let filed;
         try {
             if (!(await (0, feature_requests_store_1.mayAddRequest)(this.prisma, customerId)))
-                throw new common_1.HttpException(`You can send up to ${feature_requests_store_1.TYPED_PER_DAY} requests a day. Please try again tomorrow.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
+                throw new common_1.HttpException(`You can send up to ${(0, feature_requests_store_1.requestsPerDay)()} requests a day. Please try again tomorrow.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
             checkFiles(files, 0);
             const stored = await this.storeFiles(customerId, files);
             try {

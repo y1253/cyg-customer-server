@@ -1,12 +1,13 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.REQUEST_CONTACT_METHODS = exports.TYPED_WINDOW_MS = exports.TYPED_PER_DAY = exports.FEATURE_COMMENT_SUBJECT = exports.MESSAGE_STATUSES = exports.REQUEST_MAX = exports.SUMMARY_MAX = exports.DEDUPE_MS = exports.INCOMPLETE_STATUSES = exports.FEATURE_TYPES = exports.FEATURE_STATUSES = void 0;
+exports.REQUEST_CONTACT_METHODS = exports.TYPED_WINDOW_MS = exports.FEATURE_COMMENT_SUBJECT = exports.MESSAGE_STATUSES = exports.REQUEST_MAX = exports.SUMMARY_MAX = exports.DEDUPE_MS = exports.INCOMPLETE_STATUSES = exports.FEATURE_TYPES = exports.FEATURE_STATUSES = void 0;
 exports.cleanType = cleanType;
 exports.cleanSummary = cleanSummary;
 exports.requestLink = requestLink;
 exports.featureStatusText = featureStatusText;
 exports.featureCommentText = featureCommentText;
 exports.featureStatusSubject = featureStatusSubject;
+exports.requestsPerDay = requestsPerDay;
 exports.mayAddRequest = mayAddRequest;
 exports.defaultContactMethod = defaultContactMethod;
 exports.statusTargets = statusTargets;
@@ -79,7 +80,10 @@ function featureStatusSubject(status) {
             return 'What you asked for is now available';
     }
 }
-exports.TYPED_PER_DAY = 10;
+function requestsPerDay() {
+    const n = Number(process.env.REQUESTS_PER_DAY);
+    return Number.isFinite(n) && n > 0 ? n : 10_000;
+}
 exports.TYPED_WINDOW_MS = 24 * 60 * 60_000;
 async function mayAddRequest(prisma, customerId, now = new Date()) {
     const recent = await prisma.featureRequestCustomer.count({
@@ -89,7 +93,7 @@ async function mayAddRequest(prisma, customerId, now = new Date()) {
             createdAt: { gte: new Date(now.getTime() - exports.TYPED_WINDOW_MS) },
         },
     });
-    return recent < exports.TYPED_PER_DAY;
+    return recent < requestsPerDay();
 }
 exports.REQUEST_CONTACT_METHODS = ['CALL', 'SMS', 'EMAIL'];
 function defaultContactMethod(preferredContact) {

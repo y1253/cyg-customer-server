@@ -924,7 +924,7 @@ let LiveService = LiveService_1 = class LiveService {
             if (run.customerId === customerId)
                 throw new common_1.ConflictException('Stop live assistance first, then record your screen.');
         if (!(await (0, feature_requests_store_1.mayAddRequest)(this.prisma, customerId)))
-            throw new common_1.HttpException(`You can send up to ${feature_requests_store_1.TYPED_PER_DAY} requests a day. Please try again tomorrow.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
+            throw new common_1.HttpException(`You can send up to ${(0, feature_requests_store_1.requestsPerDay)()} requests a day. Please try again tomorrow.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
         const voice = input.voice === 'PHONE' ? 'PHONE' : 'WEB';
         const line = voice === 'PHONE' ? await this.phoneGuards(customerId) : null;
         const old = this.activeRecording(customerId);

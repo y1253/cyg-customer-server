@@ -35,7 +35,7 @@ import {
   cleanType,
   mayAddRequest,
   REQUEST_MAX,
-  TYPED_PER_DAY,
+  requestsPerDay,
   type FeatureType,
 } from '../feature-requests/feature-requests.store';
 import { RequestFilerService } from '../feature-requests/request-filer.service';
@@ -1263,7 +1263,7 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
         );
     if (!(await mayAddRequest(this.prisma, customerId)))
       throw new HttpException(
-        `You can send up to ${TYPED_PER_DAY} requests a day. Please try again tomorrow.`,
+        `You can send up to ${requestsPerDay()} requests a day. Please try again tomorrow.`,
         HttpStatus.TOO_MANY_REQUESTS,
       );
     const voice: LiveVoice = input.voice === 'PHONE' ? 'PHONE' : 'WEB';

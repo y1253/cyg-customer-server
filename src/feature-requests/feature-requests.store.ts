@@ -118,12 +118,15 @@ export function featureStatusSubject(status: string): string {
 
 /**
  * Requests a customer may type on the My requests page (or record with the bug button —
- * both count) per `TYPED_WINDOW_MS`.
+ * both count) per `TYPED_WINDOW_MS`: `REQUESTS_PER_DAY` in the .env, 10,000 when unset.
  */
-export const TYPED_PER_DAY = 10;
+export function requestsPerDay(): number {
+  const n = Number(process.env.REQUESTS_PER_DAY);
+  return Number.isFinite(n) && n > 0 ? n : 10_000;
+}
 export const TYPED_WINDOW_MS = 24 * 60 * 60_000;
 
-/** The customer may still type or record a request today (`TYPED_PER_DAY`). */
+/** The customer may still type or record a request today (`REQUESTS_PER_DAY`). */
 export async function mayAddRequest(
   prisma: PrismaService,
   customerId: number,
@@ -137,7 +140,7 @@ export async function mayAddRequest(
       createdAt: { gte: new Date(now.getTime() - TYPED_WINDOW_MS) },
     },
   });
-  return recent < TYPED_PER_DAY;
+  return recent < requestsPerDay();
 }
 
 /**

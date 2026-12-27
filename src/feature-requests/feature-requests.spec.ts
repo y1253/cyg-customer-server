@@ -11,7 +11,7 @@ import {
   mayAddRequest,
   statusTargets,
   SUMMARY_MAX,
-  TYPED_PER_DAY,
+  requestsPerDay,
 } from './feature-requests.store';
 import { RequestFilerService } from './request-filer.service';
 
@@ -228,8 +228,23 @@ describe('RequestFilerService (step8)', () => {
 });
 
 describe('mayAddRequest', () => {
+  const before = process.env.REQUESTS_PER_DAY;
+  afterEach(() => {
+    if (before === undefined) delete process.env.REQUESTS_PER_DAY;
+    else process.env.REQUESTS_PER_DAY = before;
+  });
+
+  it('reads the limit from REQUESTS_PER_DAY, 10,000 when unset or not a number', () => {
+    process.env.REQUESTS_PER_DAY = '25';
+    expect(requestsPerDay()).toBe(25);
+    process.env.REQUESTS_PER_DAY = 'abc';
+    expect(requestsPerDay()).toBe(10_000);
+    delete process.env.REQUESTS_PER_DAY;
+    expect(requestsPerDay()).toBe(10_000);
+  });
+
   it('counts the customer’s typed and recorded links of the last day', async () => {
-    const count = jest.fn().mockResolvedValue(TYPED_PER_DAY);
+    const count = jest.fn().mockResolvedValue(requestsPerDay());
     const prisma = { featureRequestCustomer: { count } } as unknown as PrismaService;
     expect(await mayAddRequest(prisma, 7)).toBe(false);
     const [arg] = count.mock.calls[0] as [{ where: { channel: unknown; customerId: number } }];

@@ -1,4 +1,5 @@
 import { HttpException } from '@nestjs/common';
+import { requestsPerDay } from '../feature-requests/feature-requests.store';
 import { LiveRecording } from './live-recording';
 import { LiveService, type LiveSocket } from './live.service';
 
@@ -62,7 +63,7 @@ describe('LiveService screen recordings', () => {
   });
 
   it('refuses past the daily request limit', async () => {
-    const { service, prisma } = setup(10);
+    const { service, prisma } = setup(requestsPerDay());
     await expect(
       service.startRecording(7, { type: 'BUG' }),
     ).rejects.toBeInstanceOf(HttpException);
