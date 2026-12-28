@@ -1,6 +1,8 @@
 import {
   accessOf,
+  costUsage,
   freeUntilAfter,
+  monthStart,
   monthlyUsage,
   monthOf,
   nextMonthStart,
@@ -80,19 +82,19 @@ describe('accessOf', () => {
     expect(
       accessOf(
         sub({ freeUntil: new Date('2026-11-01T00:00:00Z') }),
-        { allowance, used: used({ texts: 15 }) },
+        { usedUp: true },
         now,
       ),
     ).toMatchObject({ active: false, reason: 'TRIAL_USED' });
   });
 
-  it('the free trial is open until ANY allowance is used up', () => {
-    expect(accessOf(sub(), { allowance, used: used({ transactions: 99 }) }, now)).toEqual({
+  it('the free trial is open until it is used up', () => {
+    expect(accessOf(sub(), { usedUp: false }, now)).toEqual({
       active: true,
       reason: 'TRIAL',
       limited: 'TRIAL',
     });
-    expect(accessOf(sub(), { allowance, used: used({ callMinutes: 20 }) }, now)).toMatchObject({
+    expect(accessOf(sub(), { usedUp: true }, now)).toMatchObject({
       active: false,
       reason: 'TRIAL_USED',
     });
@@ -100,7 +102,7 @@ describe('accessOf', () => {
 
   it('a customer who once paid never gets the trial back', () => {
     expect(
-      accessOf(sub({ status: 'CANCELED', everPaid: true }), { allowance, used: used() }, now),
+      accessOf(sub({ status: 'CANCELED', everPaid: true }), { usedUp: false }, now),
     ).toMatchObject({ active: false, reason: 'ENDED' });
   });
 
@@ -159,6 +161,21 @@ describe('monthlyUsage', () => {
       remaining: 0,
       reached: true,
     });
+  });
+});
+
+describe('costUsage (limit by cost)', () => {
+  it('is a whole percent, 100 only once reached', () => {
+    expect(costUsage(3.2, 10, 80)).toEqual({ percent: 32, warn: false, reached: false });
+    expect(costUsage(8, 10, 80)).toEqual({ percent: 80, warn: true, reached: false });
+    expect(costUsage(9.999, 10, 80)).toMatchObject({ percent: 99, reached: false });
+    expect(costUsage(12, 10, 80)).toEqual({ percent: 100, warn: true, reached: true });
+    expect(costUsage(0, 0, 80)).toEqual({ percent: 100, warn: true, reached: true });
+  });
+
+  it('a month starts at Toronto midnight', () => {
+    expect(monthStart(new Date('2026-12-01T03:00:00Z')).toISOString()).toBe('2026-11-01T04:00:00.000Z');
+    expect(monthStart(new Date('2026-12-20T15:00:00Z')).toISOString()).toBe('2026-12-01T05:00:00.000Z');
   });
 });
 

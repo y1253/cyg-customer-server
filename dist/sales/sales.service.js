@@ -63,11 +63,13 @@ let SalesService = SalesService_1 = class SalesService {
                 return null;
             return {
                 ...price,
-                trial: {
-                    transactions: plan.trialTransactions,
-                    texts: plan.trialTexts,
-                    callMinutes: plan.trialCallMinutes,
-                },
+                trial: plan.trialLimitBy === 'COST'
+                    ? null
+                    : {
+                        transactions: plan.trialTransactions,
+                        texts: plan.trialTexts,
+                        callMinutes: plan.trialCallMinutes,
+                    },
             };
         }
         catch {

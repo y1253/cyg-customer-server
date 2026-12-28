@@ -143,6 +143,7 @@ let DictationController = class DictationController {
         }
         if (!file)
             throw new common_1.BadRequestException('No recording was uploaded.');
+        await this.assistant.assertUnderCost(scope.customerId);
         const text = await (0, ai_usage_context_1.withAiUsage)({ ...scope, feature: 'TRANSCRIBE' }, () => this.openai.transcribe(file.buffer, file.originalname || 'dictation.webm', file.mimetype));
         return { text: (0, transcript_hygiene_util_1.isHallucinatedTranscript)(text) ? '' : text };
     }

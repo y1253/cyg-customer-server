@@ -183,6 +183,8 @@ export class IntakeAgentService {
       }
       return locked;
     }
+    const stopped = await this.costTurn(customerId, input);
+    if (stopped) return sends ? { ...stopped, sent: true } : stopped;
     const turn = await this.turn(customerId, input);
     const { later, ...answer } = turn;
     if (sends) {
@@ -277,6 +279,49 @@ export class IntakeAgentService {
       `customer ${customerId} ${input.channel}: plan not active (${state.reason}) — salesperson answered`,
     );
     return { reply, fileText: false, ...ref(def) };
+  }
+
+  /**
+   * 2026-12-28, limit by cost: the turn of a customer whose month is used up. No AI runs; the
+   * message and its files are kept (the files are read after the reset). A text costs too, and
+   * the limit notice already told them, so only an email is answered. Null = not at the limit.
+   */
+  private async costTurn(
+    customerId: number,
+    input: IntakeInput,
+  ): Promise<IntakeReply | null> {
+    const stop = await this.subscriptions?.costStop(customerId);
+    if (!stop) return null;
+    const def = await ensureDefaultBook(this.prisma, customerId);
+    const conversation =
+      (await this.find(customerId, input.channel, input.peer)) ??
+      (await this.prisma.aiConversation.create({
+        data: {
+          customerId,
+          ...ref(def),
+          channel: input.channel,
+          peer: input.peer,
+        },
+      }));
+    const text =
+      input.text?.trim() ||
+      (input.attachmentIds.length
+        ? this.assistant.fileLabel(input.attachmentIds.length)
+        : '');
+    if (text)
+      await this.assistant.save(conversation, 'USER', text, {
+        attachmentIds: input.attachmentIds,
+      });
+    const reply = input.channel === 'EMAIL' ? stop : null;
+    if (reply) await this.assistant.save(conversation, 'ASSISTANT', reply);
+    this.logger.log(
+      `customer ${customerId} ${input.channel}: cost limit reached — not answered by the AI`,
+    );
+    return {
+      reply,
+      fileText: false,
+      ...ref(conversation.bookChosen ? conversation : def),
+    };
   }
 
   /** SMS / WhatsApp with a receipt number given, and the keys to send from here. */

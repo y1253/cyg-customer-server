@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import type { AiConversation, AiMessage } from '@prisma/client';
+import { SubscriptionService } from '../billing/subscription.service';
 import { OpenAiClient } from '../ai/openai.client';
 import { AttachmentProcessorService } from '../bookkeeping/attachment-processor.service';
 import { AttachmentsService, type AttachmentView } from '../bookkeeping/attachments.service';
@@ -106,8 +107,9 @@ export declare class AssistantService {
     private readonly processor;
     private readonly instructions?;
     private readonly history?;
+    private readonly subscriptions?;
     private readonly logger;
-    constructor(prisma: PrismaService, config: ConfigService, openai: OpenAiClient, tools: AssistantTools, rules: RulesService, attachments: AttachmentsService, processor: AttachmentProcessorService, instructions?: InstructionsService | undefined, history?: CommunicationsHistory | undefined);
+    constructor(prisma: PrismaService, config: ConfigService, openai: OpenAiClient, tools: AssistantTools, rules: RulesService, attachments: AttachmentsService, processor: AttachmentProcessorService, instructions?: InstructionsService | undefined, history?: CommunicationsHistory | undefined, subscriptions?: SubscriptionService | undefined);
     get enabled(): boolean;
     assertEnabled(): void;
     private model;
@@ -157,6 +159,8 @@ export declare class AssistantService {
         about?: number | null;
     }): Promise<string>;
     isOverLimit(customerId: number): Promise<boolean>;
+    limitLine(customerId: number): Promise<string | null>;
+    assertUnderCost(customerId: number): Promise<void>;
     private overLimit;
     private nameUnknown;
     private ownEmail;

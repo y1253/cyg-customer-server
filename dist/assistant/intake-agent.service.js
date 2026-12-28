@@ -101,6 +101,9 @@ let IntakeAgentService = IntakeAgentService_1 = class IntakeAgentService {
             }
             return locked;
         }
+        const stopped = await this.costTurn(customerId, input);
+        if (stopped)
+            return sends ? { ...stopped, sent: true } : stopped;
         const turn = await this.turn(customerId, input);
         const { later, ...answer } = turn;
         if (sends) {
@@ -176,6 +179,38 @@ let IntakeAgentService = IntakeAgentService_1 = class IntakeAgentService {
         await this.assistant.save(conversation, 'ASSISTANT', reply);
         this.logger.log(`customer ${customerId} ${input.channel}: plan not active (${state.reason}) — salesperson answered`);
         return { reply, fileText: false, ...ref(def) };
+    }
+    async costTurn(customerId, input) {
+        const stop = await this.subscriptions?.costStop(customerId);
+        if (!stop)
+            return null;
+        const def = await (0, books_1.ensureDefaultBook)(this.prisma, customerId);
+        const conversation = (await this.find(customerId, input.channel, input.peer)) ??
+            (await this.prisma.aiConversation.create({
+                data: {
+                    customerId,
+                    ...ref(def),
+                    channel: input.channel,
+                    peer: input.peer,
+                },
+            }));
+        const text = input.text?.trim() ||
+            (input.attachmentIds.length
+                ? this.assistant.fileLabel(input.attachmentIds.length)
+                : '');
+        if (text)
+            await this.assistant.save(conversation, 'USER', text, {
+                attachmentIds: input.attachmentIds,
+            });
+        const reply = input.channel === 'EMAIL' ? stop : null;
+        if (reply)
+            await this.assistant.save(conversation, 'ASSISTANT', reply);
+        this.logger.log(`customer ${customerId} ${input.channel}: cost limit reached — not answered by the AI`);
+        return {
+            reply,
+            fileText: false,
+            ...ref(conversation.bookChosen ? conversation : def),
+        };
     }
     sendsItself(input) {
         if (input.channel === 'EMAIL' || !input.replyFrom?.trim())

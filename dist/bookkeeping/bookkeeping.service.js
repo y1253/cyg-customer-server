@@ -567,6 +567,7 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
             s.status !== client_1.StatementStatus.DONE) {
             throw new common_1.BadRequestException('This statement is still waiting or being read');
         }
+        await this.subscriptions?.assertUnderCost(scope.customerId);
         const row = await this.prisma.bankStatement.update({
             where: { id: s.id },
             data: {
@@ -589,6 +590,7 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
         return toView(row);
     }
     async retryProblems(scope) {
+        await this.subscriptions?.assertUnderCost(scope.customerId);
         const all = await this.list(scope);
         let queued = 0;
         for (const s of all.filter(rereadable)) {

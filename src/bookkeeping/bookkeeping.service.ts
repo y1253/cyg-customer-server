@@ -947,6 +947,8 @@ export class BookkeepingService {
         'This statement is still waiting or being read',
       );
     }
+    // 2026-12-28, limit by cost: reading it again costs (429 once the month is used up).
+    await this.subscriptions?.assertUnderCost(scope.customerId);
     // A fresh set of full reads: "re-read until it matches" starts over.
     const row = await this.prisma.bankStatement.update({
       where: { id: s.id },
@@ -978,6 +980,7 @@ export class BookkeepingService {
    * missing statement fixes that.
    */
   async retryProblems(scope: BookScope): Promise<{ queued: number }> {
+    await this.subscriptions?.assertUnderCost(scope.customerId);
     const all = await this.list(scope);
     let queued = 0;
     for (const s of all.filter(rereadable)) {

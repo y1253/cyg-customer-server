@@ -1,12 +1,14 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.FREE_TEXT_PURPOSES = exports.TRIAL_ITEMS = void 0;
+exports.FREE_AI_FEATURES = exports.FREE_TEXT_PURPOSES = exports.TRIAL_ITEMS = void 0;
 exports.trialUsedUp = trialUsedUp;
 exports.accessOf = accessOf;
 exports.statusFromStripe = statusFromStripe;
 exports.monthOf = monthOf;
 exports.nextMonthStart = nextMonthStart;
+exports.monthStart = monthStart;
 exports.monthlyUsage = monthlyUsage;
+exports.costUsage = costUsage;
 exports.freeUntilAfter = freeUntilAfter;
 exports.lockedText = lockedText;
 exports.TRIAL_ITEMS = [
@@ -43,7 +45,7 @@ function accessOf(sub, trial, now = new Date()) {
         s.currentPeriodEnd.getTime() > now.getTime())
         return { active: true, reason: 'PAID', limited: 'MONTHLY' };
     if (!s.everPaid && trial) {
-        if (!trialUsedUp(trial.allowance, trial.used).length)
+        if (!trial.usedUp)
             return { active: true, reason: 'TRIAL', limited: 'TRIAL' };
         return { active: false, reason: 'TRIAL_USED', limited: null };
     }
@@ -79,8 +81,13 @@ function monthOf(at = new Date()) {
 }
 function nextMonthStart(at = new Date()) {
     const [y, m] = monthOf(at).split('-').map(Number);
-    const year = m === 12 ? y + 1 : y;
-    const month = m === 12 ? 1 : m + 1;
+    return m === 12 ? startOf(y + 1, 1) : startOf(y, m + 1);
+}
+function monthStart(at = new Date()) {
+    const [y, m] = monthOf(at).split('-').map(Number);
+    return startOf(y, m);
+}
+function startOf(year, month) {
     for (const h of [4, 5]) {
         const d = new Date(Date.UTC(year, month - 1, 1, h));
         if (monthOf(d) === `${year}-${String(month).padStart(2, '0')}`) {
@@ -99,6 +106,13 @@ function monthlyUsage(used, limit, warnPercent) {
         warn: limit > 0 && used * 100 >= limit * warnPercent,
     };
 }
+function costUsage(usedUsd, limitUsd, warnPercent) {
+    const reached = usedUsd >= limitUsd;
+    const percent = reached
+        ? 100
+        : Math.min(99, Math.max(0, Math.floor((usedUsd / limitUsd) * 100)));
+    return { percent, reached, warn: reached || percent >= warnPercent };
+}
 function freeUntilAfter(current, months, now = new Date()) {
     const from = current && current.getTime() > now.getTime() ? current : now;
     const d = new Date(from);
@@ -115,6 +129,7 @@ exports.FREE_TEXT_PURPOSES = [
     'SUBSCRIBE_LINK',
     'INTAKE',
 ];
+exports.FREE_AI_FEATURES = ['SALES', 'REQUESTS'];
 function lockedText(reason, usedUp = []) {
     const names = {
         transactions: 'transactions',

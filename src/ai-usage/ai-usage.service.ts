@@ -16,6 +16,7 @@ import {
   type UsageKind,
   type UsageTokens,
 } from '../ai/usage.util';
+import { billingHooks } from '../billing/billing-hooks';
 import { PrismaService } from '../prisma/prisma.service';
 
 /** LiteLLM's public price list — OpenAI publishes no pricing API. */
@@ -121,6 +122,8 @@ export class AiUsageService {
         costUsd: costOf(pricesOf(row), t),
       },
     });
+    // 2026-12-28: a customer can be limited by cost — drop the cached figure.
+    if (ctx.customerId) billingHooks.usageChanged?.(ctx.customerId);
   }
 
   /** The model's row (cached), created and priced on first use. */

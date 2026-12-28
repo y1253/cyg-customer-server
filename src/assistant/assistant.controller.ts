@@ -157,6 +157,7 @@ export class DictationController {
       throw new BadRequestException('The assistant is switched off.');
     }
     if (!file) throw new BadRequestException('No recording was uploaded.');
+    await this.assistant.assertUnderCost(scope.customerId);
     const text = await withAiUsage({ ...scope, feature: 'TRANSCRIBE' }, () =>
       this.openai.transcribe(
         file.buffer,

@@ -412,9 +412,11 @@ export class StatementProcessorService {
         : null;
       const message = !state.active
         ? 'Waiting — your plan is not active. Subscribe, then click Generate.'
-        : when
-          ? `Waiting — monthly transaction limit reached. Click Generate after ${when}.`
-          : "Waiting — your free trial's transactions are used up. Subscribe, then click Generate.";
+        : state.cost?.resetsAt
+          ? `Waiting — this month's plan is used up. Click Generate after ${new Date(state.cost.resetsAt).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', month: 'long', day: 'numeric' })}.`
+          : when
+            ? `Waiting — monthly transaction limit reached. Click Generate after ${when}.`
+            : "Waiting — your free trial's transactions are used up. Subscribe, then click Generate.";
       const { count } = await this.prisma.bankStatement.updateMany({
         where: { id: row.id, status: StatementStatus.PENDING },
         data: { status: StatementStatus.UPLOADED, error: message },

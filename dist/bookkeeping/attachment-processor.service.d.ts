@@ -1,3 +1,4 @@
+import { SubscriptionService } from '../billing/subscription.service';
 import { RulesService } from '../assistant/rules.service';
 import { AttachmentKind } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -34,9 +35,11 @@ export declare class AttachmentProcessorService {
     private readonly rules?;
     private readonly pipeline?;
     private readonly splitRules?;
+    private readonly subscriptions?;
     private readonly logger;
     private sweeping;
-    constructor(prisma: PrismaService, storage: ObjectStorageService, extractor: AttachmentExtractor, splits: SplitsService, products: ProductMemoryService, names: NameMemoryService, rules?: RulesService | undefined, pipeline?: DocumentPipeline | undefined, splitRules?: SplitRulesService | undefined);
+    constructor(prisma: PrismaService, storage: ObjectStorageService, extractor: AttachmentExtractor, splits: SplitsService, products: ProductMemoryService, names: NameMemoryService, rules?: RulesService | undefined, pipeline?: DocumentPipeline | undefined, splitRules?: SplitRulesService | undefined, subscriptions?: SubscriptionService | undefined);
+    private costStopped;
     processSoon(): void;
     sweep(): Promise<void>;
     private runSweep;

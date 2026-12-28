@@ -629,7 +629,8 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
       );
     if (await this.assistant.isOverLimit(customerId))
       throw new HttpException(
-        'You reached today’s limit of AI help. Try again tomorrow.',
+        (await this.assistant.limitLine(customerId)) ??
+          'You reached today’s limit of AI help. Try again tomorrow.',
         HttpStatus.TOO_MANY_REQUESTS,
       );
     if (this.activeRecording(customerId))
@@ -1481,7 +1482,7 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
           customerId: rec.customerId,
           bookId: rec.scope.bookId,
           companyId: rec.scope.companyId,
-          feature: 'LIVE',
+          feature: 'REQUESTS',
         },
         async () => {
           try {
@@ -1529,7 +1530,7 @@ export class LiveService implements LiveRunHost, OnModuleInit, OnModuleDestroy {
           customerId: rec.customerId,
           bookId: rec.scope.bookId,
           companyId: rec.scope.companyId,
-          feature: 'LIVE',
+          feature: 'REQUESTS',
         },
         () =>
           this.openai.chat({

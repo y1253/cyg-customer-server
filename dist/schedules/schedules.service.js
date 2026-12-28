@@ -227,6 +227,12 @@ let SchedulesService = SchedulesService_1 = class SchedulesService {
                 error: 'No email address or phone number to send to.',
             });
         }
+        if (plan?.cost?.reached && delivery.channel !== 'EMAIL')
+            return record({
+                channel: 'NONE',
+                ok: true,
+                text: 'Not sent: the monthly limit is reached.',
+            });
         const firstName = live.customerName.trim().split(/\s+/)[0] ?? '';
         const compose = (sms) => this.compose(s, scope, { firstName, book: live.book }, sms);
         if (delivery.channel === 'CALL') {

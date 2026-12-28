@@ -454,7 +454,8 @@ let LiveService = LiveService_1 = class LiveService {
         if (!this.assistant.enabled || !key)
             throw new common_1.ServiceUnavailableException('Live assistance is not available right now.');
         if (await this.assistant.isOverLimit(customerId))
-            throw new common_1.HttpException('You reached today’s limit of AI help. Try again tomorrow.', common_1.HttpStatus.TOO_MANY_REQUESTS);
+            throw new common_1.HttpException((await this.assistant.limitLine(customerId)) ??
+                'You reached today’s limit of AI help. Try again tomorrow.', common_1.HttpStatus.TOO_MANY_REQUESTS);
         if (this.activeRecording(customerId))
             throw new common_1.ConflictException('Stop your screen recording first, then start live assistance.');
         const scope = bookId
@@ -1095,7 +1096,7 @@ let LiveService = LiveService_1 = class LiveService {
                 customerId: rec.customerId,
                 bookId: rec.scope.bookId,
                 companyId: rec.scope.companyId,
-                feature: 'LIVE',
+                feature: 'REQUESTS',
             }, async () => {
                 try {
                     const timed = await this.openai.transcribeTimed(audio, 'recording.m4a', 'audio/mp4');
@@ -1129,7 +1130,7 @@ let LiveService = LiveService_1 = class LiveService {
                 customerId: rec.customerId,
                 bookId: rec.scope.bookId,
                 companyId: rec.scope.companyId,
-                feature: 'LIVE',
+                feature: 'REQUESTS',
             }, () => this.openai.chat({
                 model,
                 system: session_requests_util_1.RECORDING_REQUESTS_SYSTEM,

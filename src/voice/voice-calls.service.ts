@@ -453,6 +453,8 @@ export class VoiceCallsService implements OnModuleInit {
       const state = await this.subscriptions.state(customerId);
       if (!state.active)
         return 'Their CYG Finance plan is not active, so no AI call can be placed — they can subscribe at cygfinance.com.';
+      if (state.cost?.reached)
+        return "All of this month's plan is used up, so no AI call can be placed until it resets on the 1st.";
       const left = await this.subscriptions.callMinutesLeft(customerId);
       if (left !== null && left <= 0)
         return "Their free trial's call minutes are used up — they can subscribe at cygfinance.com to keep using calls.";

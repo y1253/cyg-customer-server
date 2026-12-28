@@ -17,6 +17,7 @@ exports.OpenAiClient = void 0;
 exports.agentBody = agentBody;
 exports.responsesBody = responsesBody;
 exports.parseResponsesOutput = parseResponsesOutput;
+const ai_usage_context_1 = require("./ai-usage.context");
 const common_1 = require("@nestjs/common");
 const config_1 = require("@nestjs/config");
 const ai_usage_service_1 = require("../ai-usage/ai-usage.service");
@@ -304,7 +305,7 @@ let OpenAiClient = OpenAiClient_1 = class OpenAiClient {
         }
         const data = (await res.json().catch(() => null));
         this.logger.log(`openai ${model} transcribe ${res.status} ${Date.now() - started}ms`);
-        this.usage?.record(model, 'transcribe', data?.usage, Date.now() - started, 'TRANSCRIBE');
+        this.usage?.record(model, 'transcribe', data?.usage, Date.now() - started, (0, ai_usage_context_1.currentAiUsage)().feature === 'REQUESTS' ? 'REQUESTS' : 'TRANSCRIBE');
         if (!res.ok) {
             throw new common_1.BadGatewayException(data?.error?.message ?? `The AI service answered ${res.status}`);
         }
@@ -337,7 +338,7 @@ let OpenAiClient = OpenAiClient_1 = class OpenAiClient {
         }
         const data = (await res.json().catch(() => null));
         this.logger.log(`openai ${model} transcribe ${res.status} ${Date.now() - started}ms`);
-        this.usage?.record(model, 'transcribe', data?.usage, Date.now() - started, 'TRANSCRIBE');
+        this.usage?.record(model, 'transcribe', data?.usage, Date.now() - started, (0, ai_usage_context_1.currentAiUsage)().feature === 'REQUESTS' ? 'REQUESTS' : 'TRANSCRIBE');
         if (!res.ok) {
             throw new common_1.BadGatewayException(data?.error?.message ?? `The AI service answered ${res.status}`);
         }

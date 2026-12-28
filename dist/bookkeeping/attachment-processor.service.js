@@ -24,6 +24,7 @@ exports.readerHints = readerHints;
 exports.classOf = classOf;
 exports.withOcrChequeNumber = withOcrChequeNumber;
 const crypto_1 = require("crypto");
+const subscription_service_1 = require("../billing/subscription.service");
 const ai_usage_context_1 = require("../ai/ai-usage.context");
 const change_feed_1 = require("../assistant/change-feed");
 const common_1 = require("@nestjs/common");
@@ -165,9 +166,10 @@ let AttachmentProcessorService = AttachmentProcessorService_1 = class Attachment
     rules;
     pipeline;
     splitRules;
+    subscriptions;
     logger = new common_1.Logger(AttachmentProcessorService_1.name);
     sweeping = false;
-    constructor(prisma, storage, extractor, splits, products, names, rules, pipeline, splitRules) {
+    constructor(prisma, storage, extractor, splits, products, names, rules, pipeline, splitRules, subscriptions) {
         this.prisma = prisma;
         this.storage = storage;
         this.extractor = extractor;
@@ -177,6 +179,21 @@ let AttachmentProcessorService = AttachmentProcessorService_1 = class Attachment
         this.rules = rules;
         this.pipeline = pipeline;
         this.splitRules = splitRules;
+        this.subscriptions = subscriptions;
+    }
+    async costStopped() {
+        if (!this.subscriptions)
+            return [];
+        const waiting = await this.prisma.transactionAttachment.findMany({
+            where: { deletedAt: null, status: client_1.AttachmentStatus.PENDING },
+            distinct: ['customerId'],
+            select: { customerId: true },
+        });
+        const stopped = [];
+        for (const { customerId } of waiting)
+            if (await this.subscriptions.costStop(customerId))
+                stopped.push(customerId);
+        return stopped;
     }
     processSoon() {
         void this.sweep().catch(() => undefined);
@@ -197,9 +214,11 @@ let AttachmentProcessorService = AttachmentProcessorService_1 = class Attachment
     }
     async runSweep() {
         const now = Date.now();
+        const stopped = await this.costStopped();
         const candidates = await this.prisma.transactionAttachment.findMany({
             where: {
                 deletedAt: null,
+                ...(stopped.length && { customerId: { notIn: stopped } }),
                 OR: [
                     { status: client_1.AttachmentStatus.PENDING },
                     {
@@ -501,6 +520,14 @@ let AttachmentProcessorService = AttachmentProcessorService_1 = class Attachment
     async waitUntilRead(ids, timeoutMs = 90_000) {
         if (!ids.length)
             return true;
+        if (this.subscriptions) {
+            const file = await this.prisma.transactionAttachment.findFirst({
+                where: { id: { in: ids } },
+                select: { customerId: true },
+            });
+            if (file && (await this.subscriptions.costStop(file.customerId)))
+                return false;
+        }
         this.processSoon();
         const until = Date.now() + timeoutMs;
         for (;;) {
@@ -897,6 +924,7 @@ exports.AttachmentProcessorService = AttachmentProcessorService = AttachmentProc
     __param(6, (0, common_1.Optional)()),
     __param(7, (0, common_1.Optional)()),
     __param(8, (0, common_1.Optional)()),
+    __param(9, (0, common_1.Optional)()),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         object_storage_service_1.ObjectStorageService,
         attachment_extractor_1.AttachmentExtractor,
@@ -905,6 +933,7 @@ exports.AttachmentProcessorService = AttachmentProcessorService = AttachmentProc
         name_memory_service_1.NameMemoryService,
         rules_service_1.RulesService,
         document_pipeline_1.DocumentPipeline,
-        split_rules_service_1.SplitRulesService])
+        split_rules_service_1.SplitRulesService,
+        subscription_service_1.SubscriptionService])
 ], AttachmentProcessorService);
 //# sourceMappingURL=attachment-processor.service.js.map

@@ -67,7 +67,8 @@ export function trialUsedUp(
 
 export function accessOf(
   sub: SubscriptionLike | null,
-  trial: { allowance: TrialAllowance; used: TrialAllowance } | null,
+  /** The free trial (null = never offered): is it used up, by counts or by cost? */
+  trial: { usedUp: boolean } | null,
   now = new Date(),
 ): Access {
   const s: SubscriptionLike = sub ?? {
@@ -94,7 +95,7 @@ export function accessOf(
   )
     return { active: true, reason: 'PAID', limited: 'MONTHLY' };
   if (!s.everPaid && trial) {
-    if (!trialUsedUp(trial.allowance, trial.used).length)
+    if (!trial.usedUp)
       return { active: true, reason: 'TRIAL', limited: 'TRIAL' };
     return { active: false, reason: 'TRIAL_USED', limited: null };
   }
@@ -136,8 +137,16 @@ export function monthOf(at = new Date()): string {
 /** The instant the NEXT month starts in Toronto (when the limit resets). */
 export function nextMonthStart(at = new Date()): Date {
   const [y, m] = monthOf(at).split('-').map(Number);
-  const year = m === 12 ? y + 1 : y;
-  const month = m === 12 ? 1 : m + 1;
+  return m === 12 ? startOf(y + 1, 1) : startOf(y, m + 1);
+}
+
+/** The instant the current month started in Toronto (what a month's cost counts from). */
+export function monthStart(at = new Date()): Date {
+  const [y, m] = monthOf(at).split('-').map(Number);
+  return startOf(y, m);
+}
+
+function startOf(year: number, month: number): Date {
   // Midnight Toronto = 04:00 or 05:00 UTC; find the right one.
   for (const h of [4, 5]) {
     const d = new Date(Date.UTC(year, month - 1, 1, h));
@@ -161,6 +170,22 @@ export function monthlyUsage(
     reached: remaining <= 0,
     warn: limit > 0 && used * 100 >= limit * warnPercent,
   };
+}
+
+/**
+ * 2026-12-28, limit by cost: how much of the USD limit is used, as a whole percent — the only
+ * figure a customer ever sees. 100 only once it is really reached.
+ */
+export function costUsage(
+  usedUsd: number,
+  limitUsd: number,
+  warnPercent: number,
+): { percent: number; warn: boolean; reached: boolean } {
+  const reached = usedUsd >= limitUsd;
+  const percent = reached
+    ? 100
+    : Math.min(99, Math.max(0, Math.floor((usedUsd / limitUsd) * 100)));
+  return { percent, reached, warn: reached || percent >= warnPercent };
 }
 
 /** `freeUntil` after redeeming `months` more months (counted from today or the old end). */
@@ -187,6 +212,9 @@ export const FREE_TEXT_PURPOSES: readonly string[] = [
   'SUBSCRIBE_LINK',
   'INTAKE',
 ];
+
+/** AiUsage features that are our own cost, not the customer's (limit by cost). */
+export const FREE_AI_FEATURES: readonly string[] = ['SALES', 'REQUESTS'];
 
 /** Customer-readable "why is it locked" line. */
 export function lockedText(reason: AccessReason, usedUp: TrialItem[] = []): string {

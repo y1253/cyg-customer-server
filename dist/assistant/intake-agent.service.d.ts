@@ -43,6 +43,7 @@ export declare class IntakeAgentService {
     route(customerId: number, channel: IntakeChannel, peer: string, text?: string | null): Promise<IntakeRoute>;
     agent(customerId: number, input: IntakeInput): Promise<IntakeReply>;
     private lockedTurn;
+    private costTurn;
     private sendsItself;
     private deliver;
     private mark;

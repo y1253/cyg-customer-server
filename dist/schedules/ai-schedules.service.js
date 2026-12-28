@@ -156,6 +156,12 @@ let AiSchedulesService = AiSchedulesService_1 = class AiSchedulesService {
                 ok: true,
                 text: 'Not sent: the CYG Finance plan is not active.',
             });
+        if (plan?.cost?.reached)
+            return record({
+                channel: 'NONE',
+                ok: true,
+                text: 'Not sent: the monthly limit is reached.',
+            });
         const delivery = await this.delivery(s, mode === 'NO_CALL');
         if (!delivery.channel || !delivery.to) {
             return record({

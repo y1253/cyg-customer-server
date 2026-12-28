@@ -338,6 +338,13 @@ export class SchedulesService implements OnModuleInit {
         error: 'No email address or phone number to send to.',
       });
     }
+    // 2026-12-28, limit by cost: a text or a call costs, an email does not.
+    if (plan?.cost?.reached && delivery.channel !== 'EMAIL')
+      return record({
+        channel: 'NONE',
+        ok: true,
+        text: 'Not sent: the monthly limit is reached.',
+      });
     const firstName = live.customerName.trim().split(/\s+/)[0] ?? '';
     const compose = (sms: boolean) =>
       this.compose(s, scope, { firstName, book: live.book }, sms);

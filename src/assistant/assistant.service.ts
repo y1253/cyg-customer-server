@@ -10,6 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { firmReach } from '../messaging/reach';
 import type { AiConversation, AiMessage, Prisma } from '@prisma/client';
 import { withAiUsage } from '../ai/ai-usage.context';
+import { SubscriptionService } from '../billing/subscription.service';
 import { OpenAiClient, type AgentMessage } from '../ai/openai.client';
 import { AttachmentProcessorService } from '../bookkeeping/attachment-processor.service';
 import {
@@ -205,6 +206,8 @@ export class AssistantService {
     @Optional() private readonly instructions?: InstructionsService,
     /** step12b: what the customer said on their other channels (absent in old specs). */
     @Optional() private readonly history?: CommunicationsHistory,
+    /** 2026-12-28: a customer limited by cost gets no AI once it is used up. */
+    @Optional() private readonly subscriptions?: SubscriptionService,
   ) {}
 
   get enabled(): boolean {
@@ -727,9 +730,10 @@ export class AssistantService {
       warning: string | null;
       touched: number[];
     };
-    if (await this.overLimit(scope.customerId)) {
+    const stop = await this.limitLine(scope.customerId);
+    if (stop) {
       answer = {
-        text: "You've reached today's limit for the assistant. It will answer again tomorrow.",
+        text: stop,
         actions: [],
         warning: null,
         touched: [],
@@ -1071,8 +1075,25 @@ export class AssistantService {
   }
 
   /** Today's customer messages are over the daily limit (step12: checked before a call). */
-  isOverLimit(customerId: number): Promise<boolean> {
-    return this.overLimit(customerId);
+  async isOverLimit(customerId: number): Promise<boolean> {
+    return !!(await this.limitLine(customerId));
+  }
+
+  /**
+   * Why the AI may not answer this customer now, for them to read (null = it may): their
+   * cost limit is used up (2026-12-28), or today's number of messages.
+   */
+  async limitLine(customerId: number): Promise<string | null> {
+    const cost = await this.subscriptions?.costStop(customerId);
+    if (cost) return cost;
+    return (await this.overLimit(customerId))
+      ? "You've reached today's limit for the assistant. It will answer again tomorrow."
+      : null;
+  }
+
+  /** 429 at the cost limit (dictation: an AI call outside a chat answer). */
+  async assertUnderCost(customerId: number): Promise<void> {
+    await this.subscriptions?.assertUnderCost(customerId);
   }
 
   private async overLimit(customerId: number): Promise<boolean> {

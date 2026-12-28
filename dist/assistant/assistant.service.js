@@ -21,6 +21,7 @@ const common_1 = require("@nestjs/common");
 const config_1 = require("@nestjs/config");
 const reach_1 = require("../messaging/reach");
 const ai_usage_context_1 = require("../ai/ai-usage.context");
+const subscription_service_1 = require("../billing/subscription.service");
 const openai_client_1 = require("../ai/openai.client");
 const attachment_processor_service_1 = require("../bookkeeping/attachment-processor.service");
 const attachments_service_1 = require("../bookkeeping/attachments.service");
@@ -118,8 +119,9 @@ let AssistantService = AssistantService_1 = class AssistantService {
     processor;
     instructions;
     history;
+    subscriptions;
     logger = new common_1.Logger(AssistantService_1.name);
-    constructor(prisma, config, openai, tools, rules, attachments, processor, instructions, history) {
+    constructor(prisma, config, openai, tools, rules, attachments, processor, instructions, history, subscriptions) {
         this.prisma = prisma;
         this.config = config;
         this.openai = openai;
@@ -129,6 +131,7 @@ let AssistantService = AssistantService_1 = class AssistantService {
         this.processor = processor;
         this.instructions = instructions;
         this.history = history;
+        this.subscriptions = subscriptions;
     }
     get enabled() {
         return this.config.get('AI_ASSISTANT')?.trim() === '1';
@@ -500,9 +503,10 @@ let AssistantService = AssistantService_1 = class AssistantService {
             attachmentIds: opts.attachmentIds,
         });
         let answer;
-        if (await this.overLimit(scope.customerId)) {
+        const stop = await this.limitLine(scope.customerId);
+        if (stop) {
             answer = {
-                text: "You've reached today's limit for the assistant. It will answer again tomorrow.",
+                text: stop,
                 actions: [],
                 warning: null,
                 touched: [],
@@ -726,8 +730,19 @@ let AssistantService = AssistantService_1 = class AssistantService {
             parts.push(extra.note);
         return parts.join('\n\n');
     }
-    isOverLimit(customerId) {
-        return this.overLimit(customerId);
+    async isOverLimit(customerId) {
+        return !!(await this.limitLine(customerId));
+    }
+    async limitLine(customerId) {
+        const cost = await this.subscriptions?.costStop(customerId);
+        if (cost)
+            return cost;
+        return (await this.overLimit(customerId))
+            ? "You've reached today's limit for the assistant. It will answer again tomorrow."
+            : null;
+    }
+    async assertUnderCost(customerId) {
+        await this.subscriptions?.assertUnderCost(customerId);
     }
     async overLimit(customerId) {
         const since = new Date();
@@ -842,6 +857,7 @@ exports.AssistantService = AssistantService = AssistantService_1 = __decorate([
     (0, common_1.Injectable)(),
     __param(7, (0, common_1.Optional)()),
     __param(8, (0, common_1.Optional)()),
+    __param(9, (0, common_1.Optional)()),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         config_1.ConfigService,
         openai_client_1.OpenAiClient,
@@ -850,6 +866,7 @@ exports.AssistantService = AssistantService = AssistantService_1 = __decorate([
         attachments_service_1.AttachmentsService,
         attachment_processor_service_1.AttachmentProcessorService,
         instructions_service_1.InstructionsService,
-        communications_history_service_1.CommunicationsHistory])
+        communications_history_service_1.CommunicationsHistory,
+        subscription_service_1.SubscriptionService])
 ], AssistantService);
 //# sourceMappingURL=assistant.service.js.map

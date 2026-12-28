@@ -20,7 +20,7 @@ export interface PlanPricing {
         transactions: number;
         texts: number;
         callMinutes: number;
-    };
+    } | null;
 }
 export interface LockedCustomer {
     name: string;

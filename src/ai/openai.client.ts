@@ -1,3 +1,4 @@
+import { currentAiUsage } from './ai-usage.context';
 import {
   BadGatewayException,
   Injectable,
@@ -469,7 +470,8 @@ export class OpenAiClient {
       'transcribe',
       data?.usage,
       Date.now() - started,
-      'TRANSCRIBE',
+      // A bug report's recording is our cost, not the customer's (limit by cost).
+      currentAiUsage().feature === 'REQUESTS' ? 'REQUESTS' : 'TRANSCRIBE',
     );
     if (!res.ok) {
       throw new BadGatewayException(
@@ -536,7 +538,8 @@ export class OpenAiClient {
       'transcribe',
       data?.usage,
       Date.now() - started,
-      'TRANSCRIBE',
+      // A bug report's recording is our cost, not the customer's (limit by cost).
+      currentAiUsage().feature === 'REQUESTS' ? 'REQUESTS' : 'TRANSCRIBE',
     );
     if (!res.ok) {
       throw new BadGatewayException(

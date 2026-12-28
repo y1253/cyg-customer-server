@@ -66,7 +66,9 @@ function pricingLine(p) {
     if (!p)
         return 'Pricing: you do not know it right now — say they can see it on cygfinance.com or ask the team.';
     return (`Pricing: one plan, ${priceWords(p)} a ${p.interval}, for everything (every book, the AI on every channel, bank feeds, receipts, reports); cancel anytime. ` +
-        `New accounts start with a free trial, no card needed: ${p.trial.transactions} transactions, ${p.trial.texts} AI texts and ${p.trial.callMinutes} minutes of AI calls. ` +
+        (p.trial
+            ? `New accounts start with a free trial, no card needed: ${p.trial.transactions} transactions, ${p.trial.texts} AI texts and ${p.trial.callMinutes} minutes of AI calls. `
+            : 'New accounts start with a free trial, no card needed (it has a usage limit; do not quote numbers). ') +
         'Never quote any other price or discount.');
 }
 const LOCKED_WHY = {

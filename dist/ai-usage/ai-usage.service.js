@@ -15,6 +15,7 @@ const common_1 = require("@nestjs/common");
 const schedule_1 = require("@nestjs/schedule");
 const ai_usage_context_1 = require("../ai/ai-usage.context");
 const usage_util_1 = require("../ai/usage.util");
+const billing_hooks_1 = require("../billing/billing-hooks");
 const prisma_service_1 = require("../prisma/prisma.service");
 exports.LITELLM_PRICES_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
 const MODEL_CACHE_MS = 10 * 60_000;
@@ -67,6 +68,8 @@ let AiUsageService = AiUsageService_1 = class AiUsageService {
                 costUsd: (0, usage_util_1.costOf)((0, exports.pricesOf)(row), t),
             },
         });
+        if (ctx.customerId)
+            billing_hooks_1.billingHooks.usageChanged?.(ctx.customerId);
     }
     async model(name) {
         const hit = this.models.get(name);

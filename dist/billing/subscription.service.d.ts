@@ -1,6 +1,6 @@
 import { HttpException, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { CustomerSubscription, SubscriptionPlan } from '@prisma/client';
+import type { CustomerSubscription, LimitBy, SubscriptionPlan } from '@prisma/client';
 import type { BookScope } from '../bookkeeping/scope';
 import { MailService } from '../mail/mail.service';
 import { CustomerMessenger } from '../messaging/customer-messenger.service';
@@ -11,6 +11,13 @@ export interface Allowance {
     limit: number;
 }
 export interface AccessState extends Access {
+    limitBy: LimitBy;
+    cost: {
+        percent: number;
+        warn: boolean;
+        reached: boolean;
+        resetsAt: string | null;
+    } | null;
     trial: {
         transactions: Allowance;
         texts: Allowance;
@@ -31,6 +38,7 @@ export interface AccessState extends Access {
 export declare class SubscriptionRequiredException extends HttpException {
     constructor(reason: string, message: string);
 }
+export declare function costLimitText(state: AccessState): string;
 export declare class TransactionLimitException extends HttpException {
     constructor(state: AccessState);
 }
@@ -42,14 +50,19 @@ export declare class SubscriptionService implements OnModuleInit {
     private readonly logger;
     private planCache;
     private readonly cache;
+    private readonly noticeTimers;
     constructor(prisma: PrismaService, config: ConfigService, messenger: CustomerMessenger, mail: MailService);
     onModuleInit(): void;
     forget(customerId: number): void;
+    private noticesSoon;
     plan(): Promise<SubscriptionPlan>;
     row(customerId: number): Promise<CustomerSubscription>;
     state(customerId: number): Promise<AccessState>;
     private compute;
     private trialUsage;
+    private costSince;
+    costStop(customerId: number): Promise<string | null>;
+    assertUnderCost(customerId: number): Promise<void>;
     private monthUsed;
     assertActive(customerId: number): Promise<AccessState>;
     remainingTransactions(customerId: number): Promise<number>;

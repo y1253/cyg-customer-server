@@ -11,6 +11,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var SubscriptionService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SubscriptionService = exports.TransactionLimitException = exports.SubscriptionRequiredException = void 0;
+exports.costLimitText = costLimitText;
 const common_1 = require("@nestjs/common");
 const config_1 = require("@nestjs/config");
 const mail_service_1 = require("../mail/mail.service");
@@ -20,24 +21,39 @@ const billing_hooks_1 = require("./billing-hooks");
 const entitlement_util_1 = require("./entitlement.util");
 const CACHE_MS = 30_000;
 const PLAN_CACHE_MS = 60_000;
+const NOTICE_DELAY_MS = 5_000;
 class SubscriptionRequiredException extends common_1.HttpException {
     constructor(reason, message) {
         super({ statusCode: 402, code: 'SUBSCRIPTION_REQUIRED', reason, message }, common_1.HttpStatus.PAYMENT_REQUIRED);
     }
 }
 exports.SubscriptionRequiredException = SubscriptionRequiredException;
+const dayText = (iso) => new Date(iso).toLocaleDateString('en-CA', {
+    timeZone: 'America/Toronto',
+    month: 'long',
+    day: 'numeric',
+});
+function costLimitText(state) {
+    return state.cost?.resetsAt
+        ? `You've used all of this month's plan. It resets on ${dayText(state.cost.resetsAt)}; until then your books stay open to see, edit and export.`
+        : 'Your free trial is used up — subscribe to keep going.';
+}
 class TransactionLimitException extends common_1.HttpException {
     constructor(state) {
         const trial = state.limited === 'TRIAL';
         super({
             statusCode: 429,
             code: 'TRANSACTION_LIMIT',
-            message: trial
-                ? `Your free trial's ${state.trial?.transactions.limit ?? 0} transactions are used up — subscribe to read more.`
-                : `You reached your ${state.monthly?.limit.toLocaleString('en-US') ?? ''} transactions for this month. It resets on ${state.monthly ? new Date(state.monthly.resetsAt).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', month: 'long', day: 'numeric' }) : 'the 1st'}.`,
+            message: state.cost
+                ? costLimitText(state)
+                : trial
+                    ? `Your free trial's ${state.trial?.transactions.limit ?? 0} transactions are used up — subscribe to read more.`
+                    : `You reached your ${state.monthly?.limit.toLocaleString('en-US') ?? ''} transactions for this month. It resets on ${state.monthly ? new Date(state.monthly.resetsAt).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', month: 'long', day: 'numeric' }) : 'the 1st'}.`,
             used: trial ? state.trial?.transactions.used : state.monthly?.used,
             limit: trial ? state.trial?.transactions.limit : state.monthly?.limit,
-            resetsAt: trial ? null : (state.monthly?.resetsAt ?? null),
+            resetsAt: trial
+                ? null
+                : (state.monthly?.resetsAt ?? state.cost?.resetsAt ?? null),
         }, common_1.HttpStatus.TOO_MANY_REQUESTS);
     }
 }
@@ -50,6 +66,7 @@ let SubscriptionService = SubscriptionService_1 = class SubscriptionService {
     logger = new common_1.Logger(SubscriptionService_1.name);
     planCache = null;
     cache = new Map();
+    noticeTimers = new Map();
     constructor(prisma, config, messenger, mail) {
         this.prisma = prisma;
         this.config = config;
@@ -57,11 +74,29 @@ let SubscriptionService = SubscriptionService_1 = class SubscriptionService {
         this.mail = mail;
     }
     onModuleInit() {
-        billing_hooks_1.billingHooks.usageChanged = (customerId) => this.forget(customerId);
+        billing_hooks_1.billingHooks.usageChanged = (customerId) => {
+            this.forget(customerId);
+            this.noticesSoon(customerId);
+        };
         billing_hooks_1.billingHooks.allowText = (customerId, purpose) => this.allowText(customerId, purpose);
     }
     forget(customerId) {
         this.cache.delete(customerId);
+    }
+    noticesSoon(customerId) {
+        const plan = this.planCache?.plan;
+        if (plan && plan.trialLimitBy !== 'COST' && plan.paidLimitBy !== 'COST')
+            return;
+        if (this.noticeTimers.has(customerId))
+            return;
+        const timer = setTimeout(() => {
+            this.noticeTimers.delete(customerId);
+            void this.state(customerId)
+                .then((s) => (s.cost ? this.notices(customerId) : undefined))
+                .catch(() => undefined);
+        }, NOTICE_DELAY_MS);
+        timer.unref();
+        this.noticeTimers.set(customerId, timer);
     }
     async plan() {
         if (this.planCache && Date.now() - this.planCache.at < PLAN_CACHE_MS)
@@ -106,12 +141,19 @@ let SubscriptionService = SubscriptionService_1 = class SubscriptionService {
             texts: plan.trialTexts,
             callMinutes: plan.trialCallMinutes,
         };
-        const trialUsed = sub.everPaid
+        const since = sub.trialStartedAt ?? sub.createdAt;
+        const trialByCost = plan.trialLimitBy === 'COST';
+        const trialUsed = sub.everPaid || trialByCost
             ? null
-            : await this.trialUsage(customerId, sub.trialStartedAt ?? sub.createdAt);
-        const access = (0, entitlement_util_1.accessOf)(sub, trialUsed ? { allowance, used: trialUsed } : null);
+            : await this.trialUsage(customerId, since);
+        const trialCost = sub.everPaid || !trialByCost
+            ? null
+            : (0, entitlement_util_1.costUsage)(await this.costSince(customerId, since), Number(plan.trialCostUsd), plan.warnPercent);
         const usedUp = trialUsed ? (0, entitlement_util_1.trialUsedUp)(allowance, trialUsed) : [];
-        const trial = trialUsed && (access.reason === 'TRIAL' || access.reason === 'TRIAL_USED')
+        const access = (0, entitlement_util_1.accessOf)(sub, sub.everPaid ? null : { usedUp: trialCost?.reached ?? usedUp.length > 0 });
+        const onTrial = access.reason === 'TRIAL' || access.reason === 'TRIAL_USED';
+        const limitBy = onTrial ? plan.trialLimitBy : plan.paidLimitBy;
+        const trial = trialUsed && onTrial
             ? {
                 transactions: {
                     used: trialUsed.transactions,
@@ -126,7 +168,14 @@ let SubscriptionService = SubscriptionService_1 = class SubscriptionService {
             }
             : null;
         let monthly = null;
-        if (access.limited === 'MONTHLY') {
+        let cost = onTrial && trialCost ? { ...trialCost, resetsAt: null } : null;
+        if (access.limited === 'MONTHLY' && limitBy === 'COST') {
+            cost = {
+                ...(0, entitlement_util_1.costUsage)(await this.costSince(customerId, (0, entitlement_util_1.monthStart)()), Number(sub.costLimitUsd ?? plan.monthlyCostUsd), plan.warnPercent),
+                resetsAt: (0, entitlement_util_1.nextMonthStart)().toISOString(),
+            };
+        }
+        else if (access.limited === 'MONTHLY') {
             const month = (0, entitlement_util_1.monthOf)();
             const used = await this.monthUsed(customerId, month);
             const limit = sub.transactionLimit ?? plan.monthlyTransactionLimit;
@@ -140,6 +189,8 @@ let SubscriptionService = SubscriptionService_1 = class SubscriptionService {
         }
         return {
             ...access,
+            limitBy,
+            cost,
             trial,
             monthly,
             lockedText: access.active ? null : (0, entitlement_util_1.lockedText)(access.reason, usedUp),
@@ -174,6 +225,38 @@ let SubscriptionService = SubscriptionService_1 = class SubscriptionService {
             callMinutes: calls.reduce((n, c) => n + Math.ceil(Math.max(0, c.durationSec) / 60), 0),
         };
     }
+    async costSince(customerId, since) {
+        const where = { customerId, createdAt: { gte: since } };
+        const [ai, messages, calls] = await Promise.all([
+            this.prisma.aiUsage.aggregate({
+                where: { ...where, feature: { notIn: [...entitlement_util_1.FREE_AI_FEATURES] } },
+                _sum: { costUsd: true },
+            }),
+            this.prisma.commMessage.aggregate({
+                where: { ...where, purpose: { notIn: [...entitlement_util_1.FREE_TEXT_PURPOSES] } },
+                _sum: { costUsd: true },
+            }),
+            this.prisma.commCall.aggregate({
+                where: { ...where, purpose: { not: 'PROSPECT' } },
+                _sum: { costUsd: true },
+            }),
+        ]);
+        return [ai, messages, calls].reduce((n, r) => n + Number(r._sum.costUsd ?? 0), 0);
+    }
+    async costStop(customerId) {
+        try {
+            const s = await this.state(customerId);
+            return s.cost?.reached ? costLimitText(s) : null;
+        }
+        catch {
+            return null;
+        }
+    }
+    async assertUnderCost(customerId) {
+        const message = await this.costStop(customerId);
+        if (message)
+            throw new common_1.HttpException({ statusCode: 429, code: 'COST_LIMIT', message }, common_1.HttpStatus.TOO_MANY_REQUESTS);
+    }
     async monthUsed(customerId, month) {
         const r = await this.prisma.transactionUsage.aggregate({
             where: { customerId, month },
@@ -191,6 +274,8 @@ let SubscriptionService = SubscriptionService_1 = class SubscriptionService {
         const s = await this.state(customerId);
         if (!s.active)
             return 0;
+        if (s.cost)
+            return s.cost.reached ? 0 : Number.POSITIVE_INFINITY;
         if (s.limited === 'TRIAL' && s.trial)
             return Math.max(0, s.trial.transactions.limit - s.trial.transactions.used);
         if (s.limited === 'MONTHLY' && s.monthly)
@@ -206,6 +291,8 @@ let SubscriptionService = SubscriptionService_1 = class SubscriptionService {
         const s = await this.state(customerId);
         if (!s.active)
             return 0;
+        if (s.cost)
+            return s.cost.reached ? 0 : null;
         if (s.limited === 'TRIAL' && s.trial)
             return Math.max(0, s.trial.callMinutes.limit - s.trial.callMinutes.used);
         return null;
@@ -215,6 +302,8 @@ let SubscriptionService = SubscriptionService_1 = class SubscriptionService {
             return true;
         try {
             const s = await this.state(customerId);
+            if (s.cost)
+                return purpose === 'ASSISTANT_REPLY' || !s.cost.reached;
             if (!s.active)
                 return false;
             if (s.limited !== 'TRIAL' || !s.trial)
@@ -270,16 +359,22 @@ let SubscriptionService = SubscriptionService_1 = class SubscriptionService {
                 await this.notify(customerId, 'TRIAL_NOTICE', `Your CYG Finance free trial is over. Subscribe for ${await this.priceLabel()} a month to keep your books, the AI and your bank feeds going: ${this.baseUrl()}/dashboard/subscribe`, 'Your free trial is over');
             return;
         }
-        const m = s.monthly;
+        const m = s.monthly ??
+            (s.cost?.resetsAt
+                ? { ...s.cost, month: (0, entitlement_util_1.monthOf)(), resetsAt: s.cost.resetsAt }
+                : null);
         if (!m)
             return;
+        const spent = 'percent' in m;
         if (m.reached && sub.limitMonth !== m.month) {
             const { count } = await this.prisma.customerSubscription.updateMany({
                 where: { customerId, OR: [{ limitMonth: null }, { limitMonth: { not: m.month } }] },
                 data: { limitMonth: m.month, warnedMonth: m.month },
             });
             if (count)
-                await this.notify(customerId, 'USAGE_LIMIT', `You reached your ${m.limit.toLocaleString('en-US')} transactions for this month on CYG Finance. New statements and bank transactions wait until ${new Date(m.resetsAt).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', month: 'long', day: 'numeric' })}, then they are read by themselves.`, 'Monthly transaction limit reached');
+                await this.notify(customerId, 'USAGE_LIMIT', spent
+                    ? `You've used all of this month's plan on CYG Finance. Your books stay open to see, edit and export; the AI, texts, calls and new statements and bank transactions wait until ${dayText(m.resetsAt)}.`
+                    : `You reached your ${m.limit.toLocaleString('en-US')} transactions for this month on CYG Finance. New statements and bank transactions wait until ${new Date(m.resetsAt).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', month: 'long', day: 'numeric' })}, then they are read by themselves.`, spent ? 'Monthly limit reached' : 'Monthly transaction limit reached');
         }
         else if (m.warn && !m.reached && sub.warnedMonth !== m.month) {
             const { count } = await this.prisma.customerSubscription.updateMany({
@@ -287,7 +382,9 @@ let SubscriptionService = SubscriptionService_1 = class SubscriptionService {
                 data: { warnedMonth: m.month },
             });
             if (count)
-                await this.notify(customerId, 'USAGE_LIMIT', `Heads up: you have used ${m.used.toLocaleString('en-US')} of your ${m.limit.toLocaleString('en-US')} transactions this month on CYG Finance.`, 'Transactions this month');
+                await this.notify(customerId, 'USAGE_LIMIT', spent
+                    ? `Heads up: you have used ${m.percent}% of this month's plan on CYG Finance.`
+                    : `Heads up: you have used ${m.used.toLocaleString('en-US')} of your ${m.limit.toLocaleString('en-US')} transactions this month on CYG Finance.`, spent ? 'Your plan this month' : 'Transactions this month');
         }
     }
     async notify(customerId, purpose, text, subject) {

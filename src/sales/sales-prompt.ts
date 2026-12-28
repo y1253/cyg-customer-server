@@ -110,7 +110,8 @@ export interface PlanPricing {
   currency: string;
   /** "month" */
   interval: string;
-  trial: { transactions: number; texts: number; callMinutes: number };
+  /** null = the trial is limited by cost: there is no count to quote. */
+  trial: { transactions: number; texts: number; callMinutes: number } | null;
 }
 
 /** 2026-11-25: talking to an EXISTING customer whose plan is not active. */
@@ -144,7 +145,9 @@ function pricingLine(p: PlanPricing | null): string {
     return 'Pricing: you do not know it right now — say they can see it on cygfinance.com or ask the team.';
   return (
     `Pricing: one plan, ${priceWords(p)} a ${p.interval}, for everything (every book, the AI on every channel, bank feeds, receipts, reports); cancel anytime. ` +
-    `New accounts start with a free trial, no card needed: ${p.trial.transactions} transactions, ${p.trial.texts} AI texts and ${p.trial.callMinutes} minutes of AI calls. ` +
+    (p.trial
+      ? `New accounts start with a free trial, no card needed: ${p.trial.transactions} transactions, ${p.trial.texts} AI texts and ${p.trial.callMinutes} minutes of AI calls. `
+      : 'New accounts start with a free trial, no card needed (it has a usage limit; do not quote numbers). ') +
     'Never quote any other price or discount.'
   );
 }

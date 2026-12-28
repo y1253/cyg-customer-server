@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { SubscriptionService } from '../billing/subscription.service';
 import { withAiUsage } from '../ai/ai-usage.context';
 import { changeFeed } from '../assistant/change-feed';
 import { Injectable, Logger, Optional } from '@nestjs/common';
@@ -251,7 +252,27 @@ export class AttachmentProcessorService {
     @Optional() private readonly pipeline?: DocumentPipeline,
     /** step9 part 4: the name's split rules split the receipt's items. Optional for specs. */
     @Optional() private readonly splitRules?: SplitRulesService,
+    /** 2026-12-28: files of a customer at their cost limit wait. Optional for specs. */
+    @Optional() private readonly subscriptions?: SubscriptionService,
   ) {}
+
+  /**
+   * Customers with waiting files whose cost limit is used up. Left out of the QUERY, not
+   * skipped after it, so their old files never push everyone else's out of the batch.
+   */
+  private async costStopped(): Promise<number[]> {
+    if (!this.subscriptions) return [];
+    const waiting = await this.prisma.transactionAttachment.findMany({
+      where: { deletedAt: null, status: AttachmentStatus.PENDING },
+      distinct: ['customerId'],
+      select: { customerId: true },
+    });
+    const stopped: number[] = [];
+    for (const { customerId } of waiting)
+      if (await this.subscriptions.costStop(customerId))
+        stopped.push(customerId);
+    return stopped;
+  }
 
   /** Kick the queue now, without waiting. Never throws. */
   processSoon(): void {
@@ -275,9 +296,11 @@ export class AttachmentProcessorService {
 
   private async runSweep(): Promise<void> {
     const now = Date.now();
+    const stopped = await this.costStopped();
     const candidates = await this.prisma.transactionAttachment.findMany({
       where: {
         deletedAt: null,
+        ...(stopped.length && { customerId: { notIn: stopped } }),
         OR: [
           { status: AttachmentStatus.PENDING },
           {
@@ -734,6 +757,15 @@ export class AttachmentProcessorService {
    */
   async waitUntilRead(ids: number[], timeoutMs = 90_000): Promise<boolean> {
     if (!ids.length) return true;
+    if (this.subscriptions) {
+      const file = await this.prisma.transactionAttachment.findFirst({
+        where: { id: { in: ids } },
+        select: { customerId: true },
+      });
+      // Not read before the reset: nothing to wait for.
+      if (file && (await this.subscriptions.costStop(file.customerId)))
+        return false;
+    }
     this.processSoon();
     const until = Date.now() + timeoutMs;
     for (;;) {
