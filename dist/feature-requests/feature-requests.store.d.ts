@@ -16,6 +16,8 @@ export declare function featureStatusText(status: string, summary: string, note:
     link?: string | null;
 }): string;
 export declare function featureCommentText(summary: string, comments: readonly string[], link: string | null): string;
+export declare function featureChatText(summary: string, texts: readonly string[], link: string | null): string;
+export declare const FEATURE_CHAT_SUBJECT = "A message from our team \u2014 reply on your request";
 export declare const FEATURE_COMMENT_SUBJECT = "A message from our team about your request";
 export declare function featureStatusSubject(status: string): string;
 export declare function requestsPerDay(): number;

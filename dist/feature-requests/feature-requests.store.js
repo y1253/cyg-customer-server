@@ -1,11 +1,12 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.REQUEST_CONTACT_METHODS = exports.TYPED_WINDOW_MS = exports.FEATURE_COMMENT_SUBJECT = exports.MESSAGE_STATUSES = exports.REQUEST_MAX = exports.SUMMARY_MAX = exports.DEDUPE_MS = exports.INCOMPLETE_STATUSES = exports.FEATURE_TYPES = exports.FEATURE_STATUSES = void 0;
+exports.REQUEST_CONTACT_METHODS = exports.TYPED_WINDOW_MS = exports.FEATURE_COMMENT_SUBJECT = exports.FEATURE_CHAT_SUBJECT = exports.MESSAGE_STATUSES = exports.REQUEST_MAX = exports.SUMMARY_MAX = exports.DEDUPE_MS = exports.INCOMPLETE_STATUSES = exports.FEATURE_TYPES = exports.FEATURE_STATUSES = void 0;
 exports.cleanType = cleanType;
 exports.cleanSummary = cleanSummary;
 exports.requestLink = requestLink;
 exports.featureStatusText = featureStatusText;
 exports.featureCommentText = featureCommentText;
+exports.featureChatText = featureChatText;
 exports.featureStatusSubject = featureStatusSubject;
 exports.requestsPerDay = requestsPerDay;
 exports.mayAddRequest = mayAddRequest;
@@ -41,7 +42,7 @@ exports.MESSAGE_STATUSES = [
     'DECLINED',
 ];
 function requestLink(base, requestId) {
-    return `${base.replace(/\/+$/, '')}/dashboard/building-together?request=${requestId}`;
+    return `${base.replace(/\/+$/, '')}/dashboard/building-together?request=${requestId}&chat=1`;
 }
 function quoted(comments) {
     return comments.map((c) => `"${c.trim().replace(/\s+/g, ' ')}"`).join(' ');
@@ -51,7 +52,7 @@ function featureStatusText(status, summary, note, more = {}) {
     const comments = (more.comments ?? []).filter((c) => c.trim());
     const tail = (extra ? ` From the team: ${extra}` : '') +
         (comments.length ? ` Message from the team: ${quoted(comments)}` : '') +
-        (more.link ? ` See it here: ${more.link}` : '');
+        (more.link ? ` Reply or see it here: ${more.link}` : '');
     switch (status) {
         case 'VIEWED':
             return `CYG Finance: our team has seen your request — ${summary}. We'll let you know when it moves forward.${tail}`;
@@ -65,8 +66,13 @@ function featureStatusText(status, summary, note, more = {}) {
 }
 function featureCommentText(summary, comments, link) {
     return (`CYG Finance: our team wrote about your request — ${summary}: ${quoted(comments)}` +
-        (link ? ` See it here: ${link}` : ''));
+        (link ? ` Reply or see it here: ${link}` : ''));
 }
+function featureChatText(summary, texts, link) {
+    return (`CYG Finance: a message from our team about your request — ${summary}: ${quoted(texts)}` +
+        (link ? ` Reply here: ${link}` : ''));
+}
+exports.FEATURE_CHAT_SUBJECT = 'A message from our team — reply on your request';
 exports.FEATURE_COMMENT_SUBJECT = 'A message from our team about your request';
 function featureStatusSubject(status) {
     switch (status) {

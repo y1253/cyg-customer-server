@@ -87,6 +87,7 @@ type Notify = (
   status: string | null,
   noCall?: boolean,
   comments?: string[],
+  chat?: string[],
 ) => Promise<string | null>;
 const notifyOf = (s: FeatureRequestsService) =>
   (s as unknown as { notify: Notify }).notify.bind(s);
@@ -180,7 +181,7 @@ describe('a status update by the request’s method', () => {
     expect(messenger.send).toHaveBeenCalledWith(
       expect.objectContaining({
         channel: 'SMS',
-        body: 'CYG Finance: our team wrote about your request — GST filing: "Fixed on Monday" See it here: https://cygfinance.com/dashboard/building-together?request=9',
+        body: 'CYG Finance: our team wrote about your request — GST filing: "Fixed on Monday" Reply or see it here: https://cygfinance.com/dashboard/building-together?request=9&chat=1',
       }),
     );
   });
@@ -195,7 +196,21 @@ describe('a status update by the request’s method', () => {
     expect(schedules.email).toHaveBeenCalledWith(
       'a@b.c',
       expect.objectContaining({
-        text: expect.stringMatching(/See it here: https:\/\/cygfinance\.com\/dashboard\/building-together\?request=9$/),
+        text: expect.stringMatching(/Reply or see it here: https:\/\/cygfinance\.com\/dashboard\/building-together\?request=9&chat=1$/),
+      }),
+    );
+  });
+
+  it('step11 (2026-12-28): a private team message is texted with the reply link, never phoned', async () => {
+    const { service, messenger, voice } = setup({});
+    expect(
+      await notifyOf(service)(link('CALL'), null, true, [], ['Does it work now?']),
+    ).toBeNull();
+    expect(voice.callCustomer).not.toHaveBeenCalled();
+    expect(messenger.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: 'SMS',
+        body: 'CYG Finance: a message from our team about your request — GST filing: "Does it work now?" Reply here: https://cygfinance.com/dashboard/building-together?request=9&chat=1',
       }),
     );
   });

@@ -17,6 +17,7 @@ const common_1 = require("@nestjs/common");
 const platform_express_1 = require("@nestjs/platform-express");
 const customer_jwt_guard_1 = require("../customer-auth/customer-jwt.guard");
 const create_feature_request_dto_1 = require("./dto/create-feature-request.dto");
+const send_request_chat_dto_1 = require("./dto/send-request-chat.dto");
 const set_request_contact_dto_1 = require("./dto/set-request-contact.dto");
 const feature_requests_service_1 = require("./feature-requests.service");
 const request_attachments_1 = require("./request-attachments");
@@ -54,6 +55,12 @@ let FeatureRequestsController = class FeatureRequestsController {
     }
     setContact(req, id, dto) {
         return this.requests.setContact(req.user.customerId, id, dto.method ?? null);
+    }
+    chat(req, id) {
+        return this.requests.chatForCustomer(req.user.customerId, id);
+    }
+    sendChat(req, id, dto) {
+        return this.requests.sendChatForCustomer(req.user.customerId, id, dto.text);
     }
     remove(req, id) {
         return this.requests.removeForCustomer(req.user.customerId, id);
@@ -125,6 +132,25 @@ __decorate([
     __metadata("design:paramtypes", [Object, Number, set_request_contact_dto_1.SetRequestContactDto]),
     __metadata("design:returntype", Promise)
 ], FeatureRequestsController.prototype, "setContact", null);
+__decorate([
+    (0, common_1.Get)(':id/chat'),
+    (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number]),
+    __metadata("design:returntype", Promise)
+], FeatureRequestsController.prototype, "chat", null);
+__decorate([
+    (0, common_1.Post)(':id/chat'),
+    (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Number, send_request_chat_dto_1.SendRequestChatDto]),
+    __metadata("design:returntype", Promise)
+], FeatureRequestsController.prototype, "sendChat", null);
 __decorate([
     (0, common_1.Delete)(':id'),
     (0, common_1.UseGuards)(customer_jwt_guard_1.CustomerJwtGuard),

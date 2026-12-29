@@ -51,10 +51,11 @@ export const MESSAGE_STATUSES: readonly string[] = [
 
 /**
  * step8 (2026-12-20, request #36): the page that opens ONE request on Building together
- * (`base` = PUBLIC_BASE_URL). Every update message ends with it.
+ * (`base` = PUBLIC_BASE_URL). Every update message ends with it. step11 (2026-12-28): it opens
+ * the request's private chat (`&chat=1`), where they reply to the team.
  */
 export function requestLink(base: string, requestId: number): string {
-  return `${base.replace(/\/+$/, '')}/dashboard/building-together?request=${requestId}`;
+  return `${base.replace(/\/+$/, '')}/dashboard/building-together?request=${requestId}&chat=1`;
 }
 
 /** The team's comments, quoted ("…" "…"). */
@@ -75,7 +76,7 @@ export function featureStatusText(
   const tail =
     (extra ? ` From the team: ${extra}` : '') +
     (comments.length ? ` Message from the team: ${quoted(comments)}` : '') +
-    (more.link ? ` See it here: ${more.link}` : '');
+    (more.link ? ` Reply or see it here: ${more.link}` : '');
   switch (status) {
     case 'VIEWED':
       return `CYG Finance: our team has seen your request — ${summary}. We'll let you know when it moves forward.${tail}`;
@@ -96,9 +97,26 @@ export function featureCommentText(
 ): string {
   return (
     `CYG Finance: our team wrote about your request — ${summary}: ${quoted(comments)}` +
-    (link ? ` See it here: ${link}` : '')
+    (link ? ` Reply or see it here: ${link}` : '')
   );
 }
+
+/**
+ * step11 (2026-12-28): a PRIVATE message from the team to this one customer (their request's
+ * chat), with the link where they answer.
+ */
+export function featureChatText(
+  summary: string,
+  texts: readonly string[],
+  link: string | null,
+): string {
+  return (
+    `CYG Finance: a message from our team about your request — ${summary}: ${quoted(texts)}` +
+    (link ? ` Reply here: ${link}` : '')
+  );
+}
+
+export const FEATURE_CHAT_SUBJECT = 'A message from our team — reply on your request';
 
 export const FEATURE_COMMENT_SUBJECT = 'A message from our team about your request';
 

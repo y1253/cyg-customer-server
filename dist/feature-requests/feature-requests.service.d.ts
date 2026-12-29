@@ -52,6 +52,14 @@ export interface FeatureRequestView {
     writing: boolean;
     videos: RequestVideoView[];
     attachments: RequestAttachmentView[];
+    chatCount: number;
+    chatUnread: number;
+}
+export interface RequestChatMessageView {
+    id: number;
+    direction: 'IN' | 'OUT';
+    text: string;
+    createdAt: string;
 }
 export declare function removablePieceKeys(pieces: {
     videoKey: string | null;
@@ -76,6 +84,10 @@ export declare class FeatureRequestsService implements OnModuleInit {
     private claimComments;
     onModuleInit(): void;
     listForCustomer(customerId: number): Promise<FeatureRequestView[]>;
+    private chatSummaries;
+    private ownLink;
+    chatForCustomer(customerId: number, requestId: number): Promise<RequestChatMessageView[]>;
+    sendChatForCustomer(customerId: number, requestId: number, text: string): Promise<RequestChatMessageView[]>;
     createForCustomer(customerId: number, input: {
         summary: string;
         request?: string;
@@ -104,6 +116,7 @@ export declare class FeatureRequestsService implements OnModuleInit {
     streamVideo(videoId: number, token: string, range: string | undefined, res: Response): Promise<void>;
     tick(): Promise<void>;
     private commentTick;
+    private chatTick;
     private notify;
     private sendTo;
     private callMissed;

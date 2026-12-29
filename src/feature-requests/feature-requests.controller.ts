@@ -21,10 +21,12 @@ import type { Request, Response } from 'express';
 import { CustomerJwtGuard } from '../customer-auth/customer-jwt.guard';
 import type { CustomerRequestUser } from '../customer-auth/customer-jwt.strategy';
 import { CreateFeatureRequestDto } from './dto/create-feature-request.dto';
+import { SendRequestChatDto } from './dto/send-request-chat.dto';
 import { SetRequestContactDto } from './dto/set-request-contact.dto';
 import {
   FeatureRequestsService,
   type FeatureRequestView,
+  type RequestChatMessageView,
 } from './feature-requests.service';
 import {
   MAX_FILES_PER_LINK,
@@ -131,6 +133,26 @@ export class FeatureRequestsController {
       id,
       dto.method ?? null,
     );
+  }
+
+  /** step11 (2026-12-28): their private chat with the team on a request they asked. */
+  @Get(':id/chat')
+  @UseGuards(CustomerJwtGuard)
+  chat(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<RequestChatMessageView[]> {
+    return this.requests.chatForCustomer(req.user.customerId, id);
+  }
+
+  @Post(':id/chat')
+  @UseGuards(CustomerJwtGuard)
+  sendChat(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SendRequestChatDto,
+  ): Promise<RequestChatMessageView[]> {
+    return this.requests.sendChatForCustomer(req.user.customerId, id, dto.text);
   }
 
   /** The only one who asked → the request goes; else only their link. */

@@ -26,7 +26,9 @@ import { spokenScript } from '../voice/voice.util';
 import {
   cleanSummary,
   defaultContactMethod,
+  FEATURE_CHAT_SUBJECT,
   FEATURE_COMMENT_SUBJECT,
+  featureChatText,
   featureCommentText,
   featureStatusSubject,
   featureStatusText,
@@ -113,6 +115,18 @@ export interface FeatureRequestView {
   videos: RequestVideoView[];
   /** 2026-12-13: the files THEY attached to it (never anyone else's). */
   attachments: RequestAttachmentView[];
+  /** step11 (2026-12-28): their private chat with the team — messages, the team's unread ones. */
+  chatCount: number;
+  chatUnread: number;
+}
+
+/** step11 (2026-12-28): one message of a customer's private chat on a request. */
+export interface RequestChatMessageView {
+  id: number;
+  /** IN = they wrote, OUT = the team. */
+  direction: 'IN' | 'OUT';
+  text: string;
+  createdAt: string;
 }
 
 const BATCH = 20;
@@ -175,6 +189,7 @@ function toView(
   book: string | null,
   defaultContact: RequestContactMethod,
   videos: RequestVideoView[],
+  chat: { count: number; unread: number } = { count: 0, unread: 0 },
 ): FeatureRequestView {
   const r = l.featureRequest;
   return {
@@ -204,6 +219,8 @@ function toView(
     writing: false,
     videos,
     attachments: l.attachments,
+    chatCount: chat.count,
+    chatUnread: chat.unread,
   };
 }
 
@@ -239,6 +256,8 @@ function writingView(
     writing: true,
     videos: [],
     attachments: [],
+    chatCount: 0,
+    chatUnread: 0,
   };
 }
 
@@ -359,6 +378,7 @@ export class FeatureRequestsService implements OnModuleInit {
       list.push({ id: v.id, status: v.status });
       videosOf.set(v.featureRequestId, list);
     }
+    const chats = await this.chatSummaries(links.map((l) => l.id));
     const defaultContact = defaultContactMethod(
       customer?.preferredContact ?? null,
     );
@@ -370,9 +390,85 @@ export class FeatureRequestsService implements OnModuleInit {
           l.bookId !== null ? (bookName.get(l.bookId) ?? null) : null,
           defaultContact,
           videosOf.get(l.featureRequestId) ?? [],
+          chats.get(l.id),
         ),
       ),
     ];
+  }
+
+  /** step11 (2026-12-28): per link, the chat's size and the team's messages not seen yet. */
+  private async chatSummaries(
+    linkIds: number[],
+  ): Promise<Map<number, { count: number; unread: number }>> {
+    const out = new Map<number, { count: number; unread: number }>();
+    if (!linkIds.length) return out;
+    const rows = await this.prisma.requestChat.findMany({
+      where: { featureRequestCustomerId: { in: linkIds }, deletedAt: null },
+      select: { featureRequestCustomerId: true, direction: true, askerReadAt: true },
+    });
+    for (const r of rows) {
+      const s = out.get(r.featureRequestCustomerId) ?? { count: 0, unread: 0 };
+      s.count += 1;
+      if (r.direction === 'OUT' && !r.askerReadAt) s.unread += 1;
+      out.set(r.featureRequestCustomerId, s);
+    }
+    return out;
+  }
+
+  private async ownLink(customerId: number, requestId: number) {
+    const l = await this.prisma.featureRequestCustomer.findFirst({
+      where: { customerId, featureRequestId: requestId },
+      select: { id: true, featureRequestId: true },
+    });
+    if (!l) throw new NotFoundException('Request not found');
+    return l;
+  }
+
+  /**
+   * step11 (2026-12-28): their private chat with the team on a request they asked (else 404).
+   * Opening it marks the team's messages seen. The team's names are never shown.
+   */
+  async chatForCustomer(
+    customerId: number,
+    requestId: number,
+  ): Promise<RequestChatMessageView[]> {
+    const l = await this.ownLink(customerId, requestId);
+    await this.prisma.requestChat.updateMany({
+      where: { featureRequestCustomerId: l.id, direction: 'OUT', askerReadAt: null },
+      data: { askerReadAt: new Date() },
+    });
+    const rows = await this.prisma.requestChat.findMany({
+      where: { featureRequestCustomerId: l.id, deletedAt: null },
+      orderBy: { id: 'asc' },
+      select: { id: true, direction: true, text: true, createdAt: true },
+    });
+    return rows.map((r) => ({
+      id: r.id,
+      direction: r.direction === 'OUT' ? 'OUT' : 'IN',
+      text: r.text,
+      createdAt: r.createdAt.toISOString(),
+    }));
+  }
+
+  /** step11 (2026-12-28): the customer writes to the team. The internal API tells the admins. */
+  async sendChatForCustomer(
+    customerId: number,
+    requestId: number,
+    text: string,
+  ): Promise<RequestChatMessageView[]> {
+    const clean = text.trim().slice(0, 4000);
+    if (!clean) throw new BadRequestException('Write a message first');
+    const l = await this.ownLink(customerId, requestId);
+    await this.prisma.requestChat.create({
+      data: {
+        featureRequestId: l.featureRequestId,
+        featureRequestCustomerId: l.id,
+        customerId,
+        direction: 'IN',
+        text: clean,
+      },
+    });
+    return this.chatForCustomer(customerId, requestId);
   }
 
   /** A request the customer typed on Building together or the bug button. */
@@ -816,6 +912,7 @@ export class FeatureRequestsService implements OnModuleInit {
         }
       }
       await this.commentTick();
+      await this.chatTick();
     } catch (err) {
       this.logger.error(
         `feature request tick failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -872,6 +969,71 @@ export class FeatureRequestsService implements OnModuleInit {
   }
 
   /**
+   * step11 (2026-12-28): the team's PRIVATE messages to one customer (`RequestChat` OUT, not
+   * sent yet) go out by their contact method — never a call (text, else email), like comments —
+   * with the link where they reply. Claimed (`notifiedAt`) before sending; a failure lands in
+   * those rows' `notifyError`.
+   */
+  private async chatTick(): Promise<void> {
+    const due = await this.prisma.requestChat.findMany({
+      where: {
+        direction: 'OUT',
+        customerId: { not: null },
+        notifiedAt: null,
+        notifyError: null,
+        deletedAt: null,
+      },
+      orderBy: { id: 'asc' },
+      take: BATCH * 5,
+      select: { id: true, featureRequestCustomerId: true },
+    });
+    const byLink = new Map<number, number[]>();
+    for (const d of due) {
+      const ids = byLink.get(d.featureRequestCustomerId) ?? [];
+      ids.push(d.id);
+      byLink.set(d.featureRequestCustomerId, ids);
+    }
+    for (const [linkId, ids] of byLink) {
+      const stamp = new Date();
+      const claimed = await this.prisma.requestChat.updateMany({
+        where: { id: { in: ids }, notifiedAt: null },
+        data: { notifiedAt: stamp },
+      });
+      if (!claimed.count) continue;
+      const rows = await this.prisma.requestChat.findMany({
+        where: { id: { in: ids }, notifiedAt: stamp },
+        orderBy: { id: 'asc' },
+        select: { id: true, text: true },
+      });
+      if (!rows.length) continue;
+      const l = await this.prisma.featureRequestCustomer.findUnique({
+        where: { id: linkId },
+        include: NOTIFY_INCLUDE,
+      });
+      if (!l) continue;
+      const error = await this.notify(
+        l,
+        null,
+        true,
+        [],
+        rows.map((r) => r.text),
+      ).catch((err: unknown) =>
+        err instanceof Error ? err.message : String(err),
+      );
+      const tag = `feature request #${l.featureRequestId} (customer ${l.customerId}, chat)`;
+      if (error) {
+        this.logger.warn(`${tag} not sent: ${error}`);
+        await this.prisma.requestChat.updateMany({
+          where: { id: { in: rows.map((r) => r.id) } },
+          data: { notifyError: error.slice(0, 512) },
+        });
+      } else {
+        this.logger.log(`${tag}: customer told`);
+      }
+    }
+  }
+
+  /**
    * null = sent, else why not. 2026-12-13: by the request's own contact method (else the
    * account's), falling back down `statusTargets` — a call that cannot be placed is a text, a
    * text that is refused an email. `noCall` = a status call just went unanswered.
@@ -882,6 +1044,8 @@ export class FeatureRequestsService implements OnModuleInit {
     status: string | null,
     noCall = false,
     comments: readonly string[] = [],
+    /** step11 (2026-12-28): the team's private messages to THIS customer (a chat message). */
+    chat: readonly string[] = [],
   ): Promise<string | null> {
     // 2026-12-13: a staff member's link (internal app) is never messaged.
     const customerId = l.customerId;
@@ -916,7 +1080,9 @@ export class FeatureRequestsService implements OnModuleInit {
     // step8 (2026-12-20): written messages end with the request's link; a call says the
     // same without it (a URL read aloud helps nobody).
     const textOf = (link: string | null) =>
-      status === null
+      chat.length
+        ? featureChatText(l.featureRequest.summary, chat, link)
+        : status === null
         ? featureCommentText(l.featureRequest.summary, comments, link)
         : featureStatusText(
             status,
@@ -926,8 +1092,11 @@ export class FeatureRequestsService implements OnModuleInit {
           );
     const link = this.linkTo(l.featureRequestId);
     const message = {
-      subject:
-        status === null ? FEATURE_COMMENT_SUBJECT : featureStatusSubject(status),
+      subject: chat.length
+        ? FEATURE_CHAT_SUBJECT
+        : status === null
+          ? FEATURE_COMMENT_SUBJECT
+          : featureStatusSubject(status),
       text: textOf(link),
       spoken: textOf(null),
     };

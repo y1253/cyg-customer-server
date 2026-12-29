@@ -67,7 +67,7 @@ function removablePieceKeys(pieces) {
 function contactOf(raw) {
     return raw === 'CALL' || raw === 'SMS' || raw === 'EMAIL' ? raw : null;
 }
-function toView(l, book, defaultContact, videos) {
+function toView(l, book, defaultContact, videos, chat = { count: 0, unread: 0 }) {
     const r = l.featureRequest;
     return {
         id: r.id,
@@ -96,6 +96,8 @@ function toView(l, book, defaultContact, videos) {
         writing: false,
         videos,
         attachments: l.attachments,
+        chatCount: chat.count,
+        chatUnread: chat.unread,
     };
 }
 function writingView(s, defaultContact) {
@@ -122,6 +124,8 @@ function writingView(s, defaultContact) {
         writing: true,
         videos: [],
         attachments: [],
+        chatCount: 0,
+        chatUnread: 0,
     };
 }
 let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsService {
@@ -220,11 +224,72 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             list.push({ id: v.id, status: v.status });
             videosOf.set(v.featureRequestId, list);
         }
+        const chats = await this.chatSummaries(links.map((l) => l.id));
         const defaultContact = (0, feature_requests_store_1.defaultContactMethod)(customer?.preferredContact ?? null);
         return [
             ...recording.map((s) => writingView(s, defaultContact)),
-            ...links.map((l) => toView(l, l.bookId !== null ? (bookName.get(l.bookId) ?? null) : null, defaultContact, videosOf.get(l.featureRequestId) ?? [])),
+            ...links.map((l) => toView(l, l.bookId !== null ? (bookName.get(l.bookId) ?? null) : null, defaultContact, videosOf.get(l.featureRequestId) ?? [], chats.get(l.id))),
         ];
+    }
+    async chatSummaries(linkIds) {
+        const out = new Map();
+        if (!linkIds.length)
+            return out;
+        const rows = await this.prisma.requestChat.findMany({
+            where: { featureRequestCustomerId: { in: linkIds }, deletedAt: null },
+            select: { featureRequestCustomerId: true, direction: true, askerReadAt: true },
+        });
+        for (const r of rows) {
+            const s = out.get(r.featureRequestCustomerId) ?? { count: 0, unread: 0 };
+            s.count += 1;
+            if (r.direction === 'OUT' && !r.askerReadAt)
+                s.unread += 1;
+            out.set(r.featureRequestCustomerId, s);
+        }
+        return out;
+    }
+    async ownLink(customerId, requestId) {
+        const l = await this.prisma.featureRequestCustomer.findFirst({
+            where: { customerId, featureRequestId: requestId },
+            select: { id: true, featureRequestId: true },
+        });
+        if (!l)
+            throw new common_1.NotFoundException('Request not found');
+        return l;
+    }
+    async chatForCustomer(customerId, requestId) {
+        const l = await this.ownLink(customerId, requestId);
+        await this.prisma.requestChat.updateMany({
+            where: { featureRequestCustomerId: l.id, direction: 'OUT', askerReadAt: null },
+            data: { askerReadAt: new Date() },
+        });
+        const rows = await this.prisma.requestChat.findMany({
+            where: { featureRequestCustomerId: l.id, deletedAt: null },
+            orderBy: { id: 'asc' },
+            select: { id: true, direction: true, text: true, createdAt: true },
+        });
+        return rows.map((r) => ({
+            id: r.id,
+            direction: r.direction === 'OUT' ? 'OUT' : 'IN',
+            text: r.text,
+            createdAt: r.createdAt.toISOString(),
+        }));
+    }
+    async sendChatForCustomer(customerId, requestId, text) {
+        const clean = text.trim().slice(0, 4000);
+        if (!clean)
+            throw new common_1.BadRequestException('Write a message first');
+        const l = await this.ownLink(customerId, requestId);
+        await this.prisma.requestChat.create({
+            data: {
+                featureRequestId: l.featureRequestId,
+                featureRequestCustomerId: l.id,
+                customerId,
+                direction: 'IN',
+                text: clean,
+            },
+        });
+        return this.chatForCustomer(customerId, requestId);
     }
     async createForCustomer(customerId, input, files = []) {
         let filed;
@@ -562,6 +627,7 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
                 }
             }
             await this.commentTick();
+            await this.chatTick();
         }
         catch (err) {
             this.logger.error(`feature request tick failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -603,7 +669,61 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
             }
         }
     }
-    async notify(l, status, noCall = false, comments = []) {
+    async chatTick() {
+        const due = await this.prisma.requestChat.findMany({
+            where: {
+                direction: 'OUT',
+                customerId: { not: null },
+                notifiedAt: null,
+                notifyError: null,
+                deletedAt: null,
+            },
+            orderBy: { id: 'asc' },
+            take: BATCH * 5,
+            select: { id: true, featureRequestCustomerId: true },
+        });
+        const byLink = new Map();
+        for (const d of due) {
+            const ids = byLink.get(d.featureRequestCustomerId) ?? [];
+            ids.push(d.id);
+            byLink.set(d.featureRequestCustomerId, ids);
+        }
+        for (const [linkId, ids] of byLink) {
+            const stamp = new Date();
+            const claimed = await this.prisma.requestChat.updateMany({
+                where: { id: { in: ids }, notifiedAt: null },
+                data: { notifiedAt: stamp },
+            });
+            if (!claimed.count)
+                continue;
+            const rows = await this.prisma.requestChat.findMany({
+                where: { id: { in: ids }, notifiedAt: stamp },
+                orderBy: { id: 'asc' },
+                select: { id: true, text: true },
+            });
+            if (!rows.length)
+                continue;
+            const l = await this.prisma.featureRequestCustomer.findUnique({
+                where: { id: linkId },
+                include: NOTIFY_INCLUDE,
+            });
+            if (!l)
+                continue;
+            const error = await this.notify(l, null, true, [], rows.map((r) => r.text)).catch((err) => err instanceof Error ? err.message : String(err));
+            const tag = `feature request #${l.featureRequestId} (customer ${l.customerId}, chat)`;
+            if (error) {
+                this.logger.warn(`${tag} not sent: ${error}`);
+                await this.prisma.requestChat.updateMany({
+                    where: { id: { in: rows.map((r) => r.id) } },
+                    data: { notifyError: error.slice(0, 512) },
+                });
+            }
+            else {
+                this.logger.log(`${tag}: customer told`);
+            }
+        }
+    }
+    async notify(l, status, noCall = false, comments = [], chat = []) {
         const customerId = l.customerId;
         if (customerId === null)
             return 'A staff request is never messaged.';
@@ -630,12 +750,18 @@ let FeatureRequestsService = FeatureRequestsService_1 = class FeatureRequestsSer
         });
         if (!targets.length)
             return 'No email address or phone number to send to.';
-        const textOf = (link) => status === null
-            ? (0, feature_requests_store_1.featureCommentText)(l.featureRequest.summary, comments, link)
-            : (0, feature_requests_store_1.featureStatusText)(status, l.featureRequest.summary, l.featureRequest.staffNote, { comments, link });
+        const textOf = (link) => chat.length
+            ? (0, feature_requests_store_1.featureChatText)(l.featureRequest.summary, chat, link)
+            : status === null
+                ? (0, feature_requests_store_1.featureCommentText)(l.featureRequest.summary, comments, link)
+                : (0, feature_requests_store_1.featureStatusText)(status, l.featureRequest.summary, l.featureRequest.staffNote, { comments, link });
         const link = this.linkTo(l.featureRequestId);
         const message = {
-            subject: status === null ? feature_requests_store_1.FEATURE_COMMENT_SUBJECT : (0, feature_requests_store_1.featureStatusSubject)(status),
+            subject: chat.length
+                ? feature_requests_store_1.FEATURE_CHAT_SUBJECT
+                : status === null
+                    ? feature_requests_store_1.FEATURE_COMMENT_SUBJECT
+                    : (0, feature_requests_store_1.featureStatusSubject)(status),
             text: textOf(link),
             spoken: textOf(null),
         };

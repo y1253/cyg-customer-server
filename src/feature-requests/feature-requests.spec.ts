@@ -274,14 +274,14 @@ describe('feature request helpers', () => {
 
   it('step8 (2026-12-20): status and comment messages carry the comments and end with the link', () => {
     const link = requestLink('https://cygfinance.com/', 36);
-    expect(link).toBe('https://cygfinance.com/dashboard/building-together?request=36');
+    expect(link).toBe('https://cygfinance.com/dashboard/building-together?request=36&chat=1');
     expect(
       featureStatusText('PLANNED', 'GST filing', null, { comments: ['Next week'], link }),
-    ).toMatch(/Message from the team: "Next week" See it here: https:\/\/cygfinance\.com\/dashboard\/building-together\?request=36$/);
+    ).toMatch(/Message from the team: "Next week" Reply or see it here: https:\/\/cygfinance\.com\/dashboard\/building-together\?request=36&chat=1$/);
     expect(featureCommentText('GST filing', ['One', ' Two\nlines '], link)).toBe(
-      `CYG Finance: our team wrote about your request — GST filing: "One" "Two lines" See it here: ${link}`,
+      `CYG Finance: our team wrote about your request — GST filing: "One" "Two lines" Reply or see it here: ${link}`,
     );
-    expect(featureCommentText('GST filing', ['One'], null)).not.toContain('See it here');
+    expect(featureCommentText('GST filing', ['One'], null)).not.toContain('see it here');
   });
 
   it('defaultContactMethod maps the account choice (WhatsApp = a text, none = email)', () => {
