@@ -30,10 +30,13 @@ export async function loadOpeningStatements(
 > {
   // DONE = in the ledger. NEEDS_REVIEW = not in it, but still links the starting-balance
   // chain (`openingRows` bridges) — handed back on the side, so no other reader sees it.
+  // 2026-12-30: a statement whose every row was already in the books (`duplicateOfStatementId`)
+  // posts nothing and is a copy of another one — it is no link in the chain.
   const where = (status: StatementStatus) => ({
     ...scopeWhere(scope),
     deletedAt: null,
     status,
+    duplicateOfStatementId: null,
   });
   const read = {
     ...scopeWhere(scope),
@@ -43,11 +46,11 @@ export async function loadOpeningStatements(
   const [statements, review, sums, currencies] = await Promise.all([
     prisma.bankStatement.findMany({
       where: where(StatementStatus.DONE),
-      select: OPENING_STATEMENT_SELECT,
+      select: { ...OPENING_STATEMENT_SELECT, duplicateNet: true },
     }),
     prisma.bankStatement.findMany({
       where: where(StatementStatus.NEEDS_REVIEW),
-      select: OPENING_STATEMENT_SELECT,
+      select: { ...OPENING_STATEMENT_SELECT, duplicateNet: true },
     }),
     prisma.bankTransaction.groupBy({
       by: ['statementId'],
@@ -60,12 +63,14 @@ export async function loadOpeningStatements(
   const netOf = new Map(
     sums.map((s) => [s.statementId, Number(s._sum.amount ?? 0)]),
   );
-  const view = (s: (typeof statements)[number]) => ({
+  // 2026-12-30: the rows skipped as already in the books (`duplicateNet`) still count in
+  // the statement's own net — its balances were printed with them.
+  const view = ({ duplicateNet, ...s }: (typeof statements)[number]) => ({
     ...s,
     currency: effectiveCurrency(s, currencies),
     openingBalance: num(s.openingBalance),
     closingBalance: num(s.closingBalance),
-    net: netOf.get(s.id) ?? 0,
+    net: (netOf.get(s.id) ?? 0) + Number(duplicateNet ?? 0),
   });
   const done = statements.map(view);
   const bridges = review.map(view);

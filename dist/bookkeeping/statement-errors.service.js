@@ -253,6 +253,7 @@ let StatementErrorsService = StatementErrorsService_1 = class StatementErrorsSer
             rowsOf.set(t.statementId, list);
         }
         const byId = new Map(rows.map((r) => [r.id, r]));
+        const whole = (id) => rowsOf.has(id) && byId.get(id)?.duplicateNet == null;
         const out = new Map();
         for (const r of rows) {
             const start = starts.get(r.id);
@@ -270,10 +271,10 @@ let StatementErrorsService = StatementErrorsService_1 = class StatementErrorsSer
                 reason,
                 rechecked: r.chainRereadAt !== null && previous?.chainRereadAt != null,
                 rechecking: rereading,
-                printedEnding: rowsOf.has(r.id)
+                printedEnding: whole(r.id)
                     ? (0, statement_problem_util_1.printedEnding)(rowsOf.get(r.id), r.accountKind === 'CREDIT_CARD')
                     : undefined,
-                previousPrinted: previous && rowsOf.has(previous.id)
+                previousPrinted: previous && whole(previous.id)
                     ? (0, statement_problem_util_1.printedEnding)(rowsOf.get(previous.id), previous.accountKind === 'CREDIT_CARD')
                     : undefined,
                 startDerived: start?.derived,

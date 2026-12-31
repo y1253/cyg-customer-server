@@ -912,6 +912,16 @@ export class BookkeepingController {
     return this.bookkeeping.retry(scope, id);
   }
 
+  /** 2026-12-30: post a row that was skipped as already in the books (`keepDuplicate`). */
+  @Post('statements/:id/duplicates/:index/keep')
+  keepDuplicate(
+    @Book() scope: BookScope,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('index', ParseIntPipe) index: number,
+  ): Promise<StatementView> {
+    return this.bookkeeping.keepDuplicate(scope, id, index);
+  }
+
   @Delete('statements/:id')
   @HttpCode(204)
   remove(

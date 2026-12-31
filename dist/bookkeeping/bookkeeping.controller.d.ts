@@ -136,6 +136,7 @@ export declare class BookkeepingController {
         queued: number;
     }>;
     retry(scope: BookScope, id: number): Promise<StatementView>;
+    keepDuplicate(scope: BookScope, id: number, index: number): Promise<StatementView>;
     remove(scope: BookScope, id: number): Promise<void>;
     export(scope: BookScope, format: string, res: Response): Promise<StreamableFile>;
     reports(scope: BookScope, q: ReportsQueryDto): Promise<ReportsView>;

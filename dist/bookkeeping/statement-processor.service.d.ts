@@ -27,11 +27,13 @@ export declare class StatementProcessorService {
     constructor(prisma: PrismaService, storage: ObjectStorageService, extractor: StatementExtractor, tax: TaxService, names: NameMemoryService, images: StatementImagesService, rules?: RulesService | undefined, errors?: StatementErrorsService | undefined, splitRules?: SplitRulesService | undefined, subscriptions?: SubscriptionService | undefined);
     processSoon(): void;
     recheckChains(scope: BookScope, accountNames: Array<string | null> | null): Promise<void>;
+    applySplitRules(scope: BookScope, ids: number[]): Promise<void>;
     cleanStaging(): Promise<void>;
     sweep(): Promise<void>;
     private runSweep;
     private processOne;
     private overLimit;
+    private duplicatesOf;
     private knownAccounts;
     private recordFailure;
     private linkedReceipts;

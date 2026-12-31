@@ -1,4 +1,5 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import { createReadStream } from 'fs';
 import { unlink } from 'fs/promises';
 import {
   BadRequestException,
@@ -55,6 +56,7 @@ import { remainderOf, splitTotals, splitTree } from './splits.util';
 import { FxService, type FxContext, type FxEntry } from './fx.service';
 import { descriptionKey, exceptionFrom } from './name-memory.util';
 import { isFeedSource, FEED_SOURCES } from './statement-source';
+import { storedDuplicates } from './duplicate-rows.util';
 
 export interface StatementView {
   id: number;
@@ -128,6 +130,31 @@ export interface StatementView {
    * is the first of them. Only `list()` fills it; empty = none.
    */
   errors?: StatementErrorView[];
+  /**
+   * 2026-12-30: EVERY row of it was already in the books — this statement holds them. It
+   * posts nothing (and is no link in its account's balance chain).
+   */
+  duplicateOf: { id: number } | null;
+  /**
+   * 2026-12-30: rows read off it that were already in the books from another statement of
+   * the account, so they were not posted. `index` = what `keepDuplicate` takes.
+   */
+  skippedDuplicates: SkippedDuplicateView[];
+  /**
+   * 2026-12-30, upload only: this file is already a statement of the book, so nothing was
+   * uploaded — the view is of THAT statement; `uploadedAs` = the name the file came with.
+   */
+  alreadyUploaded?: boolean;
+  uploadedAs?: string;
+}
+
+export interface SkippedDuplicateView {
+  index: number;
+  date: string | null;
+  amount: number;
+  description: string;
+  matchedStatementId: number;
+  matchedTransactionId: number;
 }
 
 export interface TransactionView {
@@ -337,7 +364,47 @@ function toView(
           rechecking: extra.rechecking,
         }),
     ...(extra.saved && { errors: extra.saved }),
+    duplicateOf: s.duplicateOfStatementId
+      ? { id: s.duplicateOfStatementId }
+      : null,
+    skippedDuplicates: skippedDuplicatesOf(s.duplicateRows),
   };
+}
+
+/** 2026-12-30: the skipped rows of a statement (not the ones the customer kept). */
+function skippedDuplicatesOf(json: unknown): SkippedDuplicateView[] {
+  return storedDuplicates(json)
+    .filter((d) => !d.kept)
+    .map((d) => {
+      const date = d.row.postingDate ?? d.row.pendingDate;
+      return {
+        index: d.index,
+        date: typeof date === 'string' ? date.slice(0, 10) : null,
+        amount: Number(d.row.amount),
+        description:
+          typeof d.row.description === 'string' ? d.row.description : '',
+        matchedStatementId: d.matchedStatementId,
+        matchedTransactionId: d.matchedTransactionId,
+      };
+    });
+}
+
+/** A stored money value (a "12.34" string in `duplicateRows`) back to a Decimal string. */
+function moneyText(v: unknown): string | null {
+  if (typeof v !== 'string' && typeof v !== 'number') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n.toFixed(2) : null;
+}
+
+/** SHA-256 (hex) of a staged file, read as a stream. */
+function sha256File(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    createReadStream(path)
+      .on('error', reject)
+      .on('data', (chunk) => hash.update(chunk))
+      .on('end', () => resolve(hash.digest('hex')));
+  });
 }
 
 /** step9: the worst saved error as the badge's `problem`. */
@@ -466,6 +533,9 @@ export class BookkeepingService {
   /**
    * Stores each staged PDF in R2 as UPLOADED — NOT read yet: reading starts when the
    * customer clicks Generate (`generate`). Staged files are always removed.
+   * 2026-12-30: a file that is already a live statement of the book (same SHA-256 — also
+   * twice in one batch) is not uploaded again: its entry is the EXISTING statement with
+   * `alreadyUploaded`.
    */
   async upload(
     scope: BookScope,
@@ -481,6 +551,22 @@ export class BookkeepingService {
       }
       const created: StatementView[] = [];
       for (const file of files) {
+        const sha256 = await sha256File(file.path);
+        const same = await this.prisma.bankStatement.findFirst({
+          where: { ...scopeWhere(scope), deletedAt: null, sha256 },
+          orderBy: { id: 'asc' },
+        });
+        if (same) {
+          this.logger.log(
+            `book ${scope.bookId}: "${file.originalname}" is already statement #${same.id} — not uploaded again`,
+          );
+          created.push({
+            ...toView(same),
+            alreadyUploaded: true,
+            uploadedAs: file.originalname.slice(0, 191),
+          });
+          continue;
+        }
         const key = `${storagePrefix(scope)}/${randomUUID()}.pdf`;
         await this.storage.putFile(key, file.path, 'application/pdf');
         const row = await this.prisma.bankStatement.create({
@@ -489,6 +575,7 @@ export class BookkeepingService {
             filename: file.originalname.slice(0, 191),
             storageKey: key,
             sizeBytes: file.size,
+            sha256,
           },
         });
         created.push(toView(row));
@@ -970,6 +1057,83 @@ export class BookkeepingService {
     });
     this.processor.processSoon();
     this.errors?.refreshSoon(scope);
+    return toView(row);
+  }
+
+  /**
+   * 2026-12-30: post a row that was skipped as already in the books — the customer says it is
+   * a real, separate transaction. It is created as it was read, kept on every later re-read
+   * (`kept` on its `duplicateRows` entry), and gets its name's split rules like any new row.
+   * A statement that was a full copy (`duplicateOfStatementId`) becomes an ordinary one.
+   */
+  async keepDuplicate(
+    scope: BookScope,
+    id: number,
+    index: number,
+  ): Promise<StatementView> {
+    const s = await this.owned(scope, id);
+    if (
+      s.status !== StatementStatus.DONE &&
+      s.status !== StatementStatus.NEEDS_REVIEW
+    ) {
+      throw new BadRequestException('This statement is being read right now');
+    }
+    const list = storedDuplicates(s.duplicateRows);
+    const entry = list.find((d) => d.index === index && !d.kept);
+    if (!entry) throw new NotFoundException('That transaction is not skipped');
+    const r = entry.row;
+    const date = (v: unknown) =>
+      typeof v === 'string' && v ? new Date(v) : null;
+    const str = (v: unknown) => (typeof v === 'string' ? v : null);
+    const int = (v: unknown) => (typeof v === 'number' ? v : null);
+    entry.kept = true;
+    const left = list
+      .filter((d) => !d.kept)
+      .reduce((sum, d) => sum + Math.round(Number(d.row.amount) * 100), 0);
+    const anyLeft = list.some((d) => !d.kept);
+    const [made, row] = await this.prisma.$transaction([
+      this.prisma.bankTransaction.create({
+        data: {
+          ...scopeWhere(scope),
+          statementId: s.id,
+          position: int(r.position) ?? index,
+          pendingDate: date(r.pendingDate),
+          postingDate: date(r.postingDate),
+          description: str(r.description) ?? '(no description)',
+          name: str(r.name),
+          amount: moneyText(r.amount) ?? '0.00',
+          balanceAfter: moneyText(r.balanceAfter),
+          offsetAccount: str(r.offsetAccount) ?? 'Uncategorized',
+          debitAccount: str(r.debitAccount) ?? '',
+          creditAccount: str(r.creditAccount) ?? '',
+          generalRuleId: int(r.generalRuleId),
+          personalRuleId: int(r.personalRuleId),
+          exceptionRuleId: int(r.exceptionRuleId),
+          ruleName: str(r.ruleName),
+          subNameId: int(r.subNameId),
+          manualEdit: r.manualEdit === true,
+        },
+        select: { id: true },
+      }),
+      this.prisma.bankStatement.update({
+        where: { id: s.id },
+        data: {
+          duplicateRows: list as unknown as Prisma.InputJsonValue,
+          duplicateNet: anyLeft ? (left / 100).toFixed(2) : null,
+          duplicateOfStatementId: null,
+          transactionCount: { increment: 1 },
+        },
+      }),
+    ]);
+    if (s.status === StatementStatus.DONE)
+      await this.processor.applySplitRules(scope, [made.id]);
+    this.logger.log(
+      `statement #${s.id}: skipped row ${index} kept by the customer (transaction #${made.id})`,
+    );
+    changeFeed.bump(scope.customerId);
+    this.errors?.refreshSoon(scope);
+    if (s.accountName)
+      void this.processor.recheckChains(scope, [s.accountName]);
     return toView(row);
   }
 

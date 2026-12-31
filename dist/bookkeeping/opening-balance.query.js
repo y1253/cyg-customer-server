@@ -11,6 +11,7 @@ async function loadOpeningStatements(prisma, scope) {
         ...(0, scope_1.scopeWhere)(scope),
         deletedAt: null,
         status,
+        duplicateOfStatementId: null,
     });
     const read = {
         ...(0, scope_1.scopeWhere)(scope),
@@ -20,11 +21,11 @@ async function loadOpeningStatements(prisma, scope) {
     const [statements, review, sums, currencies] = await Promise.all([
         prisma.bankStatement.findMany({
             where: where(client_1.StatementStatus.DONE),
-            select: opening_balance_util_1.OPENING_STATEMENT_SELECT,
+            select: { ...opening_balance_util_1.OPENING_STATEMENT_SELECT, duplicateNet: true },
         }),
         prisma.bankStatement.findMany({
             where: where(client_1.StatementStatus.NEEDS_REVIEW),
-            select: opening_balance_util_1.OPENING_STATEMENT_SELECT,
+            select: { ...opening_balance_util_1.OPENING_STATEMENT_SELECT, duplicateNet: true },
         }),
         prisma.bankTransaction.groupBy({
             by: ['statementId'],
@@ -34,12 +35,12 @@ async function loadOpeningStatements(prisma, scope) {
         accountCurrencies(prisma, scope),
     ]);
     const netOf = new Map(sums.map((s) => [s.statementId, Number(s._sum.amount ?? 0)]));
-    const view = (s) => ({
+    const view = ({ duplicateNet, ...s }) => ({
         ...s,
         currency: (0, exports.effectiveCurrency)(s, currencies),
         openingBalance: (0, opening_balance_util_1.num)(s.openingBalance),
         closingBalance: (0, opening_balance_util_1.num)(s.closingBalance),
-        net: netOf.get(s.id) ?? 0,
+        net: (netOf.get(s.id) ?? 0) + Number(duplicateNet ?? 0),
     });
     const done = statements.map(view);
     const bridges = review.map(view);

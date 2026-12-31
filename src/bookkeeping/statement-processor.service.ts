@@ -4,6 +4,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import {
   AttachmentStatus,
+  Prisma,
   StatementStatus,
   type BankStatement,
 } from '@prisma/client';
@@ -12,7 +13,15 @@ import { SubscriptionService } from '../billing/subscription.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ObjectStorageService } from '../storage/object-storage.service';
 import { canonicalAccountName } from './account-identity.util';
-import { buildLedgerRows, parseIsoDate } from './ledger.util';
+import { buildLedgerRows, parseIsoDate, type LedgerRow } from './ledger.util';
+import {
+  findDuplicateRows,
+  matchWindow,
+  storedDuplicates,
+  type NewRowKey,
+  type StoredDuplicate,
+} from './duplicate-rows.util';
+import { FEED_SOURCES } from './statement-source';
 import { NameMemoryService } from './name-memory.service';
 import { describeCheck } from './reconcile.util';
 import { loadChainHint, queueChainRereads } from './statement-continuity';
@@ -91,6 +100,12 @@ export class StatementProcessorService {
     );
     changeFeed.bump(scope.customerId);
     this.processSoon();
+  }
+
+  /** 2026-12-30: the names' split rules on rows added outside a read (a kept duplicate). Never throws. */
+  async applySplitRules(scope: BookScope, ids: number[]): Promise<void> {
+    if (!ids.length || !this.splitRules) return;
+    await this.splitRules.applyToNew(scope, ids).catch(() => undefined);
   }
 
   /** Staged uploads are deleted by the upload itself; this catches an aborted request or a restart. */
@@ -240,6 +255,13 @@ export class StatementProcessorService {
         row.id,
       );
       const rows = buildLedgerRows(lines, bank, customAccounts);
+      // 2026-12-30: rows already in the books from another statement of this account (an
+      // upload of the same statement, a cropped copy, an overlapping period) are not posted
+      // again — listed on the statement instead, where the customer can keep one anyway.
+      const dupes = await this.duplicatesOf(scope, row, accountName, rows);
+      const skippedAt = new Set(dupes.skipped.map((d) => d.index));
+      const posted = rows.filter((_, i) => !skippedAt.has(i));
+      const allDuplicate = rows.length > 0 && posted.length === 0;
       const { verification, checks } = extracted.verification;
       const runs = row.runs + 1;
       // step2: the strong re-read of a statement that was in the books never takes it out
@@ -257,7 +279,8 @@ export class StatementProcessorService {
         );
         return;
       }
-      const mismatch = verification === 'MISMATCH';
+      // Every row already in the books: nothing of it to review — it posts nothing.
+      const mismatch = verification === 'MISMATCH' && !allDuplicate;
       // Still off after every re-read → set aside with a readable reason. Its rows never
       // reach a customer: the ledger and the exports read DONE statements only. A
       // statement with nothing comparable printed (UNVERIFIED) is released as it is.
@@ -277,7 +300,7 @@ export class StatementProcessorService {
           where: { statementId: row.id },
         }),
         this.prisma.bankTransaction.createMany({
-          data: rows.map((r) => ({
+          data: posted.map((r) => ({
             ...r,
             statementId: row.id,
             ...scopeWhere(scope),
@@ -314,7 +337,12 @@ export class StatementProcessorService {
               ...c,
               text: describeCheck(c),
             })),
-            transactionCount: rows.length,
+            transactionCount: posted.length,
+            duplicateRows: dupes.stored.length
+              ? (dupes.stored as unknown as Prisma.InputJsonValue)
+              : Prisma.DbNull,
+            duplicateNet: dupes.net,
+            duplicateOfStatementId: allDuplicate ? dupes.mainStatementId : null,
             processedAt: new Date(),
             error: mismatch
               ? needsReviewText({
@@ -330,9 +358,14 @@ export class StatementProcessorService {
       if (linked.length) await this.relinkReceipts(row.id, linked, !mismatch);
       // 2026-11-25: its first DONE read counts its transactions (once — a re-read never).
       if (!mismatch)
-        await this.subscriptions?.recordUsage(scope, 'STATEMENT', rows.length, {
-          statementId: row.id,
-        });
+        await this.subscriptions?.recordUsage(
+          scope,
+          'STATEMENT',
+          posted.length,
+          {
+            statementId: row.id,
+          },
+        );
       if (!mismatch && this.splitRules) {
         // step9 part 4: every new row gets its name's split rules, once (never throws).
         const made = await this.prisma.bankTransaction.findMany({
@@ -366,7 +399,11 @@ export class StatementProcessorService {
       if (!mismatch) await this.recheckChains(scope, [bank]);
       const level = mismatch ? 'warn' : 'log';
       this.logger[level](
-        `statement #${row.id} ${status} (${verification}, run ${runs}): ${rows.length} transactions, ` +
+        `statement #${row.id} ${status} (${verification}, run ${runs}): ${posted.length} transactions` +
+          (dupes.skipped.length
+            ? ` (${dupes.skipped.length} already in the books, skipped${allDuplicate ? ` — all of it, statement #${dupes.mainStatementId}` : ''})`
+            : '') +
+          `, ` +
           `${extracted.rereads} re-read(s), ${extracted.calls} OpenAI call(s), ${Date.now() - started}ms` +
           (mismatch ? ` — ${failed.map(describeCheck).join('; ')}` : ''),
       );
@@ -427,6 +464,105 @@ export class StatementProcessorService {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * 2026-12-30: the rows of this reading that are already in the books — from the account's
+   * OTHER read (DONE) uploaded statements; a bank-feed / QuickBooks / accrual month never
+   * counts (the feed already gives way to an uploaded statement). Rows the customer kept
+   * before stay posted (`duplicate-rows.util.ts`). `stored` = what `duplicateRows` saves:
+   * the skipped rows plus the kept ones, so a later re-read still keeps them.
+   */
+  private async duplicatesOf(
+    scope: BookScope,
+    row: BankStatement,
+    accountName: string | null,
+    rows: LedgerRow[],
+  ): Promise<{
+    skipped: StoredDuplicate<LedgerRow>[];
+    stored: StoredDuplicate[];
+    net: string | null;
+    mainStatementId: number | null;
+  }> {
+    const kept = storedDuplicates(row.duplicateRows).filter((d) => d.kept);
+    const none = {
+      skipped: [],
+      stored: kept,
+      net: null,
+      mainStatementId: null,
+    };
+    if (!accountName || !rows.length) return none;
+    const keys: NewRowKey[] = rows.map((r, index) => ({
+      index,
+      day: isoDay(r.postingDate ?? r.pendingDate),
+      cents: Math.round(Number(r.amount) * 100),
+      description: r.description,
+    }));
+    const window = matchWindow(keys);
+    if (!window) return none;
+    const range = { gte: window.from, lte: window.to };
+    const existing = await this.prisma.bankTransaction.findMany({
+      where: {
+        ...scopeWhere(scope),
+        splitOfId: null,
+        statementId: { not: row.id },
+        statement: {
+          ...scopeWhere(scope),
+          deletedAt: null,
+          status: StatementStatus.DONE,
+          accountName,
+          source: { notIn: FEED_SOURCES },
+        },
+        OR: [{ postingDate: range }, { postingDate: null, pendingDate: range }],
+      },
+      select: {
+        id: true,
+        statementId: true,
+        postingDate: true,
+        pendingDate: true,
+        amount: true,
+        description: true,
+      },
+      orderBy: [{ statementId: 'asc' }, { position: 'asc' }],
+    });
+    if (!existing.length) return none;
+    const matches = findDuplicateRows(
+      keys,
+      existing.map((e) => ({
+        id: e.id,
+        statementId: e.statementId,
+        day: isoDay(e.postingDate ?? e.pendingDate),
+        cents: Math.round(Number(e.amount) * 100),
+        description: e.description,
+      })),
+      kept.map((d) => keptKey(d.row)),
+    );
+    if (!matches.length) return none;
+    const skipped = matches.map((m) => ({
+      index: m.index,
+      row: rows[m.index],
+      matchedTransactionId: m.matchedTransactionId,
+      matchedStatementId: m.matchedStatementId,
+    }));
+    const cents = skipped.reduce(
+      (sum, d) => sum + Math.round(Number(d.row.amount) * 100),
+      0,
+    );
+    const byStatement = new Map<number, number>();
+    for (const m of matches)
+      byStatement.set(
+        m.matchedStatementId,
+        (byStatement.get(m.matchedStatementId) ?? 0) + 1,
+      );
+    const mainStatementId = [...byStatement.entries()].sort(
+      (a, b) => b[1] - a[1],
+    )[0][0];
+    return {
+      skipped,
+      stored: [...(skipped as unknown as StoredDuplicate[]), ...kept],
+      net: (cents / 100).toFixed(2),
+      mainStatementId,
+    };
   }
 
   /** The book's accounts from its OTHER read statements (name + kind). */
@@ -563,6 +699,23 @@ export class StatementProcessorService {
 }
 
 /** YYYY-MM-DD of a @db.Date column, or null. */
+/** A kept row's key, from the JSON it was stored as (its dates are ISO strings there). */
+function keptKey(row: Record<string, unknown>): {
+  day: string | null;
+  cents: number;
+  description: string;
+} {
+  const date = (row.postingDate ?? row.pendingDate) as
+    | string
+    | null
+    | undefined;
+  return {
+    day: typeof date === 'string' ? date.slice(0, 10) : null,
+    cents: Math.round(Number(row.amount) * 100),
+    description: typeof row.description === 'string' ? row.description : '',
+  };
+}
+
 function isoDay(d: Date | null): string | null {
   return d ? d.toISOString().slice(0, 10) : null;
 }

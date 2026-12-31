@@ -20,6 +20,7 @@ exports.failedChecks = failedChecks;
 exports.appendNote = appendNote;
 exports.rereadable = rereadable;
 const crypto_1 = require("crypto");
+const fs_1 = require("fs");
 const promises_1 = require("fs/promises");
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
@@ -44,6 +45,7 @@ const splits_util_1 = require("./splits.util");
 const fx_service_1 = require("./fx.service");
 const name_memory_util_1 = require("./name-memory.util");
 const statement_source_1 = require("./statement-source");
+const duplicate_rows_util_1 = require("./duplicate-rows.util");
 const day = (d) => d ? d.toISOString().slice(0, 10) : null;
 function withFx(views, ctx, statements) {
     const entries = [];
@@ -139,7 +141,41 @@ function toView(s, currencies = new Map(), extra = {}) {
                 rechecking: extra.rechecking,
             }),
         ...(extra.saved && { errors: extra.saved }),
+        duplicateOf: s.duplicateOfStatementId
+            ? { id: s.duplicateOfStatementId }
+            : null,
+        skippedDuplicates: skippedDuplicatesOf(s.duplicateRows),
     };
+}
+function skippedDuplicatesOf(json) {
+    return (0, duplicate_rows_util_1.storedDuplicates)(json)
+        .filter((d) => !d.kept)
+        .map((d) => {
+        const date = d.row.postingDate ?? d.row.pendingDate;
+        return {
+            index: d.index,
+            date: typeof date === 'string' ? date.slice(0, 10) : null,
+            amount: Number(d.row.amount),
+            description: typeof d.row.description === 'string' ? d.row.description : '',
+            matchedStatementId: d.matchedStatementId,
+            matchedTransactionId: d.matchedTransactionId,
+        };
+    });
+}
+function moneyText(v) {
+    if (typeof v !== 'string' && typeof v !== 'number')
+        return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n.toFixed(2) : null;
+}
+function sha256File(path) {
+    return new Promise((resolve, reject) => {
+        const hash = (0, crypto_1.createHash)('sha256');
+        (0, fs_1.createReadStream)(path)
+            .on('error', reject)
+            .on('data', (chunk) => hash.update(chunk))
+            .on('end', () => resolve(hash.digest('hex')));
+    });
 }
 function savedProblem(saved) {
     const e = saved[0];
@@ -227,6 +263,20 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
             }
             const created = [];
             for (const file of files) {
+                const sha256 = await sha256File(file.path);
+                const same = await this.prisma.bankStatement.findFirst({
+                    where: { ...(0, scope_1.scopeWhere)(scope), deletedAt: null, sha256 },
+                    orderBy: { id: 'asc' },
+                });
+                if (same) {
+                    this.logger.log(`book ${scope.bookId}: "${file.originalname}" is already statement #${same.id} — not uploaded again`);
+                    created.push({
+                        ...toView(same),
+                        alreadyUploaded: true,
+                        uploadedAs: file.originalname.slice(0, 191),
+                    });
+                    continue;
+                }
                 const key = `${(0, scope_1.storagePrefix)(scope)}/${(0, crypto_1.randomUUID)()}.pdf`;
                 await this.storage.putFile(key, file.path, 'application/pdf');
                 const row = await this.prisma.bankStatement.create({
@@ -235,6 +285,7 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
                         filename: file.originalname.slice(0, 191),
                         storageKey: key,
                         sizeBytes: file.size,
+                        sha256,
                     },
                 });
                 created.push(toView(row));
@@ -587,6 +638,68 @@ let BookkeepingService = BookkeepingService_1 = class BookkeepingService {
         });
         this.processor.processSoon();
         this.errors?.refreshSoon(scope);
+        return toView(row);
+    }
+    async keepDuplicate(scope, id, index) {
+        const s = await this.owned(scope, id);
+        if (s.status !== client_1.StatementStatus.DONE &&
+            s.status !== client_1.StatementStatus.NEEDS_REVIEW) {
+            throw new common_1.BadRequestException('This statement is being read right now');
+        }
+        const list = (0, duplicate_rows_util_1.storedDuplicates)(s.duplicateRows);
+        const entry = list.find((d) => d.index === index && !d.kept);
+        if (!entry)
+            throw new common_1.NotFoundException('That transaction is not skipped');
+        const r = entry.row;
+        const date = (v) => typeof v === 'string' && v ? new Date(v) : null;
+        const str = (v) => (typeof v === 'string' ? v : null);
+        const int = (v) => (typeof v === 'number' ? v : null);
+        entry.kept = true;
+        const left = list
+            .filter((d) => !d.kept)
+            .reduce((sum, d) => sum + Math.round(Number(d.row.amount) * 100), 0);
+        const anyLeft = list.some((d) => !d.kept);
+        const [made, row] = await this.prisma.$transaction([
+            this.prisma.bankTransaction.create({
+                data: {
+                    ...(0, scope_1.scopeWhere)(scope),
+                    statementId: s.id,
+                    position: int(r.position) ?? index,
+                    pendingDate: date(r.pendingDate),
+                    postingDate: date(r.postingDate),
+                    description: str(r.description) ?? '(no description)',
+                    name: str(r.name),
+                    amount: moneyText(r.amount) ?? '0.00',
+                    balanceAfter: moneyText(r.balanceAfter),
+                    offsetAccount: str(r.offsetAccount) ?? 'Uncategorized',
+                    debitAccount: str(r.debitAccount) ?? '',
+                    creditAccount: str(r.creditAccount) ?? '',
+                    generalRuleId: int(r.generalRuleId),
+                    personalRuleId: int(r.personalRuleId),
+                    exceptionRuleId: int(r.exceptionRuleId),
+                    ruleName: str(r.ruleName),
+                    subNameId: int(r.subNameId),
+                    manualEdit: r.manualEdit === true,
+                },
+                select: { id: true },
+            }),
+            this.prisma.bankStatement.update({
+                where: { id: s.id },
+                data: {
+                    duplicateRows: list,
+                    duplicateNet: anyLeft ? (left / 100).toFixed(2) : null,
+                    duplicateOfStatementId: null,
+                    transactionCount: { increment: 1 },
+                },
+            }),
+        ]);
+        if (s.status === client_1.StatementStatus.DONE)
+            await this.processor.applySplitRules(scope, [made.id]);
+        this.logger.log(`statement #${s.id}: skipped row ${index} kept by the customer (transaction #${made.id})`);
+        change_feed_1.changeFeed.bump(scope.customerId);
+        this.errors?.refreshSoon(scope);
+        if (s.accountName)
+            void this.processor.recheckChains(scope, [s.accountName]);
         return toView(row);
     }
     async retryProblems(scope) {

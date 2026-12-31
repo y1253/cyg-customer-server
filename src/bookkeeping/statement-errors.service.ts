@@ -319,6 +319,11 @@ export class StatementErrorsService implements OnApplicationBootstrap {
       rowsOf.set(t.statementId, list);
     }
     const byId = new Map(rows.map((r) => [r.id, r]));
+    // 2026-12-30: a statement with rows skipped as already in the books has no complete row
+    // list here, so its last printed running balance can't be read off its own rows — its
+    // RUNNING check is left out (its reading was checked in full before the rows were cut).
+    const whole = (id: number) =>
+      rowsOf.has(id) && byId.get(id)?.duplicateNet == null;
     const out = new Map<number, StatementProblem[]>();
     for (const r of rows) {
       const start = starts.get(r.id);
@@ -343,11 +348,11 @@ export class StatementErrorsService implements OnApplicationBootstrap {
           rechecked:
             r.chainRereadAt !== null && previous?.chainRereadAt != null,
           rechecking: rereading,
-          printedEnding: rowsOf.has(r.id)
+          printedEnding: whole(r.id)
             ? printedEnding(rowsOf.get(r.id)!, r.accountKind === 'CREDIT_CARD')
             : undefined,
           previousPrinted:
-            previous && rowsOf.has(previous.id)
+            previous && whole(previous.id)
               ? printedEnding(
                   rowsOf.get(previous.id)!,
                   previous.accountKind === 'CREDIT_CARD',

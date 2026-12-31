@@ -27,6 +27,8 @@ const prisma_service_1 = require("../prisma/prisma.service");
 const object_storage_service_1 = require("../storage/object-storage.service");
 const account_identity_util_1 = require("./account-identity.util");
 const ledger_util_1 = require("./ledger.util");
+const duplicate_rows_util_1 = require("./duplicate-rows.util");
+const statement_source_1 = require("./statement-source");
 const name_memory_service_1 = require("./name-memory.service");
 const reconcile_util_1 = require("./reconcile.util");
 const statement_continuity_1 = require("./statement-continuity");
@@ -82,6 +84,11 @@ let StatementProcessorService = StatementProcessorService_1 = class StatementPro
         this.logger.log(`book ${scope.bookId}: ${queued} statement(s) queued for a strong re-read — their balances do not carry over`);
         change_feed_1.changeFeed.bump(scope.customerId);
         this.processSoon();
+    }
+    async applySplitRules(scope, ids) {
+        if (!ids.length || !this.splitRules)
+            return;
+        await this.splitRules.applyToNew(scope, ids).catch(() => undefined);
     }
     async cleanStaging() {
         const removed = await (0, statement_uploads_1.sweepStaleStaging)(6 * 60 * 60_000);
@@ -184,6 +191,10 @@ let StatementProcessorService = StatementProcessorService_1 = class StatementPro
             const bank = accountName ?? 'Bank account';
             const { lines, customAccounts } = await this.names.resolveStatement(scope, (0, statement_order_util_1.chronological)(extracted.transactions), extracted.bankName, row.id);
             const rows = (0, ledger_util_1.buildLedgerRows)(lines, bank, customAccounts);
+            const dupes = await this.duplicatesOf(scope, row, accountName, rows);
+            const skippedAt = new Set(dupes.skipped.map((d) => d.index));
+            const posted = rows.filter((_, i) => !skippedAt.has(i));
+            const allDuplicate = rows.length > 0 && posted.length === 0;
             const { verification, checks } = extracted.verification;
             const runs = row.runs + 1;
             if (strong &&
@@ -195,7 +206,7 @@ let StatementProcessorService = StatementProcessorService_1 = class StatementPro
                 this.logger.warn(`statement #${row.id}: strong re-read came out ${verification}, worse than the stored ${row.verification} — kept the earlier reading`);
                 return;
             }
-            const mismatch = verification === 'MISMATCH';
+            const mismatch = verification === 'MISMATCH' && !allDuplicate;
             const status = mismatch
                 ? client_1.StatementStatus.NEEDS_REVIEW
                 : client_1.StatementStatus.DONE;
@@ -208,7 +219,7 @@ let StatementProcessorService = StatementProcessorService_1 = class StatementPro
                     where: { statementId: row.id },
                 }),
                 this.prisma.bankTransaction.createMany({
-                    data: rows.map((r) => ({
+                    data: posted.map((r) => ({
                         ...r,
                         statementId: row.id,
                         ...(0, scope_1.scopeWhere)(scope),
@@ -238,7 +249,12 @@ let StatementProcessorService = StatementProcessorService_1 = class StatementPro
                             ...c,
                             text: (0, reconcile_util_1.describeCheck)(c),
                         })),
-                        transactionCount: rows.length,
+                        transactionCount: posted.length,
+                        duplicateRows: dupes.stored.length
+                            ? dupes.stored
+                            : client_1.Prisma.DbNull,
+                        duplicateNet: dupes.net,
+                        duplicateOfStatementId: allDuplicate ? dupes.mainStatementId : null,
                         processedAt: new Date(),
                         error: mismatch
                             ? (0, statement_problem_util_1.needsReviewText)({
@@ -254,7 +270,7 @@ let StatementProcessorService = StatementProcessorService_1 = class StatementPro
             if (linked.length)
                 await this.relinkReceipts(row.id, linked, !mismatch);
             if (!mismatch)
-                await this.subscriptions?.recordUsage(scope, 'STATEMENT', rows.length, {
+                await this.subscriptions?.recordUsage(scope, 'STATEMENT', posted.length, {
                     statementId: row.id,
                 });
             if (!mismatch && this.splitRules) {
@@ -279,7 +295,11 @@ let StatementProcessorService = StatementProcessorService_1 = class StatementPro
             if (!mismatch)
                 await this.recheckChains(scope, [bank]);
             const level = mismatch ? 'warn' : 'log';
-            this.logger[level](`statement #${row.id} ${status} (${verification}, run ${runs}): ${rows.length} transactions, ` +
+            this.logger[level](`statement #${row.id} ${status} (${verification}, run ${runs}): ${posted.length} transactions` +
+                (dupes.skipped.length
+                    ? ` (${dupes.skipped.length} already in the books, skipped${allDuplicate ? ` — all of it, statement #${dupes.mainStatementId}` : ''})`
+                    : '') +
+                `, ` +
                 `${extracted.rereads} re-read(s), ${extracted.calls} OpenAI call(s), ${Date.now() - started}ms` +
                 (mismatch ? ` — ${failed.map(reconcile_util_1.describeCheck).join('; ')}` : ''));
         }
@@ -333,6 +353,79 @@ let StatementProcessorService = StatementProcessorService_1 = class StatementPro
         catch {
             return false;
         }
+    }
+    async duplicatesOf(scope, row, accountName, rows) {
+        const kept = (0, duplicate_rows_util_1.storedDuplicates)(row.duplicateRows).filter((d) => d.kept);
+        const none = {
+            skipped: [],
+            stored: kept,
+            net: null,
+            mainStatementId: null,
+        };
+        if (!accountName || !rows.length)
+            return none;
+        const keys = rows.map((r, index) => ({
+            index,
+            day: isoDay(r.postingDate ?? r.pendingDate),
+            cents: Math.round(Number(r.amount) * 100),
+            description: r.description,
+        }));
+        const window = (0, duplicate_rows_util_1.matchWindow)(keys);
+        if (!window)
+            return none;
+        const range = { gte: window.from, lte: window.to };
+        const existing = await this.prisma.bankTransaction.findMany({
+            where: {
+                ...(0, scope_1.scopeWhere)(scope),
+                splitOfId: null,
+                statementId: { not: row.id },
+                statement: {
+                    ...(0, scope_1.scopeWhere)(scope),
+                    deletedAt: null,
+                    status: client_1.StatementStatus.DONE,
+                    accountName,
+                    source: { notIn: statement_source_1.FEED_SOURCES },
+                },
+                OR: [{ postingDate: range }, { postingDate: null, pendingDate: range }],
+            },
+            select: {
+                id: true,
+                statementId: true,
+                postingDate: true,
+                pendingDate: true,
+                amount: true,
+                description: true,
+            },
+            orderBy: [{ statementId: 'asc' }, { position: 'asc' }],
+        });
+        if (!existing.length)
+            return none;
+        const matches = (0, duplicate_rows_util_1.findDuplicateRows)(keys, existing.map((e) => ({
+            id: e.id,
+            statementId: e.statementId,
+            day: isoDay(e.postingDate ?? e.pendingDate),
+            cents: Math.round(Number(e.amount) * 100),
+            description: e.description,
+        })), kept.map((d) => keptKey(d.row)));
+        if (!matches.length)
+            return none;
+        const skipped = matches.map((m) => ({
+            index: m.index,
+            row: rows[m.index],
+            matchedTransactionId: m.matchedTransactionId,
+            matchedStatementId: m.matchedStatementId,
+        }));
+        const cents = skipped.reduce((sum, d) => sum + Math.round(Number(d.row.amount) * 100), 0);
+        const byStatement = new Map();
+        for (const m of matches)
+            byStatement.set(m.matchedStatementId, (byStatement.get(m.matchedStatementId) ?? 0) + 1);
+        const mainStatementId = [...byStatement.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        return {
+            skipped,
+            stored: [...skipped, ...kept],
+            net: (cents / 100).toFixed(2),
+            mainStatementId,
+        };
     }
     async knownAccounts(scope, exceptId) {
         const rows = await this.prisma.bankStatement.findMany({
@@ -467,6 +560,14 @@ exports.StatementProcessorService = StatementProcessorService = StatementProcess
         split_rules_service_1.SplitRulesService,
         subscription_service_1.SubscriptionService])
 ], StatementProcessorService);
+function keptKey(row) {
+    const date = (row.postingDate ?? row.pendingDate);
+    return {
+        day: typeof date === 'string' ? date.slice(0, 10) : null,
+        cents: Math.round(Number(row.amount) * 100),
+        description: typeof row.description === 'string' ? row.description : '',
+    };
+}
 function isoDay(d) {
     return d ? d.toISOString().slice(0, 10) : null;
 }

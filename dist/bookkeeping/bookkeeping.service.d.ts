@@ -46,6 +46,20 @@ export interface StatementView {
     } | null;
     problem: StatementProblem | null;
     errors?: StatementErrorView[];
+    duplicateOf: {
+        id: number;
+    } | null;
+    skippedDuplicates: SkippedDuplicateView[];
+    alreadyUploaded?: boolean;
+    uploadedAs?: string;
+}
+export interface SkippedDuplicateView {
+    index: number;
+    date: string | null;
+    amount: number;
+    description: string;
+    matchedStatementId: number;
+    matchedTransactionId: number;
 }
 export interface TransactionView {
     key: string;
@@ -149,6 +163,7 @@ export declare class BookkeepingService {
     retry(scope: BookScope, id: number, note?: string, opts?: {
         append?: boolean;
     }): Promise<StatementView>;
+    keepDuplicate(scope: BookScope, id: number, index: number): Promise<StatementView>;
     retryProblems(scope: BookScope): Promise<{
         queued: number;
     }>;
