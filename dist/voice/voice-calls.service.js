@@ -352,7 +352,7 @@ let VoiceCallsService = VoiceCallsService_1 = class VoiceCallsService {
             const c = this.jwt.verify(token);
             if (c.typ !== voice_util_1.VOICE_TOKEN_TYPE || !(0, messaging_util_1.asE164)(c.peer))
                 return null;
-            if (c.purpose === 'PROSPECT') {
+            if (c.purpose === 'PROSPECT' || c.purpose === 'COMPANY_SUPPORT') {
                 return c.dir === 'INBOUND' ? { ...c, sub: 0 } : null;
             }
             return typeof c.sub === 'number' ? c : null;
@@ -470,7 +470,7 @@ let VoiceCallsService = VoiceCallsService_1 = class VoiceCallsService {
             customerId: null,
             callSid,
             direction: 'IN',
-            purpose: 'PROSPECT',
+            purpose: claims.purpose ?? 'PROSPECT',
             from: claims.peer,
             to: claims.to ?? null,
         });

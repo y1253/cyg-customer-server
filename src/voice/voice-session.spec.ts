@@ -70,6 +70,20 @@ function setup(language = 'en', claims: Record<string, unknown> = {}) {
       started: jest.fn(),
       ended: jest.fn(() => Promise.resolve()),
       notePersonOutcome: jest.fn(),
+      prospectStarted: jest.fn(),
+      prospectEnded: jest.fn(),
+    },
+    support: {
+      start: jest.fn(() =>
+        Promise.resolve({
+          instructions: 'THE OWNER OF ACME',
+          opening: 'Greet the owner.',
+          tools: [{ name: 'find_transactions', parameters: {} }],
+        }),
+      ),
+      tool: jest.fn(() => Promise.resolve('{"transactions":[]}')),
+      said: jest.fn(() => Promise.resolve()),
+      ended: jest.fn(() => Promise.resolve()),
     },
     assistant: {
       isOverLimit: jest.fn(() => false),
@@ -428,5 +442,62 @@ describe('VoiceSession — a call to someone else (end_call)', () => {
     phone.push({ event: 'mark', streamSid: 'MZ', mark: { name: 'end_call' } });
     await flush();
     expect(phone.readyState).toBe(WebSocket.CLOSED);
+  });
+});
+
+describe('VoiceSession — the AI support line (step11 2027)', () => {
+  it('gives the internal API the words and the tools, and touches no customer', async () => {
+    const { phone, openai, deps, saved } = setup('en', {
+      sub: 0,
+      purpose: 'COMPANY_SUPPORT',
+    });
+    phone.push({
+      event: 'start',
+      start: {
+        streamSid: 'MZ',
+        callSid: 'CA9',
+        customParameters: { token: 'good' },
+      },
+    });
+    await flush();
+    expect(deps.support.start).toHaveBeenCalledWith('CA9');
+    openai.emit('open');
+    await flush();
+    const session = JSON.stringify(
+      openai.sent.find((e) => e.type === 'session.update'),
+    );
+    expect(session).toContain('THE OWNER OF ACME');
+    expect(session).toContain('find_transactions');
+
+    openai.push({
+      type: 'conversation.item.input_audio_transcription.completed',
+      transcript: 'How much was the rent?',
+    });
+    openai.push({
+      type: 'response.function_call_arguments.done',
+      call_id: 'c1',
+      name: 'find_transactions',
+      arguments: '{"search":"rent"}',
+    });
+    await flush();
+    expect(deps.support.said).toHaveBeenCalledWith(
+      'CA9',
+      'OWNER',
+      'How much was the rent?',
+    );
+    expect(deps.support.tool).toHaveBeenCalledWith(
+      'CA9',
+      'find_transactions',
+      '{"search":"rent"}',
+    );
+    phone.push({ event: 'stop' });
+    await flush();
+    expect(deps.support.ended).toHaveBeenCalledTimes(1);
+
+    expect(deps.prisma.customer.findFirst).not.toHaveBeenCalled();
+    expect(deps.calls.conversationFor).not.toHaveBeenCalled();
+    expect(deps.tools.run).not.toHaveBeenCalled();
+    expect(deps.signalwire.startRecording).not.toHaveBeenCalled();
+    expect(saved).toEqual([]);
   });
 });

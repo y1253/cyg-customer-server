@@ -6,6 +6,7 @@ import type { SignalWireClient } from '../messaging/signalwire.client';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { SalesService } from '../sales/sales.service';
 import type { SubscriptionService } from '../billing/subscription.service';
+import type { SupportCallsClient } from './support-calls.client';
 import { type LiveCall } from './live-calls';
 import type { VoiceCallsService } from './voice-calls.service';
 export interface VoiceDeps {
@@ -16,6 +17,7 @@ export interface VoiceDeps {
     signalwire: SignalWireClient;
     usage?: AiUsageService;
     sales?: SalesService;
+    support?: SupportCallsClient;
     subscriptions?: SubscriptionService;
     openaiKey: string | null;
     model: string | null;
@@ -54,6 +56,8 @@ export declare class VoiceSession implements LiveCall {
     private claims;
     private conversation;
     private prospect;
+    private support;
+    private supportSaid;
     private locked;
     private startedAt;
     private model;
@@ -88,6 +92,8 @@ export declare class VoiceSession implements LiveCall {
     private onSignalWire;
     private start;
     private startProspect;
+    private startSupport;
+    private saveSupport;
     private openRealtime;
     private connectRealtime;
     private callNote;

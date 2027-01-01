@@ -62,6 +62,8 @@ export type CallPurpose =
   | 'THIRD_PARTY'
   /** step12f: a phone with NO account called us — the AI salesperson, no customer (`sub` 0). */
   | 'PROSPECT'
+  /** step11 (2027-01-01): a company's owner on the internal app's AI support line (`sub` 0). */
+  | 'COMPANY_SUPPORT'
   /** 2026-12-13: a status update on a request they made (Building together, contact CALL). */
   | 'REQUEST_UPDATE';
 

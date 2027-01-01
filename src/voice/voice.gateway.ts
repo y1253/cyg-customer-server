@@ -10,6 +10,7 @@ import { SignalWireClient } from '../messaging/signalwire.client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SalesService } from '../sales/sales.service';
 import { SubscriptionService } from '../billing/subscription.service';
+import { SupportCallsClient } from './support-calls.client';
 import { VoiceCallsService } from './voice-calls.service';
 import { VoiceSession } from './voice-session';
 
@@ -56,6 +57,7 @@ export class VoiceGateway implements OnModuleDestroy {
             signalwire: this.signalwire,
             usage: this.usage,
             sales: this.sales,
+            support: new SupportCallsClient(this.config),
             subscriptions: this.subscriptions,
             openaiKey:
               this.config.get<string>('OPENAI_API_KEY')?.trim() || null,

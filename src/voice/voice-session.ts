@@ -20,6 +20,7 @@ import {
 import type { SalesService } from '../sales/sales.service';
 import type { SubscriptionService } from '../billing/subscription.service';
 import type { LockedCustomer } from '../sales/sales-prompt';
+import type { SupportCallsClient } from './support-calls.client';
 import { liveCalls, type LiveCall } from './live-calls';
 import type { VoiceCallsService, VoiceSettings } from './voice-calls.service';
 import {
@@ -47,6 +48,8 @@ export interface VoiceDeps {
   usage?: AiUsageService;
   /** step12f: the AI salesperson for a PROSPECT call (absent in the spec). */
   sales?: SalesService;
+  /** step11: the internal app's AI support line (absent in the spec). */
+  support?: SupportCallsClient;
   /** 2026-11-25: plan / trial (absent in the spec = no limits). */
   subscriptions?: SubscriptionService;
   openaiKey: string | null;
@@ -217,6 +220,10 @@ export class VoiceSession implements LiveCall {
   private conversation: AiConversation | null = null;
   /** step12f: a PROSPECT call — the caller has no account; no conversation, no books. */
   private prospect: Prospect | null = null;
+  /** step11: a COMPANY_SUPPORT call — everything but the sound is the internal API's. */
+  private support = false;
+  /** Its transcript lines, sent one after the other so they stay in order. */
+  private supportSaid: Promise<void> = Promise.resolve();
   /** 2026-11-25: a customer whose plan is not active — the salesperson, no books. */
   private locked: LockedCustomer | null = null;
   private startedAt = 0;
@@ -349,6 +356,7 @@ export class VoiceSession implements LiveCall {
     this.claims = claims;
     this.startedAt = Date.now();
     if (claims.purpose === 'PROSPECT') return this.startProspect();
+    if (claims.purpose === 'COMPANY_SUPPORT') return this.startSupport();
     const customer = await this.deps.prisma.customer.findFirst({
       where: { id: claims.sub, deletedAt: null },
       select: { name: true },
@@ -439,6 +447,44 @@ export class VoiceSession implements LiveCall {
       [OFFER_SIGNUP_TOOL, TEXT_CALLER_TOOL],
       salesOpening(language),
     );
+  }
+
+  /** step11: a company's owner called the AI support line. Not recorded; no customer, no books here. */
+  private async startSupport(): Promise<void> {
+    const support = this.deps.support;
+    const callSid = this.callSid!;
+    if (!support) return this.close();
+    this.support = true;
+    this.settings = await this.deps.calls.settings();
+    this.deps.calls.prospectStarted(callSid, this.claims!);
+    this.timer = setTimeout(
+      () => void this.hangUp('max length'),
+      this.settings.maxMinutes * 60_000,
+    );
+    if (!this.deps.openaiKey) return this.hangUp('no OpenAI key');
+    const call = await support.start(callSid).catch((err: unknown) => {
+      this.fail(err);
+      return null;
+    });
+    if (!call) return this.hangUp('the internal API did not answer');
+    // They hung up meanwhile: no Realtime session for nobody.
+    if (this.closed) return;
+    this.logger.log(`call ${callSid} INBOUND company support connected`);
+    this.model = this.deps.model || DEFAULT_REALTIME_MODEL;
+    const language = languageName(this.settings.language);
+    this.connectRealtime(
+      this.model,
+      `${call.instructions}\nSpeak ${language} unless they speak another language in whole sentences. Phone lines are noisy: when what you heard is unclear, ask once, briefly, to repeat.`,
+      call.tools,
+      `In ${language}: ${call.opening}`,
+    );
+  }
+
+  private saveSupport(who: 'OWNER' | 'AI', said: string): void {
+    const callSid = this.callSid!;
+    this.supportSaid = this.supportSaid
+      .then(() => this.deps.support!.said(callSid, who, said))
+      .catch((err: unknown) => this.fail(err));
   }
 
   // ---- OpenAI side --------------------------------------------------------------------
@@ -645,7 +691,8 @@ export class VoiceSession implements LiveCall {
       this.recordUsage(REALTIME_TRANSCRIBE_MODEL, 'transcribe', ev.usage);
       const said =
         typeof ev.transcript === 'string' ? ev.transcript.trim() : '';
-      if (said && this.prospect) {
+      if (said && this.support) this.saveSupport('OWNER', said);
+      else if (said && this.prospect) {
         await this.deps.sales!.save(
           this.prospect.id,
           'CALL',
@@ -664,7 +711,8 @@ export class VoiceSession implements LiveCall {
     } else if (has(RT.assistantText, type)) {
       const said =
         typeof ev.transcript === 'string' ? ev.transcript.trim() : '';
-      if (said && this.prospect) {
+      if (said && this.support) this.saveSupport('AI', said);
+      else if (said && this.prospect) {
         await this.deps.sales!.save(
           this.prospect.id,
           'CALL',
@@ -802,6 +850,16 @@ export class VoiceSession implements LiveCall {
     usage: unknown,
   ): void {
     if (!usage) return;
+    if (this.support) {
+      this.deps.usage?.recordFor(
+        { customerId: null, bookId: null, companyId: null, feature: 'VOICE' },
+        model,
+        kind,
+        usage,
+        0,
+      );
+      return;
+    }
     if (this.prospect) {
       this.deps.usage?.recordFor(
         { customerId: null, bookId: null, companyId: null, feature: 'SALES' },
@@ -833,6 +891,20 @@ export class VoiceSession implements LiveCall {
     const callId = typeof ev.call_id === 'string' ? ev.call_id : '';
     const name = typeof ev.name === 'string' ? ev.name : '';
     const args = typeof ev.arguments === 'string' ? ev.arguments : '{}';
+    if (this.support) {
+      const output = await this.deps
+        .support!.tool(this.callSid!, name, args)
+        .catch((err: unknown) => {
+          this.fail(err);
+          return 'That did not work just now. Nothing was looked up or changed.';
+        });
+      this.sendOpenAi({
+        type: 'conversation.item.create',
+        item: { type: 'function_call_output', call_id: callId, output },
+      });
+      this.toolOutputsPending = true;
+      return;
+    }
     if (this.prospect) {
       // step12f: the sign-up text, asked for on the call; step12h: any text to the caller.
       const output =
@@ -1144,6 +1216,16 @@ export class VoiceSession implements LiveCall {
     this.watchedFiles.clear();
     this.close();
     if (!this.callSid || !this.claims) return;
+    if (this.support) {
+      const seconds = Math.round((Date.now() - this.startedAt) / 1000);
+      this.deps.calls.prospectEnded(this.callSid, seconds);
+      await this.supportSaid;
+      await this.deps
+        .support!.ended(this.callSid, seconds)
+        .catch((err: unknown) => this.fail(err));
+      this.logger.log(`call ${this.callSid} ended`);
+      return;
+    }
     if (this.prospect) {
       this.deps.calls.prospectEnded(
         this.callSid,

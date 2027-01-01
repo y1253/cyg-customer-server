@@ -1,4 +1,5 @@
 import type { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import type { ToolContext } from '../assistant/assistant-tools';
 import type { SignalWireClient } from '../messaging/signalwire.client';
 import type { PrismaService } from '../prisma/prisma.service';
@@ -97,5 +98,34 @@ describe('VoiceCallsService.callMeNow', () => {
     ).toMatchObject({ ok: true });
     jest.advanceTimersByTime(5000);
     expect(capped.placed).not.toHaveBeenCalled();
+  });
+});
+
+/** step11 (2027-01-01): a stream token of the internal app's AI support line. */
+describe('VoiceCallsService.verify — COMPANY_SUPPORT', () => {
+  const secret = 'test-secret';
+  const service = new VoiceCallsService(
+    {} as PrismaService,
+    {
+      get: (k: string) => (k === 'CUSTOMER_JWT_SECRET' ? secret : undefined),
+      getOrThrow: () => secret,
+    } as unknown as ConfigService,
+    { configured: true } as unknown as SignalWireClient,
+    {} as ObjectStorageService,
+  );
+  const token = (claims: object) =>
+    new JwtService({ secret }).sign({
+      typ: 'voice-call',
+      peer: '+15145551234',
+      purpose: 'COMPANY_SUPPORT',
+      ...claims,
+    });
+
+  it('is for an incoming call and never carries a customer', () => {
+    expect(service.verify(token({ dir: 'INBOUND', sub: 5 }))).toMatchObject({
+      purpose: 'COMPANY_SUPPORT',
+      sub: 0,
+    });
+    expect(service.verify(token({ dir: 'OUTBOUND', sub: 5 }))).toBeNull();
   });
 });

@@ -561,7 +561,7 @@ export class VoiceCallsService implements OnModuleInit {
       const c = this.jwt.verify<VoiceTokenClaims>(token);
       if (c.typ !== VOICE_TOKEN_TYPE || !asE164(c.peer)) return null;
       // step12f: a caller with no account — inbound only, and never a customer's id.
-      if (c.purpose === 'PROSPECT') {
+      if (c.purpose === 'PROSPECT' || c.purpose === 'COMPANY_SUPPORT') {
         return c.dir === 'INBOUND' ? { ...c, sub: 0 } : null;
       }
       return typeof c.sub === 'number' ? c : null;
@@ -699,7 +699,7 @@ export class VoiceCallsService implements OnModuleInit {
       customerId: null,
       callSid,
       direction: 'IN',
-      purpose: 'PROSPECT',
+      purpose: claims.purpose ?? 'PROSPECT',
       from: claims.peer,
       to: claims.to ?? null,
     });

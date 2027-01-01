@@ -42,9 +42,33 @@ describe('BankFeedsService.forward', () => {
   });
 
   it('says so when the internal API refuses it', async () => {
-    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 502 });
-    await expect(service({ id: 1 }).forward('x', 't', raw)).rejects.toThrow(
-      '502',
+    const fetchMock = jest.fn().mockResolvedValue({ ok: false, status: 502 });
+    global.fetch = fetchMock;
+    await expect(
+      service({ id: 1 }).forward('x', 't', raw, [1, 1]),
+    ).rejects.toThrow('502');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('tries again while the internal API restarts', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      .mockResolvedValueOnce({ ok: false, status: 502 })
+      .mockResolvedValue({ ok: true });
+    global.fetch = fetchMock;
+    expect(await service({ id: 1 }).forward('x', 't', raw, [1, 1, 1])).toBe(
+      true,
     );
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not repeat an update that was refused', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({ ok: false, status: 400 });
+    global.fetch = fetchMock;
+    await expect(
+      service({ id: 1 }).forward('x', 't', raw, [1, 1]),
+    ).rejects.toThrow('400');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

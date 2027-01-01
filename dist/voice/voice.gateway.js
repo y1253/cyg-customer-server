@@ -24,6 +24,7 @@ const signalwire_client_1 = require("../messaging/signalwire.client");
 const prisma_service_1 = require("../prisma/prisma.service");
 const sales_service_1 = require("../sales/sales.service");
 const subscription_service_1 = require("../billing/subscription.service");
+const support_calls_client_1 = require("./support-calls.client");
 const voice_calls_service_1 = require("./voice-calls.service");
 const voice_session_1 = require("./voice-session");
 exports.VOICE_WS_PATH = '/api/voice/stream';
@@ -64,6 +65,7 @@ let VoiceGateway = VoiceGateway_1 = class VoiceGateway {
                     signalwire: this.signalwire,
                     usage: this.usage,
                     sales: this.sales,
+                    support: new support_calls_client_1.SupportCallsClient(this.config),
                     subscriptions: this.subscriptions,
                     openaiKey: this.config.get('OPENAI_API_KEY')?.trim() || null,
                     model: this.config.get('OPENAI_REALTIME_MODEL')?.trim() || null,

@@ -56,6 +56,7 @@ function viewOf(item, syncing) {
         })),
     };
 }
+const FORWARD_WAITS_MS = [5_000, 30_000, 120_000];
 let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
     prisma;
     plaid;
@@ -428,7 +429,7 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
         }
         return (0, plaid_webhook_util_1.verifyPlaidWebhook)(token, key, rawBody);
     }
-    async forward(itemId, token, rawBody) {
+    async forward(itemId, token, rawBody, waits = FORWARD_WAITS_MS) {
         if (!itemId)
             return false;
         const item = await this.prisma.companyBankItem.findUnique({
@@ -438,18 +439,31 @@ let BankFeedsService = BankFeedsService_1 = class BankFeedsService {
         if (!item)
             return false;
         const base = (this.config.get('INTERNAL_API_URL') ?? 'http://localhost:3000/api').replace(/\/+$/, '');
-        const res = await fetch(`${base}/plaid/webhook`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'plaid-verification': token,
-            },
-            body: new Uint8Array(rawBody),
-            signal: AbortSignal.timeout(10_000),
-        });
-        if (!res.ok)
-            throw new Error(`the internal API answered ${res.status} for its webhook`);
-        return true;
+        for (let attempt = 0;; attempt++) {
+            let problem;
+            let permanent = false;
+            try {
+                const res = await fetch(`${base}/plaid/webhook`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'plaid-verification': token,
+                    },
+                    body: new Uint8Array(rawBody),
+                    signal: AbortSignal.timeout(10_000),
+                });
+                if (res.ok)
+                    return true;
+                problem = `the internal API answered ${res.status} for its webhook`;
+                permanent = res.status >= 400 && res.status < 500;
+            }
+            catch (err) {
+                problem = `the internal API was not reached for its webhook: ${String(err)}`;
+            }
+            if (permanent || attempt >= waits.length)
+                throw new Error(problem);
+            await new Promise((done) => setTimeout(done, waits[attempt]).unref());
+        }
     }
     async handle(body) {
         if (!body.item_id)

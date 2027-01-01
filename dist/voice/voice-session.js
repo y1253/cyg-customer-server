@@ -94,6 +94,8 @@ class VoiceSession {
     claims = null;
     conversation = null;
     prospect = null;
+    support = false;
+    supportSaid = Promise.resolve();
     locked = null;
     startedAt = 0;
     model = voice_util_1.DEFAULT_REALTIME_MODEL;
@@ -185,6 +187,8 @@ class VoiceSession {
         this.startedAt = Date.now();
         if (claims.purpose === 'PROSPECT')
             return this.startProspect();
+        if (claims.purpose === 'COMPANY_SUPPORT')
+            return this.startSupport();
         const customer = await this.deps.prisma.customer.findFirst({
             where: { id: claims.sub, deletedAt: null },
             select: { name: true },
@@ -247,6 +251,36 @@ class VoiceSession {
             maxMinutes: this.settings.maxMinutes,
         });
         this.connectRealtime(model, instructions, [sales_prompt_1.OFFER_SIGNUP_TOOL, sales_prompt_1.TEXT_CALLER_TOOL], (0, sales_prompt_1.salesOpening)(language));
+    }
+    async startSupport() {
+        const support = this.deps.support;
+        const callSid = this.callSid;
+        if (!support)
+            return this.close();
+        this.support = true;
+        this.settings = await this.deps.calls.settings();
+        this.deps.calls.prospectStarted(callSid, this.claims);
+        this.timer = setTimeout(() => void this.hangUp('max length'), this.settings.maxMinutes * 60_000);
+        if (!this.deps.openaiKey)
+            return this.hangUp('no OpenAI key');
+        const call = await support.start(callSid).catch((err) => {
+            this.fail(err);
+            return null;
+        });
+        if (!call)
+            return this.hangUp('the internal API did not answer');
+        if (this.closed)
+            return;
+        this.logger.log(`call ${callSid} INBOUND company support connected`);
+        this.model = this.deps.model || voice_util_1.DEFAULT_REALTIME_MODEL;
+        const language = (0, voice_util_1.languageName)(this.settings.language);
+        this.connectRealtime(this.model, `${call.instructions}\nSpeak ${language} unless they speak another language in whole sentences. Phone lines are noisy: when what you heard is unclear, ask once, briefly, to repeat.`, call.tools, `In ${language}: ${call.opening}`);
+    }
+    saveSupport(who, said) {
+        const callSid = this.callSid;
+        this.supportSaid = this.supportSaid
+            .then(() => this.deps.support.said(callSid, who, said))
+            .catch((err) => this.fail(err));
     }
     async openRealtime(customerName) {
         const conversation = this.conversation;
@@ -405,7 +439,9 @@ class VoiceSession {
             this.promiseNudged = false;
             this.recordUsage(voice_util_1.REALTIME_TRANSCRIBE_MODEL, 'transcribe', ev.usage);
             const said = typeof ev.transcript === 'string' ? ev.transcript.trim() : '';
-            if (said && this.prospect) {
+            if (said && this.support)
+                this.saveSupport('OWNER', said);
+            else if (said && this.prospect) {
                 await this.deps.sales.save(this.prospect.id, 'CALL', 'USER', said, this.callSid);
             }
             else if (said && this.conversation) {
@@ -415,7 +451,9 @@ class VoiceSession {
         }
         else if (has(voice_util_1.RT.assistantText, type)) {
             const said = typeof ev.transcript === 'string' ? ev.transcript.trim() : '';
-            if (said && this.prospect) {
+            if (said && this.support)
+                this.saveSupport('AI', said);
+            else if (said && this.prospect) {
                 await this.deps.sales.save(this.prospect.id, 'CALL', 'ASSISTANT', said, this.callSid);
             }
             else if (said && this.conversation)
@@ -524,6 +562,10 @@ class VoiceSession {
     recordUsage(model, kind, usage) {
         if (!usage)
             return;
+        if (this.support) {
+            this.deps.usage?.recordFor({ customerId: null, bookId: null, companyId: null, feature: 'VOICE' }, model, kind, usage, 0);
+            return;
+        }
         if (this.prospect) {
             this.deps.usage?.recordFor({ customerId: null, bookId: null, companyId: null, feature: 'SALES' }, model, kind, usage, 0);
             return;
@@ -542,6 +584,20 @@ class VoiceSession {
         const callId = typeof ev.call_id === 'string' ? ev.call_id : '';
         const name = typeof ev.name === 'string' ? ev.name : '';
         const args = typeof ev.arguments === 'string' ? ev.arguments : '{}';
+        if (this.support) {
+            const output = await this.deps
+                .support.tool(this.callSid, name, args)
+                .catch((err) => {
+                this.fail(err);
+                return 'That did not work just now. Nothing was looked up or changed.';
+            });
+            this.sendOpenAi({
+                type: 'conversation.item.create',
+                item: { type: 'function_call_output', call_id: callId, output },
+            });
+            this.toolOutputsPending = true;
+            return;
+        }
         if (this.prospect) {
             const output = name === sales_prompt_1.OFFER_SIGNUP_TOOL.name
                 ? await this.deps.sales.offerOnCall(this.prospect.id, this.claims?.to)
@@ -796,6 +852,16 @@ class VoiceSession {
         this.close();
         if (!this.callSid || !this.claims)
             return;
+        if (this.support) {
+            const seconds = Math.round((Date.now() - this.startedAt) / 1000);
+            this.deps.calls.prospectEnded(this.callSid, seconds);
+            await this.supportSaid;
+            await this.deps
+                .support.ended(this.callSid, seconds)
+                .catch((err) => this.fail(err));
+            this.logger.log(`call ${this.callSid} ended`);
+            return;
+        }
         if (this.prospect) {
             this.deps.calls.prospectEnded(this.callSid, Math.round((Date.now() - this.startedAt) / 1000));
             this.logger.log(`call ${this.callSid} ended`);

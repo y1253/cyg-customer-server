@@ -137,6 +137,9 @@ function viewOf(
   };
 }
 
+/** The internal API may be restarting: a company bank's webhook is passed on again after these. All within the 5 minutes its signature is accepted. */
+const FORWARD_WAITS_MS = [5_000, 30_000, 120_000];
+
 /**
  * The customer side of bank feeds (step11): Plaid Link tokens, connecting a bank to ONE
  * book, the list of connections, Refresh and Disconnect — plus the Plaid webhook.
@@ -643,6 +646,7 @@ export class BankFeedsService {
     itemId: string | undefined,
     token: string,
     rawBody: Buffer,
+    waits: readonly number[] = FORWARD_WAITS_MS,
   ): Promise<boolean> {
     if (!itemId) return false;
     const item = await this.prisma.companyBankItem.findUnique({
@@ -653,20 +657,29 @@ export class BankFeedsService {
     const base = (
       this.config.get<string>('INTERNAL_API_URL') ?? 'http://localhost:3000/api'
     ).replace(/\/+$/, '');
-    const res = await fetch(`${base}/plaid/webhook`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'plaid-verification': token,
-      },
-      body: new Uint8Array(rawBody),
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok)
-      throw new Error(
-        `the internal API answered ${res.status} for its webhook`,
-      );
-    return true;
+    for (let attempt = 0; ; attempt++) {
+      let problem: string;
+      let permanent = false;
+      try {
+        const res = await fetch(`${base}/plaid/webhook`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'plaid-verification': token,
+          },
+          body: new Uint8Array(rawBody),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (res.ok) return true;
+        problem = `the internal API answered ${res.status} for its webhook`;
+        // It read the update and refused it: the same bytes are refused again.
+        permanent = res.status >= 400 && res.status < 500;
+      } catch (err) {
+        problem = `the internal API was not reached for its webhook: ${String(err)}`;
+      }
+      if (permanent || attempt >= waits.length) throw new Error(problem);
+      await new Promise((done) => setTimeout(done, waits[attempt]).unref());
+    }
   }
 
   /** A verified webhook. Answers fast; the sync runs in the background. */
